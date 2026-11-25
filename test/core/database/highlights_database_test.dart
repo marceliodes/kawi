@@ -48,8 +48,9 @@ void main() {
         ),
       );
 
-      final highlights =
-          await db.watchHighlightsForDocument('doc-parent').first;
+      final highlights = await db
+          .watchHighlightsForDocument('doc-parent')
+          .first;
       expect(highlights.length, 1);
       expect(highlights.first.id, 'hl-1');
       expect(highlights.first.documentId, 'doc-parent');
@@ -205,29 +206,106 @@ void main() {
       expect(list, isEmpty);
     });
 
-    test('deleting document cascades and removes associated highlights',
-        () async {
-      await db.insertHighlight(
-        HighlightsCompanion.insert(
-          id: 'hl-cascade',
-          documentId: 'doc-parent',
-          startChapterIndex: 0,
-          startParagraphIndex: 0,
-          startCharOffset: 0,
-          endChapterIndex: 0,
-          endParagraphIndex: 0,
-          endCharOffset: 10,
-          highlightedText: 'will be cascaded',
-          colorHex: '#FFD54F',
-          createdAt: DateTime.now(),
-        ),
-      );
+    test(
+      'deleting document cascades and removes associated highlights',
+      () async {
+        await db.insertHighlight(
+          HighlightsCompanion.insert(
+            id: 'hl-cascade',
+            documentId: 'doc-parent',
+            startChapterIndex: 0,
+            startParagraphIndex: 0,
+            startCharOffset: 0,
+            endChapterIndex: 0,
+            endParagraphIndex: 0,
+            endCharOffset: 10,
+            highlightedText: 'will be cascaded',
+            colorHex: '#FFD54F',
+            createdAt: DateTime.now(),
+          ),
+        );
 
-      expect((await db.getHighlightsForDocument('doc-parent')).length, 1);
+        expect((await db.getHighlightsForDocument('doc-parent')).length, 1);
 
-      await db.deleteDocumentById('doc-parent');
+        await db.deleteDocumentById('doc-parent');
 
-      expect(await db.getHighlightsForDocument('doc-parent'), isEmpty);
+        expect(await db.getHighlightsForDocument('doc-parent'), isEmpty);
+      },
+    );
+
+    test('updateHighlightsColorBatch updates selected highlights in one transaction', () async {
+      final now = DateTime.now();
+      for (final id in ['hl-1', 'hl-2', 'hl-3']) {
+        await db.insertHighlight(
+          HighlightsCompanion.insert(
+            id: id,
+            documentId: 'doc-parent',
+            startChapterIndex: 0,
+            startParagraphIndex: 0,
+            startCharOffset: 0,
+            endChapterIndex: 0,
+            endParagraphIndex: 0,
+            endCharOffset: 5,
+            highlightedText: 'text $id',
+            colorHex: '#FFD54F',
+            createdAt: now,
+          ),
+        );
+      }
+
+      var emissions = 0;
+      final sub = db
+          .watchHighlightsForDocument('doc-parent')
+          .skip(1)
+          .listen((_) => emissions++);
+      addTearDown(sub.cancel);
+
+      await db.updateHighlightsColorBatch([
+        'hl-1',
+        'hl-3',
+        'hl-1',
+      ], 'underline');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(emissions, 1);
+      final all = await db.getHighlightsForDocument('doc-parent');
+      final byId = {for (final h in all) h.id: h};
+      expect(byId['hl-1']!.colorHex, 'underline');
+      expect(byId['hl-2']!.colorHex, '#FFD54F');
+      expect(byId['hl-3']!.colorHex, 'underline');
     });
+
+    test(
+      'deleteHighlightsBatch handles >500 IDs across chunks atomically',
+      () async {
+        final now = DateTime.now();
+        final ids = <String>[];
+        await db.transaction(() async {
+          for (var i = 0; i < 550; i++) {
+            final id = 'hl-bulk-$i';
+            ids.add(id);
+            await db.insertHighlight(
+              HighlightsCompanion.insert(
+                id: id,
+                documentId: 'doc-parent',
+                startChapterIndex: 0,
+                startParagraphIndex: i,
+                startCharOffset: 0,
+                endChapterIndex: 0,
+                endParagraphIndex: i,
+                endCharOffset: 5,
+                highlightedText: 'bulk $i',
+                colorHex: '#FFD54F',
+                createdAt: now,
+              ),
+            );
+          }
+        });
+
+        await db.deleteHighlightsBatch(ids.sublist(0, 520));
+        final remaining = await db.getHighlightsForDocument('doc-parent');
+        expect(remaining.length, 30);
+      },
+    );
   });
 }

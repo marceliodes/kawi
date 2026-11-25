@@ -7,31 +7,32 @@ import '../models/highlight.dart';
 import 'document_content_provider.dart';
 
 /// Reactive stream of all highlights for a document, ordered positionally.
-final highlightsStreamProvider =
-    StreamProvider.family<List<Highlight>, String>((ref, documentId) {
-  final db = ref.watch(databaseProvider);
-  return db.watchHighlightsForDocument(documentId).map(
-        (rows) => rows.map(Highlight.fromEntry).toList(),
-      );
-});
+final highlightsStreamProvider = StreamProvider.family<List<Highlight>, String>(
+  (ref, documentId) {
+    final db = ref.watch(databaseProvider);
+    return db
+        .watchHighlightsForDocument(documentId)
+        .map((rows) => rows.map(Highlight.fromEntry).toList());
+  },
+);
 
 /// Synchronous derived provider filtering highlights active in a specific chapter.
 final chapterHighlightsProvider =
     Provider.family<List<Highlight>, ({String documentId, int chapterIndex})>((
-  ref,
-  arg,
-) {
-  final allHighlights =
-      ref.watch(highlightsStreamProvider(arg.documentId)).asData?.value ??
+      ref,
+      arg,
+    ) {
+      final allHighlights =
+          ref.watch(highlightsStreamProvider(arg.documentId)).asData?.value ??
           const [];
-  return allHighlights
-      .where(
-        (h) =>
-            h.startAnchor.chapterIndex <= arg.chapterIndex &&
-            h.endAnchor.chapterIndex >= arg.chapterIndex,
-      )
-      .toList();
-});
+      return allHighlights
+          .where(
+            (h) =>
+                h.startAnchor.chapterIndex <= arg.chapterIndex &&
+                h.endAnchor.chapterIndex >= arg.chapterIndex,
+          )
+          .toList();
+    });
 
 /// Controller handling highlight and note mutations.
 class HighlightsController {
@@ -65,10 +66,12 @@ class HighlightsController {
         : endAnchor;
 
     // Ensure canonical ordering (start <= end)
-    final canonicalStart =
-        safeStartAnchor <= safeEndAnchor ? safeStartAnchor : safeEndAnchor;
-    final canonicalEnd =
-        safeStartAnchor <= safeEndAnchor ? safeEndAnchor : safeStartAnchor;
+    final canonicalStart = safeStartAnchor <= safeEndAnchor
+        ? safeStartAnchor
+        : safeEndAnchor;
+    final canonicalEnd = safeStartAnchor <= safeEndAnchor
+        ? safeEndAnchor
+        : safeStartAnchor;
 
     final id =
         'hl_${DateTime.now().millisecondsSinceEpoch}_${canonicalStart.chapterIndex}_${canonicalStart.paragraphIndex}_${canonicalStart.charOffset}';
@@ -113,6 +116,17 @@ class HighlightsController {
 
   Future<void> deleteHighlight(String id) async {
     await _db.deleteHighlight(id);
+  }
+
+  Future<void> deleteHighlightsBatch(List<String> ids) async {
+    await _db.deleteHighlightsBatch(ids);
+  }
+
+  Future<void> updateHighlightsColorBatch(
+    List<String> ids,
+    String colorHex,
+  ) async {
+    await _db.updateHighlightsColorBatch(ids, colorHex);
   }
 }
 

@@ -24,9 +24,7 @@ Widget _wrapCanvas({
       data: themeData,
       child: MaterialApp(
         theme: ThemeData(scaffoldBackgroundColor: themeData.bgCanvas),
-        home: Scaffold(
-          body: child,
-        ),
+        home: Scaffold(body: child),
       ),
     ),
   );
@@ -55,237 +53,259 @@ void main() {
   });
 
   group('Desktop Selection & Toolbar Interactions', () {
-    testWidgets('mouse drag selection automatically displays ReaderSelectionToolbar on pointer up',
-        (tester) async {
-      const sampleNodes = [
-        ParagraphNode(
-          [
+    testWidgets(
+      'mouse drag selection automatically displays ReaderSelectionToolbar on pointer up',
+      (tester) async {
+        const sampleNodes = [
+          ParagraphNode([
             TextSegment(
               'The quick brown fox jumps over the lazy dog near the riverbank.',
             ),
-          ],
-        ),
-      ];
+          ]),
+        ];
 
-      final container = ProviderContainer(
-        overrides: [
-          databaseProvider.overrideWithValue(db),
-        ],
-      );
-      addTearDown(container.dispose);
+        final container = ProviderContainer(
+          overrides: [databaseProvider.overrideWithValue(db)],
+        );
+        addTearDown(container.dispose);
 
-      await tester.pumpWidget(
-        _wrapCanvas(
-          container: container,
-          child: ReaderCanvas(
-            documentId: 'doc-selection-test',
-            filePath: '/test/selection.epub',
-            pageCount: 1,
-            isEpub: true,
-            epubNodes: sampleNodes,
-            settings: const ReaderSettings(
-              fontSize: 16.0,
-              lineHeight: 1.5,
-              contentMaxWidth: 600.0,
+        await tester.pumpWidget(
+          _wrapCanvas(
+            container: container,
+            child: ReaderCanvas(
+              documentId: 'doc-selection-test',
+              filePath: '/test/selection.epub',
+              pageCount: 1,
+              isEpub: true,
+              epubNodes: sampleNodes,
+              settings: const ReaderSettings(
+                fontSize: 16.0,
+                lineHeight: 1.5,
+                contentMaxWidth: 600.0,
+              ),
+              initialPageIndex: 0,
+              initialChapterIndex: 0,
+              chapterIndex: 0,
+              initialScrollOffset: 0.0,
+              pageController: PageController(),
+              onPageChanged: (_, _) {},
+              onToggleChrome: () {},
             ),
-            initialPageIndex: 0,
-            initialChapterIndex: 0,
-            chapterIndex: 0,
-            initialScrollOffset: 0.0,
-            pageController: PageController(),
-            onPageChanged: (_, _) {},
-            onToggleChrome: () {},
           ),
-        ),
-      );
-      await tester.pump(const Duration(milliseconds: 100));
-      await tester.pump(const Duration(milliseconds: 300));
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pump(const Duration(milliseconds: 300));
 
-      final paragraphFinder = find.textContaining('The quick brown fox');
-      expect(paragraphFinder, findsOneWidget);
+        final paragraphFinder = find.textContaining('The quick brown fox');
+        expect(paragraphFinder, findsOneWidget);
 
-      // Initially no toolbar is visible
-      expect(find.byType(ReaderSelectionToolbar), findsNothing);
+        // Initially no toolbar is visible
+        expect(find.byType(ReaderSelectionToolbar), findsNothing);
 
-      // Simulate mouse drag selection over the text
-      final textTopLeft = tester.getTopLeft(paragraphFinder);
-      final textCenter = tester.getCenter(paragraphFinder);
+        // Simulate mouse hover then drag selection over the text
+        final textTopLeft = tester.getTopLeft(paragraphFinder);
+        final textCenter = tester.getCenter(paragraphFinder);
 
-      final gesture = await tester.startGesture(
-        textTopLeft + const Offset(10, 5),
-        kind: PointerDeviceKind.mouse,
-      );
-      await tester.pump();
+        final hoverGesture = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+        );
+        await hoverGesture.addPointer(location: Offset.zero);
+        addTearDown(hoverGesture.removePointer);
+        await hoverGesture.moveTo(textTopLeft + const Offset(10, 5));
+        await tester.pump();
 
-      await gesture.moveTo(textCenter);
-      await tester.pump();
+        final gesture = await tester.startGesture(
+          textTopLeft + const Offset(10, 5),
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pump();
 
-      // Complete drag (pointer up)
-      await gesture.up();
-      await tester.pump(const Duration(milliseconds: 100));
-      await tester.pump(const Duration(milliseconds: 300));
+        await gesture.moveTo(textCenter);
+        await tester.pump();
 
-      // Floating ReaderSelectionToolbar should be visible immediately upon mouse release!
-      expect(find.byType(ReaderSelectionToolbar), findsOneWidget);
-      expect(find.byTooltip('Amber'), findsOneWidget);
-      expect(find.byTooltip('Mint'), findsOneWidget);
-    });
+        // Complete drag (pointer up)
+        await gesture.up();
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pump(const Duration(milliseconds: 300));
 
-    testWidgets('secondary click does not collapse active selection to a single cursor',
-        (tester) async {
-      const sampleNodes = [
-        ParagraphNode(
-          [
+        // Floating ReaderSelectionToolbar should be visible immediately upon mouse release!
+        expect(find.byType(ReaderSelectionToolbar), findsOneWidget);
+        expect(find.byTooltip('Amber'), findsOneWidget);
+        expect(find.byTooltip('Mint'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'secondary click does not collapse active selection to a single cursor',
+      (tester) async {
+        const sampleNodes = [
+          ParagraphNode([
             TextSegment(
               'Highlight this specific sentence and try right clicking.',
             ),
-          ],
-        ),
-      ];
+          ]),
+        ];
 
-      final container = ProviderContainer(
-        overrides: [
-          databaseProvider.overrideWithValue(db),
-        ],
-      );
-      addTearDown(container.dispose);
+        final container = ProviderContainer(
+          overrides: [databaseProvider.overrideWithValue(db)],
+        );
+        addTearDown(container.dispose);
 
-      await tester.pumpWidget(
-        _wrapCanvas(
-          container: container,
-          child: ReaderCanvas(
-            documentId: 'doc-selection-test',
-            filePath: '/test/selection.epub',
-            pageCount: 1,
-            isEpub: true,
-            epubNodes: sampleNodes,
-            settings: const ReaderSettings(
-              fontSize: 16.0,
-              lineHeight: 1.5,
-              contentMaxWidth: 600.0,
+        await tester.pumpWidget(
+          _wrapCanvas(
+            container: container,
+            child: ReaderCanvas(
+              documentId: 'doc-selection-test',
+              filePath: '/test/selection.epub',
+              pageCount: 1,
+              isEpub: true,
+              epubNodes: sampleNodes,
+              settings: const ReaderSettings(
+                fontSize: 16.0,
+                lineHeight: 1.5,
+                contentMaxWidth: 600.0,
+              ),
+              initialPageIndex: 0,
+              initialChapterIndex: 0,
+              chapterIndex: 0,
+              initialScrollOffset: 0.0,
+              pageController: PageController(),
+              onPageChanged: (_, _) {},
+              onToggleChrome: () {},
             ),
-            initialPageIndex: 0,
-            initialChapterIndex: 0,
-            chapterIndex: 0,
-            initialScrollOffset: 0.0,
-            pageController: PageController(),
-            onPageChanged: (_, _) {},
-            onToggleChrome: () {},
           ),
-        ),
-      );
-      await tester.pump(const Duration(milliseconds: 100));
-      await tester.pump(const Duration(milliseconds: 300));
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pump(const Duration(milliseconds: 300));
 
-      final paragraphFinder = find.textContaining('Highlight this specific');
-      final textTopLeft = tester.getTopLeft(paragraphFinder);
-      final textCenter = tester.getCenter(paragraphFinder);
+        final paragraphFinder = find.textContaining('Highlight this specific');
+        final textTopLeft = tester.getTopLeft(paragraphFinder);
+        final textCenter = tester.getCenter(paragraphFinder);
 
-      // Mouse drag select text
-      final gesture = await tester.startGesture(
-        textTopLeft + const Offset(5, 5),
-        kind: PointerDeviceKind.mouse,
-      );
-      await tester.pump();
-      await gesture.moveTo(textCenter);
-      await tester.pump();
-      await gesture.up();
-      await tester.pump(const Duration(milliseconds: 100));
-      await tester.pump(const Duration(milliseconds: 300));
+        // Mouse hover then drag select text
+        final hoverGesture = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+        );
+        await hoverGesture.addPointer(location: Offset.zero);
+        addTearDown(hoverGesture.removePointer);
+        await hoverGesture.moveTo(textTopLeft + const Offset(5, 5));
+        await tester.pump();
 
-      expect(find.byType(ReaderSelectionToolbar), findsOneWidget);
+        final gesture = await tester.startGesture(
+          textTopLeft + const Offset(5, 5),
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pump();
+        await gesture.moveTo(textCenter);
+        await tester.pump();
+        await gesture.up();
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pump(const Duration(milliseconds: 300));
 
-      // Secondary click (right click) on the text
-      final secondaryGesture = await tester.startGesture(
-        textCenter,
-        kind: PointerDeviceKind.mouse,
-        buttons: kSecondaryMouseButton,
-      );
-      await tester.pump();
-      await secondaryGesture.up();
-      await tester.pump(const Duration(milliseconds: 100));
-      await tester.pump(const Duration(milliseconds: 300));
+        expect(find.byType(ReaderSelectionToolbar), findsOneWidget);
 
-      // Selection must NOT be collapsed to an empty cursor; toolbar remains visible!
-      expect(find.byType(ReaderSelectionToolbar), findsOneWidget);
-    });
+        // Secondary click (right click) on the text
+        final secondaryGesture = await tester.startGesture(
+          textCenter,
+          kind: PointerDeviceKind.mouse,
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pump();
+        await secondaryGesture.up();
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pump(const Duration(milliseconds: 300));
 
-    testWidgets('clicking color chip applies highlight, collapses selection, and dismisses toolbar',
-        (tester) async {
-      const sampleNodes = [
-        ParagraphNode(
-          [
+        // Selection must NOT be collapsed to an empty cursor; toolbar remains visible!
+        expect(find.byType(ReaderSelectionToolbar), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'clicking color chip applies highlight, collapses selection, and dismisses toolbar',
+      (tester) async {
+        const sampleNodes = [
+          ParagraphNode([
             TextSegment(
               'Sentence to be permanently highlighted in mint green.',
             ),
-          ],
-        ),
-      ];
+          ]),
+        ];
 
-      final container = ProviderContainer(
-        overrides: [
-          databaseProvider.overrideWithValue(db),
-        ],
-      );
-      addTearDown(container.dispose);
+        final container = ProviderContainer(
+          overrides: [databaseProvider.overrideWithValue(db)],
+        );
+        addTearDown(container.dispose);
 
-      await tester.pumpWidget(
-        _wrapCanvas(
-          container: container,
-          child: ReaderCanvas(
-            documentId: 'doc-selection-test',
-            filePath: '/test/selection.epub',
-            pageCount: 1,
-            isEpub: true,
-            epubNodes: sampleNodes,
-            settings: const ReaderSettings(
-              fontSize: 16.0,
-              lineHeight: 1.5,
-              contentMaxWidth: 600.0,
+        await tester.pumpWidget(
+          _wrapCanvas(
+            container: container,
+            child: ReaderCanvas(
+              documentId: 'doc-selection-test',
+              filePath: '/test/selection.epub',
+              pageCount: 1,
+              isEpub: true,
+              epubNodes: sampleNodes,
+              settings: const ReaderSettings(
+                fontSize: 16.0,
+                lineHeight: 1.5,
+                contentMaxWidth: 600.0,
+              ),
+              initialPageIndex: 0,
+              initialChapterIndex: 0,
+              chapterIndex: 0,
+              initialScrollOffset: 0.0,
+              pageController: PageController(),
+              onPageChanged: (_, _) {},
+              onToggleChrome: () {},
             ),
-            initialPageIndex: 0,
-            initialChapterIndex: 0,
-            chapterIndex: 0,
-            initialScrollOffset: 0.0,
-            pageController: PageController(),
-            onPageChanged: (_, _) {},
-            onToggleChrome: () {},
           ),
-        ),
-      );
-      await tester.pump(const Duration(milliseconds: 100));
-      await tester.pump(const Duration(milliseconds: 300));
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pump(const Duration(milliseconds: 300));
 
-      final paragraphFinder = find.textContaining('Sentence to be permanently');
-      final textTopLeft = tester.getTopLeft(paragraphFinder);
-      final textCenter = tester.getCenter(paragraphFinder);
+        final paragraphFinder = find.textContaining(
+          'Sentence to be permanently',
+        );
+        final textTopLeft = tester.getTopLeft(paragraphFinder);
+        final textCenter = tester.getCenter(paragraphFinder);
 
-      // Drag to select text
-      final gesture = await tester.startGesture(
-        textTopLeft + const Offset(5, 5),
-        kind: PointerDeviceKind.mouse,
-      );
-      await tester.pump();
-      await gesture.moveTo(textCenter);
-      await tester.pump();
-      await gesture.up();
-      await tester.pump(const Duration(milliseconds: 100));
-      await tester.pump(const Duration(milliseconds: 300));
+        // Hover then drag to select text
+        final hoverGesture = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+        );
+        await hoverGesture.addPointer(location: Offset.zero);
+        addTearDown(hoverGesture.removePointer);
+        await hoverGesture.moveTo(textTopLeft + const Offset(5, 5));
+        await tester.pump();
 
-      expect(find.byType(ReaderSelectionToolbar), findsOneWidget);
+        final gesture = await tester.startGesture(
+          textTopLeft + const Offset(5, 5),
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pump();
+        await gesture.moveTo(textCenter);
+        await tester.pump();
+        await gesture.up();
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pump(const Duration(milliseconds: 300));
 
-      // Tap Mint chip
-      await tester.tap(find.byTooltip('Mint'));
-      await tester.pump(const Duration(milliseconds: 100));
-      await tester.pump(const Duration(milliseconds: 300));
+        expect(find.byType(ReaderSelectionToolbar), findsOneWidget);
 
-      // Toolbar is dismissed
-      expect(find.byType(ReaderSelectionToolbar), findsNothing);
+        // Tap Mint chip
+        await tester.tap(find.byTooltip('Mint'));
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pump(const Duration(milliseconds: 300));
 
-      // Highlight saved in DB
-      final highlightsInDb = await db.getHighlightsForDocument('doc-selection-test');
-      expect(highlightsInDb.length, 1);
-      expect(highlightsInDb.first.colorHex, '#81C784');
-    });
+        // Toolbar is dismissed
+        expect(find.byType(ReaderSelectionToolbar), findsNothing);
+
+        // Highlight saved in DB
+        final highlightsInDb = await db.getHighlightsForDocument(
+          'doc-selection-test',
+        );
+        expect(highlightsInDb.length, 1);
+        expect(highlightsInDb.first.colorHex, '#81C784');
+      },
+    );
   });
 }

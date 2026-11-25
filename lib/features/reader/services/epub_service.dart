@@ -72,7 +72,7 @@ class EpubService implements DocumentService {
   static final Map<String, Future<CachedEpub>> _openingFutures = {};
   static final Map<String, int> _pendingChapterIndexes = {};
   static final Map<String, Future<Map<int, List<DocumentNode>>>>
-      _inFlightChapterLoads = {};
+  _inFlightChapterLoads = {};
 
   /// Clears the in-memory book and chapter cache as well as in-flight opening locks.
   static void clearCache() {
@@ -80,6 +80,11 @@ class EpubService implements DocumentService {
     _openingFutures.clear();
     _pendingChapterIndexes.clear();
     _inFlightChapterLoads.clear();
+  }
+
+  /// Synchronously returns pre-parsed chapter nodes if already in memory.
+  List<DocumentNode>? getCachedChapterNodes(String filePath, int chapterIndex) {
+    return _bookCache.get(filePath)?.chapterNodes[chapterIndex];
   }
 
   /// Extracts the original cover image bytes (.jpg/.png/.webp) directly from the
@@ -132,11 +137,9 @@ class EpubService implements DocumentService {
       await Future.microtask(() {});
       final targetChapter =
           _pendingChapterIndexes[filePath] ?? initialChapterIndex;
-      final initialData = await Isolate.run(() => _openInitialEpubIsolate(
-            filePath,
-            targetChapter,
-            includeCover,
-          ));
+      final initialData = await Isolate.run(
+        () => _openInitialEpubIsolate(filePath, targetChapter, includeCover),
+      );
 
       final book = _bookCache.get(filePath) ?? CachedEpub();
       book.metadata = initialData.metadata;
@@ -145,7 +148,9 @@ class EpubService implements DocumentService {
       _bookCache.put(filePath, book);
 
       sw.stop();
-      AppLogger.i('>>> [EPUB OPEN] Loaded initial chapter in ${sw.elapsedMilliseconds}ms');
+      AppLogger.i(
+        '>>> [EPUB OPEN] Loaded initial chapter in ${sw.elapsedMilliseconds}ms',
+      );
       return book;
     } finally {
       _openingFutures.remove(filePath);
@@ -196,16 +201,9 @@ class EpubService implements DocumentService {
       return cached!.metadata!;
     }
 
-    final book = await openEpub(
-      filePath,
-      includeCover: includeCover,
-    );
+    final book = await openEpub(filePath, includeCover: includeCover);
     return book.metadata ??
-        const DocumentMetadata(
-          title: null,
-          author: null,
-          pageCount: 1,
-        );
+        const DocumentMetadata(title: null, author: null, pageCount: 1);
   }
 
   @override
@@ -247,7 +245,9 @@ class EpubService implements DocumentService {
     Future<Map<int, List<DocumentNode>>>? inFlight = _inFlightChapterLoads[key];
 
     if (inFlight == null) {
-      inFlight = Isolate.run(() => _parseChaptersIsolate(filePath, chapterIndex));
+      inFlight = Isolate.run(
+        () => _parseChaptersIsolate(filePath, chapterIndex),
+      );
       _inFlightChapterLoads[key] = inFlight;
     }
 
@@ -272,23 +272,41 @@ class EpubService implements DocumentService {
     }
     final bytes = await file.readAsBytes();
     final bookRef = await EpubParser.openBook(bytes);
-    return _extractSingleChapterFromRef(bookRef, requestedIndex);
+    return _extractChaptersBatchFromRef(bookRef, [
+      requestedIndex,
+      requestedIndex + 1,
+    ]);
   }
 
   static Future<Map<int, List<DocumentNode>>> _extractSingleChapterFromRef(
     EpubBookRef bookRef,
     int requestedIndex,
+  ) {
+    return _extractChaptersBatchFromRef(bookRef, [requestedIndex]);
+  }
+
+  static Future<Map<int, List<DocumentNode>>> _extractChaptersBatchFromRef(
+    EpubBookRef bookRef,
+    List<int> requestedIndices,
   ) async {
     final chapters = await bookRef.getChapters();
-    String? html;
+    final spineItems = bookRef.Schema?.Package?.Spine?.Items ?? const [];
+    final maxCount = chapters.isNotEmpty ? chapters.length : spineItems.length;
+    final imageRefs = bookRef.Content?.Images;
+    final result = <int, List<DocumentNode>>{};
 
-    if (chapters.isNotEmpty &&
-        requestedIndex >= 0 &&
-        requestedIndex < chapters.length) {
-      html = await chapters[requestedIndex].readHtmlContent();
-    } else {
-      final spineItems = bookRef.Schema?.Package?.Spine?.Items ?? const [];
-      if (requestedIndex >= 0 && requestedIndex < spineItems.length) {
+    for (final requestedIndex in requestedIndices) {
+      if (requestedIndex < 0 || (maxCount > 0 && requestedIndex >= maxCount)) {
+        if (requestedIndex == requestedIndices.first) {
+          result[requestedIndex] = const <DocumentNode>[];
+        }
+        continue;
+      }
+
+      String? html;
+      if (chapters.isNotEmpty && requestedIndex < chapters.length) {
+        html = await chapters[requestedIndex].readHtmlContent();
+      } else if (requestedIndex < spineItems.length) {
         final idRef = spineItems[requestedIndex].IdRef;
         final manifestItem = bookRef.Schema?.Package?.Manifest?.Items
             ?.where((m) => m.Id == idRef)
@@ -299,29 +317,33 @@ class EpubService implements DocumentService {
           final decoded = Uri.decodeFull(cleanHref);
           final base = p.basename(decoded).toLowerCase();
           final htmlFiles = bookRef.Content?.Html ?? const {};
-          final fileRef = htmlFiles[href] ??
+          final fileRef =
+              htmlFiles[href] ??
               htmlFiles[cleanHref] ??
               htmlFiles[decoded] ??
-              htmlFiles.values.where((f) =>
-                  f.FileName == href ||
-                  f.FileName == cleanHref ||
-                  f.FileName == decoded ||
-                  (f.FileName != null &&
-                      p.basename(f.FileName!).toLowerCase() == base)).firstOrNull;
+              htmlFiles.values
+                  .where(
+                    (f) =>
+                        f.FileName == href ||
+                        f.FileName == cleanHref ||
+                        f.FileName == decoded ||
+                        (f.FileName != null &&
+                            p.basename(f.FileName!).toLowerCase() == base),
+                  )
+                  .firstOrNull;
           if (fileRef != null) {
             html = await fileRef.readContentAsText();
           }
         }
       }
+
+      if (html == null || html.trim().isEmpty) {
+        result[requestedIndex] = const <DocumentNode>[];
+      } else {
+        result[requestedIndex] = await _parseChapterContent(html, imageRefs);
+      }
     }
 
-    if (html == null || html.trim().isEmpty) {
-      return {requestedIndex: const <DocumentNode>[]};
-    }
-
-    final imageRefs = bookRef.Content?.Images;
-    final result = <int, List<DocumentNode>>{};
-    result[requestedIndex] = await _parseChapterContent(html, imageRefs);
     return result;
   }
 
@@ -355,9 +377,8 @@ class EpubService implements DocumentService {
           final lowerClean = clean.toLowerCase();
           final lowerDecoded = decoded.toLowerCase();
 
-          dynamic matchedRef = imageRefs[src] ??
-              imageRefs[clean] ??
-              imageRefs[decoded];
+          dynamic matchedRef =
+              imageRefs[src] ?? imageRefs[clean] ?? imageRefs[decoded];
 
           if (matchedRef == null) {
             for (final entry in imageRefs.entries) {
@@ -388,11 +409,7 @@ class EpubService implements DocumentService {
       }
     }
 
-    return EpubParser.parseChapterHtml(
-      html,
-      null,
-      imageBytes: imageBytesMap,
-    );
+    return EpubParser.parseChapterHtml(html, null, imageBytes: imageBytesMap);
   }
 
   @override

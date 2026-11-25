@@ -59,7 +59,8 @@ class _ChapterSkeletonPlaceholderState extends State<ChapterSkeletonPlaceholder>
       }
     }
 
-    final textColor = themeData?.textPrimary ??
+    final textColor =
+        themeData?.textPrimary ??
         (Theme.of(context).brightness == Brightness.dark
             ? Colors.white
             : Colors.black);
@@ -98,27 +99,25 @@ class _ChapterSkeletonPlaceholderState extends State<ChapterSkeletonPlaceholder>
       ),
     );
 
-    Widget content = AnimatedBuilder(
-      animation: _controller,
-      builder: (context, child) {
-        return ShaderMask(
-          blendMode: BlendMode.srcIn,
-          shaderCallback: (bounds) {
-            return LinearGradient(
-              begin: Alignment(-2.0 + 4.0 * _controller.value, 0.0),
-              end: Alignment(-0.5 + 4.0 * _controller.value, 0.0),
-              colors: [
-                baseColor,
-                highlightColor,
-                baseColor,
-              ],
-              stops: const [0.0, 0.5, 1.0],
-            ).createShader(bounds);
-          },
-          child: child,
-        );
-      },
-      child: skeletonContent,
+    Widget content = RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, child) {
+          return ShaderMask(
+            blendMode: BlendMode.srcIn,
+            shaderCallback: (bounds) {
+              return LinearGradient(
+                begin: Alignment(-2.0 + 4.0 * _controller.value, 0.0),
+                end: Alignment(-0.5 + 4.0 * _controller.value, 0.0),
+                colors: [baseColor, highlightColor, baseColor],
+                stops: const [0.0, 0.5, 1.0],
+              ).createShader(bounds);
+            },
+            child: child,
+          );
+        },
+        child: skeletonContent,
+      ),
     );
 
     if (widget.columnWidth != null) {
@@ -129,7 +128,8 @@ class _ChapterSkeletonPlaceholderState extends State<ChapterSkeletonPlaceholder>
     }
 
     return Padding(
-      padding: widget.padding ??
+      padding:
+          widget.padding ??
           const EdgeInsets.symmetric(
             vertical: Spacing.xl,
             horizontal: Spacing.md,

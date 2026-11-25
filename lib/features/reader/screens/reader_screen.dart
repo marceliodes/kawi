@@ -111,6 +111,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
   int _currentPageIndex = 0;
   int _currentChapterIndex = 0;
+  int? _continuousInitialNodesChapter;
+  final ValueNotifier<int> _activeChapterIndexNotifier = ValueNotifier<int>(0);
+  final ValueNotifier<String?> _chapterTitleNotifier = ValueNotifier<String?>(
+    null,
+  );
 
   int _currentPageIndexInChapter = 0;
   List<PageChunk> _currentChapterPages = const [];
@@ -178,11 +183,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           _currentScrollOffset = progress.lastReadScrollOffset;
           _currentChapterTitle = progress.currentChapter;
         });
+        _activeChapterIndexNotifier.value = _currentChapterIndex;
+        _chapterTitleNotifier.value = progress.currentChapter;
 
         _resolveChapterTitle(_currentChapterIndex);
 
         if (_isEpub) {
-          ref.read(activeReadingAnchorProvider.notifier).updateAnchor(
+          ref
+              .read(activeReadingAnchorProvider.notifier)
+              .updateAnchor(
                 chapterIndex: _currentChapterIndex,
                 paragraphIndex: 0,
                 charOffset: 0,
@@ -194,7 +203,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           if (!mounted) return;
           final settings = ref.read(readerSettingsProvider);
           if (_isEpub) {
-            _canvasKey.currentState?.jumpToPageInChapter(_currentPageIndexInChapter);
+            _canvasKey.currentState?.jumpToPageInChapter(
+              _currentPageIndexInChapter,
+            );
           } else if (_pageController.hasClients &&
               _pageController.positions.length == 1 &&
               _currentPageIndexInChapter > 0) {
@@ -209,11 +220,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         });
       } else if (mounted) {
         if (_isEpub) {
-          ref.read(activeReadingAnchorProvider.notifier).updateAnchor(
-                chapterIndex: 0,
-                paragraphIndex: 0,
-                charOffset: 0,
-              );
+          ref
+              .read(activeReadingAnchorProvider.notifier)
+              .updateAnchor(chapterIndex: 0, paragraphIndex: 0, charOffset: 0);
         }
         _resolveChapterTitle(0);
       }
@@ -235,6 +244,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     _autoHideTimer?.cancel();
     _scrollController.dispose();
     _pageController.dispose();
+    _activeChapterIndexNotifier.dispose();
+    _chapterTitleNotifier.dispose();
     _searchNotifier.clearSearch();
     super.dispose();
   }
@@ -254,16 +265,27 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   void _onPageOrScrollChanged(int pageIndex, double offset) {
     if (_isRestoring) return;
 
-    final pageChanged = _currentPageIndex != pageIndex || _currentChapterIndex != pageIndex;
+    final pageChanged =
+        _currentPageIndex != pageIndex || _currentChapterIndex != pageIndex;
     final offsetChanged = (_currentScrollOffset - offset).abs() > 0.05;
 
     if (pageChanged) {
-      setState(() {
+      final isContinuous = !ref.read(readerSettingsProvider).isPaginated;
+      if (isContinuous && widget.document.isEpub) {
         _currentPageIndex = pageIndex;
         _currentChapterIndex = pageIndex;
         _currentPageIndexInChapter = 0;
         _currentScrollOffset = offset;
-      });
+        _activeChapterIndexNotifier.value = pageIndex;
+      } else {
+        setState(() {
+          _currentPageIndex = pageIndex;
+          _currentChapterIndex = pageIndex;
+          _currentPageIndexInChapter = 0;
+          _currentScrollOffset = offset;
+        });
+        _activeChapterIndexNotifier.value = pageIndex;
+      }
 
       _resolveChapterTitle(pageIndex);
       _debounceSaveProgress(pageIndex, offset);
@@ -283,15 +305,21 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         _currentPageIndexInChapter = pageIndexInChapter;
       }
     });
+    _activeChapterIndexNotifier.value = chapterIndex;
     if (chapterChanged || _currentChapterTitle == null) {
       _resolveChapterTitle(chapterIndex);
     }
-    _debounceSaveProgress(chapterIndex, 0.0, pageIndexInChapter: pageIndexInChapter);
+    _debounceSaveProgress(
+      chapterIndex,
+      0.0,
+      pageIndexInChapter: pageIndexInChapter,
+    );
   }
 
   void _navigateToNextChapter() {
-    final totalChapters =
-        widget.document.pageCount > 0 ? widget.document.pageCount : 1;
+    final totalChapters = widget.document.pageCount > 0
+        ? widget.document.pageCount
+        : 1;
     if (_currentChapterIndex < totalChapters - 1) {
       final targetChapter = _currentChapterIndex + 1;
       final settings = ref.read(readerSettingsProvider);
@@ -320,7 +348,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       setState(() {
         _currentChapterIndex = targetChapter;
         _currentPageIndex = targetChapter;
-        _currentPageIndexInChapter = -1; // Sentinel: resolve to pages.length - 1 once paginated
+        _currentPageIndexInChapter =
+            -1; // Sentinel: resolve to pages.length - 1 once paginated
         _currentScrollOffset = 0.0;
       });
 
@@ -343,10 +372,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         final resolved = (title != null && title.trim().isNotEmpty)
             ? title.trim()
             : (widget.document.isEpub
-                ? 'Chapter ${chapterIndex + 1}'
-                : 'Page ${chapterIndex + 1}');
+                  ? 'Chapter ${chapterIndex + 1}'
+                  : 'Page ${chapterIndex + 1}');
         if (_currentChapterTitle != resolved) {
-          setState(() => _currentChapterTitle = resolved);
+          _currentChapterTitle = resolved;
+          _chapterTitleNotifier.value = resolved;
         }
       }
     } catch (_) {}
@@ -381,7 +411,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     }
   }
 
-  void _debounceSaveProgress(int pageIndex, double offset, {int? pageIndexInChapter}) {
+  void _debounceSaveProgress(
+    int pageIndex,
+    double offset, {
+    int? pageIndexInChapter,
+  }) {
     _progressSaveDebounce?.cancel();
     _progressSaveDebounce = Timer(const Duration(milliseconds: 500), () {
       _flushSaveProgress(
@@ -404,12 +438,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       _currentPageIndexInChapter = 0;
       _currentScrollOffset = 0.0;
     });
+    _activeChapterIndexNotifier.value = clampedPage;
 
     final settings = ref.read(readerSettingsProvider);
     if (settings.isPaginated) {
       if (isEpub) {
         _canvasKey.currentState?.jumpToPageInChapter(0);
-      } else if (_pageController.hasClients && _pageController.positions.length == 1) {
+      } else if (_pageController.hasClients &&
+          _pageController.positions.length == 1) {
         _pageController.jumpToPage(clampedPage);
       }
     } else {
@@ -421,7 +457,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     }
 
     if (isEpub) {
-      ref.read(activeReadingAnchorProvider.notifier).updateAnchor(
+      ref
+          .read(activeReadingAnchorProvider.notifier)
+          .updateAnchor(
             chapterIndex: clampedPage,
             paragraphIndex: 0,
             charOffset: 0,
@@ -429,18 +467,25 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     }
 
     _resolveChapterTitle(clampedPage);
-    _debounceSaveProgress(clampedPage, _currentScrollOffset, pageIndexInChapter: 0);
+    _debounceSaveProgress(
+      clampedPage,
+      _currentScrollOffset,
+      pageIndexInChapter: 0,
+    );
   }
 
   Future<String> _extractSnippetForAnchor(ReadingAnchor anchor) async {
     if (widget.document.isEpub) {
       try {
-        final nodes = await ref.read(documentChapterNodesProvider((
-          filePath: widget.document.filePath,
-          chapterIndex: anchor.chapterIndex,
-        )).future);
+        final nodes = await ref.read(
+          documentChapterNodesProvider((
+            filePath: widget.document.filePath,
+            chapterIndex: anchor.chapterIndex,
+          )).future,
+        );
 
-        if (anchor.paragraphIndex >= 0 && anchor.paragraphIndex < nodes.length) {
+        if (anchor.paragraphIndex >= 0 &&
+            anchor.paragraphIndex < nodes.length) {
           final node = nodes[anchor.paragraphIndex];
           String fullText = '';
           if (node is ParagraphNode) {
@@ -480,7 +525,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
   Future<void> _toggleBookmark({Bookmark? existingBookmark}) async {
     final settings = ref.read(readerSettingsProvider);
-    final anchor = ref.read(activeReadingAnchorProvider) ??
+    final anchor =
+        ref.read(activeReadingAnchorProvider) ??
         ReadingAnchor(
           chapterIndex: _currentChapterIndex,
           paragraphIndex: 0,
@@ -488,9 +534,12 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         );
 
     existingBookmark ??= findBookmarkForActivePage(
-      bookmarks: ref.read(bookmarksStreamProvider(widget.document.id)).value ?? const [],
+      bookmarks:
+          ref.read(bookmarksStreamProvider(widget.document.id)).value ??
+          const [],
       chapterIndex: _currentChapterIndex,
-      activePageChunk: (_currentChapterPages.isNotEmpty &&
+      activePageChunk:
+          (_currentChapterPages.isNotEmpty &&
               _currentPageIndexInChapter >= 0 &&
               _currentPageIndexInChapter < _currentChapterPages.length)
           ? _currentChapterPages[_currentPageIndexInChapter]
@@ -501,7 +550,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     );
 
     final snippet = await _extractSnippetForAnchor(anchor);
-    final result = await ref.read(bookmarksControllerProvider).toggleBookmark(
+    final result = await ref
+        .read(bookmarksControllerProvider)
+        .toggleBookmark(
           documentId: widget.document.id,
           anchor: anchor,
           existingBookmarkOnPage: existingBookmark,
@@ -553,7 +604,6 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     }
   }
 
-
   Future<void> _navigateToAnchor(ReadingAnchor anchor) async {
     final total = widget.document.pageCount > 0 ? widget.document.pageCount : 1;
     final clampedChapter = anchor.chapterIndex.clamp(0, total - 1);
@@ -566,7 +616,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
     final settings = ref.read(readerSettingsProvider);
     if (settings.isPaginated) {
-      if (_currentChapterIndex == clampedChapter && _currentChapterPages.isNotEmpty) {
+      if (_currentChapterIndex == clampedChapter &&
+          _currentChapterPages.isNotEmpty) {
         final targetPage = ChapterPaginator.findPageForAnchor(
           pages: _currentChapterPages,
           paragraphIndex: anchor.paragraphIndex,
@@ -576,12 +627,18 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           _currentPageIndexInChapter = targetPage;
         });
         _canvasKey.currentState?.jumpToPageInChapter(targetPage);
-        ref.read(activeReadingAnchorProvider.notifier).updateAnchor(
+        ref
+            .read(activeReadingAnchorProvider.notifier)
+            .updateAnchor(
               chapterIndex: clampedChapter,
               paragraphIndex: anchor.paragraphIndex,
               charOffset: anchor.charOffset,
             );
-        _debounceSaveProgress(clampedChapter, 0.0, pageIndexInChapter: targetPage);
+        _debounceSaveProgress(
+          clampedChapter,
+          0.0,
+          pageIndexInChapter: targetPage,
+        );
       } else {
         setState(() {
           _currentPageIndex = clampedChapter;
@@ -589,7 +646,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           _currentPageIndexInChapter = 0;
           _currentScrollOffset = 0.0;
         });
-        ref.read(activeReadingAnchorProvider.notifier).updateAnchor(
+        ref
+            .read(activeReadingAnchorProvider.notifier)
+            .updateAnchor(
               chapterIndex: clampedChapter,
               paragraphIndex: anchor.paragraphIndex,
               charOffset: anchor.charOffset,
@@ -610,7 +669,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
             ),
             paragraphSpacing: settings.paragraphSpacing,
           );
-          final pages = await ref.read(chapterPagesProvider(paginationParams).future);
+          final pages = await ref.read(
+            chapterPagesProvider(paginationParams).future,
+          );
           if (mounted && pages.isNotEmpty) {
             _currentChapterPages = pages;
             final targetPage = ChapterPaginator.findPageForAnchor(
@@ -622,7 +683,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
               _currentPageIndexInChapter = targetPage;
             });
             _canvasKey.currentState?.jumpToPageInChapter(targetPage);
-            _debounceSaveProgress(clampedChapter, 0.0, pageIndexInChapter: targetPage);
+            _debounceSaveProgress(
+              clampedChapter,
+              0.0,
+              pageIndexInChapter: targetPage,
+            );
           }
         } catch (_) {
           _canvasKey.currentState?.jumpToPageInChapter(0);
@@ -633,6 +698,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         _currentPageIndex = clampedChapter;
         _currentChapterIndex = clampedChapter;
       });
+      _activeChapterIndexNotifier.value = clampedChapter;
       _canvasKey.currentState?.navigateToAnchor(anchor);
       _resolveChapterTitle(clampedChapter);
       _debounceSaveProgress(clampedChapter, 0.0);
@@ -651,15 +717,19 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
   Future<void> _startTts({String? fromSentence}) async {
     if (fromSentence == null) {
-      final visibleSnippet =
-          _canvasKey.currentState?.getFirstVisibleTextSnippet();
+      final visibleSnippet = _canvasKey.currentState
+          ?.getFirstVisibleTextSnippet();
       if (visibleSnippet != null && visibleSnippet.trim().isNotEmpty) {
         fromSentence = visibleSnippet.trim();
-        AppLogger.d('>>> [TTS UI] _startTts resolved visible snippet: "$fromSentence" <<<');
+        AppLogger.d(
+          '>>> [TTS UI] _startTts resolved visible snippet: "$fromSentence" <<<',
+        );
       }
     }
 
-    AppLogger.d('>>> [TTS UI] _startTts called (fromSentence: ${fromSentence != null}) <<<');
+    AppLogger.d(
+      '>>> [TTS UI] _startTts called (fromSentence: ${fromSentence != null}) <<<',
+    );
     setState(() {
       _isUserDesyncedFromTts = false;
     });
@@ -671,11 +741,16 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         if (settings.isPaginated) {
           List<PageChunk> pages = _currentChapterPages;
           if (pages.isEmpty) {
-            final width = _currentColumnWidth ??
-                (MediaQuery.sizeOf(context).width - (settings.horizontalPadding * 2))
+            final width =
+                _currentColumnWidth ??
+                (MediaQuery.sizeOf(context).width -
+                        (settings.horizontalPadding * 2))
                     .clamp(100.0, settings.contentMaxWidth);
-            final height = _currentColumnHeight ??
-                (MediaQuery.sizeOf(context).height - (Spacing.xl * 2 + 80.0) - 32.0)
+            final height =
+                _currentColumnHeight ??
+                (MediaQuery.sizeOf(context).height -
+                        (Spacing.xl * 2 + 80.0) -
+                        32.0)
                     .clamp(100.0, MediaQuery.sizeOf(context).height);
             final theme = ReaderTheme.of(context);
             final paginationParams = PaginationParams(
@@ -692,7 +767,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
               paragraphSpacing: settings.paragraphSpacing,
             );
             try {
-              pages = await ref.read(chapterPagesProvider(paginationParams).future);
+              pages = await ref.read(
+                chapterPagesProvider(paginationParams).future,
+              );
               _currentChapterPages = pages;
             } catch (_) {}
           }
@@ -716,7 +793,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           }
           chunkIdx = chunkIdx.clamp(0, pages.isNotEmpty ? pages.length - 1 : 0);
 
-          if (fromSentence != null && fromSentence.trim().isNotEmpty && pages.isNotEmpty) {
+          if (fromSentence != null &&
+              fromSentence.trim().isNotEmpty &&
+              pages.isNotEmpty) {
             final lowerFrom = fromSentence.toLowerCase().trim();
             for (var p = 0; p < pages.length; p++) {
               if (pages[p].plainText.toLowerCase().contains(lowerFrom)) {
@@ -801,7 +880,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
             matchStart = directIdx;
           } else {
             // 2. Normalized word sequence match (first 3-6 significant words)
-            final searchWords = words.length >= 3 ? words.take(5).toList() : words;
+            final searchWords = words.length >= 3
+                ? words.take(5).toList()
+                : words;
             if (searchWords.isNotEmpty) {
               final pattern = RegExp(
                 searchWords.map(RegExp.escape).join(r'[\s\S]{1,15}?'),
@@ -834,7 +915,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           if (matchStart != -1 && matchStart < textToRead.length) {
             textToRead = textToRead.substring(matchStart).trim();
             AppLogger.d(
-                '>>> [TTS UI] _startTts sliced textToRead to ${textToRead.length} chars (starts with: "${textToRead.substring(0, textToRead.length.clamp(0, 50))}") <<<');
+              '>>> [TTS UI] _startTts sliced textToRead to ${textToRead.length} chars (starts with: "${textToRead.substring(0, textToRead.length.clamp(0, 50))}") <<<',
+            );
           }
         } else if (!settings.isPaginated) {
           // If starting without a selected sentence in continuous mode, start from the active reading anchor if on this chapter
@@ -855,8 +937,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
               final nodeText = (node is ParagraphNode)
                   ? node.plainText.trim()
                   : (node is HeadingNode)
-                      ? node.plainText.trim()
-                      : '';
+                  ? node.plainText.trim()
+                  : '';
               if (nodeText.isEmpty) continue;
 
               if (i == anchor.paragraphIndex) {
@@ -873,27 +955,34 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         }
 
         textToRead = textToRead.trim();
-        if (textToRead.isEmpty || !TtsTextNormalizer.hasAlphanumeric(textToRead)) return;
+        if (textToRead.isEmpty ||
+            !TtsTextNormalizer.hasAlphanumeric(textToRead))
+          return;
 
         final ttsNotifier = ref.read(ttsStateProvider.notifier);
         setState(() {
           _isTtsBarVisible = true;
         });
 
-        AppLogger.d('>>> [TTS UI] calling ttsNotifier.speak() with ${textToRead.length} chars (EPUB chapter $_currentPageIndex) <<<');
+        AppLogger.d(
+          '>>> [TTS UI] calling ttsNotifier.speak() with ${textToRead.length} chars (EPUB chapter $_currentPageIndex) <<<',
+        );
         ttsNotifier.speak(textToRead);
         return;
       }
 
-      final totalPageCount =
-          widget.document.pageCount > 0 ? widget.document.pageCount : 1;
+      final totalPageCount = widget.document.pageCount > 0
+          ? widget.document.pageCount
+          : 1;
 
       // 1. Determine chapter page range [chapterStartPage, chapterEndPage) from TOC
       int chapterStartPage = _currentPageIndex;
       int chapterEndPage = _currentPageIndex + 1;
 
       try {
-        final tocAsync = ref.read(documentTocProvider(widget.document.filePath));
+        final tocAsync = ref.read(
+          documentTocProvider(widget.document.filePath),
+        );
         final entries = tocAsync.asData?.value;
         if (entries != null && entries.isNotEmpty) {
           final flatList = <TocEntry>[];
@@ -903,6 +992,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
               if (item.children.isNotEmpty) flatten(item.children);
             }
           }
+
           flatten(entries);
           flatList.sort((a, b) => a.pageIndex.compareTo(b.pageIndex));
 
@@ -922,7 +1012,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
           if (currentChapter != null) {
             chapterStartPage = currentChapter.pageIndex;
-            if (nextChapterStart != null && nextChapterStart > chapterStartPage) {
+            if (nextChapterStart != null &&
+                nextChapterStart > chapterStartPage) {
               chapterEndPage = nextChapterStart;
             } else {
               chapterEndPage = totalPageCount;
@@ -948,7 +1039,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       // 3. Collect page text blocks across the full chapter / visible range
       final pageTexts = <String>[];
       final startIdx = _currentPageIndex;
-      final targetEnd = effectiveEndPage > startIdx ? effectiveEndPage : (startIdx + 1);
+      final targetEnd = effectiveEndPage > startIdx
+          ? effectiveEndPage
+          : (startIdx + 1);
 
       for (var idx = startIdx; idx < targetEnd && idx < totalPageCount; idx++) {
         final pageContent = await ref.read(
@@ -971,7 +1064,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       var nextIdx = targetEnd;
       while (nextIdx < totalPageCount) {
         var currentCombined = pageTexts.join('\n\n');
-        currentCombined = TtsTextNormalizer.filterPlaceholdersAndTags(currentCombined);
+        currentCombined = TtsTextNormalizer.filterPlaceholdersAndTags(
+          currentCombined,
+        );
         if (currentCombined.trim().length >= 1500) break;
 
         final nextContent = await ref.read(
@@ -1032,25 +1127,30 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       }
 
       // Final cleanup of residual orphan brackets and whitespace check
-      textToRead = textToRead.replaceAll(RegExp(r'\[image[^\]]*\]', caseSensitive: false), '');
+      textToRead = textToRead.replaceAll(
+        RegExp(r'\[image[^\]]*\]', caseSensitive: false),
+        '',
+      );
       textToRead = textToRead.replaceAll(RegExp(r'<[^>]*>'), '');
       textToRead = textToRead.replaceAll(RegExp(r'\[\s*\]'), '');
       textToRead = textToRead.trim();
 
-      if (textToRead.isEmpty || !TtsTextNormalizer.hasAlphanumeric(textToRead)) return;
+      if (textToRead.isEmpty || !TtsTextNormalizer.hasAlphanumeric(textToRead))
+        return;
 
       final ttsNotifier = ref.read(ttsStateProvider.notifier);
       setState(() {
         _isTtsBarVisible = true;
       });
 
-      AppLogger.d('>>> [TTS UI] calling ttsNotifier.speak() with ${textToRead.length} chars <<<');
+      AppLogger.d(
+        '>>> [TTS UI] calling ttsNotifier.speak() with ${textToRead.length} chars <<<',
+      );
       ttsNotifier.speak(textToRead);
     } catch (e, st) {
       AppLogger.e('Error starting TTS: $e', e, st);
     }
   }
-
 
   void _toggleTtsPlayback() {
     AppLogger.d('>>> [TTS UI] _toggleTtsPlayback called <<<');
@@ -1089,10 +1189,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   void _seekBackwardTts() {
     final ttsState = ref.read(ttsStateProvider);
     if (ttsState.totalSentences > 0) {
-      final isUnderway = ttsState.isPlaying &&
+      final isUnderway =
+          ttsState.isPlaying &&
           (ttsState.activeWordStart > 0 || ttsState.currentWord.isNotEmpty);
       if (isUnderway) {
-        ref.read(ttsStateProvider.notifier).seekSentence(ttsState.currentSentenceIndex);
+        ref
+            .read(ttsStateProvider.notifier)
+            .seekSentence(ttsState.currentSentenceIndex);
       } else {
         ref.read(ttsStateProvider.notifier).previousSentence();
       }
@@ -1127,8 +1230,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       if (previous?.playbackState != TtsPlaybackState.completed &&
           next.playbackState == TtsPlaybackState.completed) {
         if (_isTtsBarVisible) {
-          final totalChapters =
-              widget.document.pageCount > 0 ? widget.document.pageCount : 1;
+          final totalChapters = widget.document.pageCount > 0
+              ? widget.document.pageCount
+              : 1;
           if (_currentChapterIndex < totalChapters - 1) {
             _navigateToNextChapter();
             WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1208,9 +1312,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       ToggleBookmarkIntent: CallbackAction<ToggleBookmarkIntent>(
         onInvoke: (_) => _toggleBookmark(),
       ),
-      ToggleNavigationDrawerIntent: CallbackAction<ToggleNavigationDrawerIntent>(
-        onInvoke: (_) => _toggleNavigationDrawer(),
-      ),
+      ToggleNavigationDrawerIntent:
+          CallbackAction<ToggleNavigationDrawerIntent>(
+            onInvoke: (_) => _toggleNavigationDrawer(),
+          ),
       ToggleTtsPlaybackIntent: CallbackAction<ToggleTtsPlaybackIntent>(
         onInvoke: (_) => _toggleTtsPlayback(),
       ),
@@ -1246,6 +1351,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
             drawer: TocDrawer(
               documentId: widget.document.id,
               filePath: widget.document.filePath,
+              documentTitle: widget.document.title,
+              documentAuthor: widget.document.author,
               currentPageIndex: _currentChapterIndex,
               isPaginated: settings.isPaginated,
               initialTab: _drawerInitialTab,
@@ -1293,17 +1400,19 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                       ),
                       paragraphSpacing: settings.paragraphSpacing,
                     );
-                    final pagesAsync =
-                        ref.watch(chapterPagesProvider(paginationParams));
+                    final pagesAsync = ref.watch(
+                      chapterPagesProvider(paginationParams),
+                    );
                     epubChunks = pagesAsync.asData?.value;
                     if (epubChunks != null && epubChunks.isNotEmpty) {
                       _currentChapterPages = epubChunks;
                     }
                   } else {
+                    _continuousInitialNodesChapter ??= _currentChapterIndex;
                     final nodesAsync = ref.watch(
                       documentChapterNodesProvider((
                         filePath: widget.document.filePath,
-                        chapterIndex: _currentChapterIndex,
+                        chapterIndex: _continuousInitialNodesChapter!,
                       )),
                     );
                     epubNodes = nodesAsync.asData?.value;
@@ -1360,11 +1469,22 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                           onEpubPageChanged: _onEpubPageChanged,
                           onChapterChanged: (newChapterIndex) {
                             if (_currentChapterIndex != newChapterIndex) {
-                              setState(() {
+                              final isPaginated = ref
+                                  .read(readerSettingsProvider)
+                                  .isPaginated;
+                              if (isPaginated) {
+                                setState(() {
+                                  _currentChapterIndex = newChapterIndex;
+                                  _currentPageIndex = newChapterIndex;
+                                  _currentPageIndexInChapter = 0;
+                                });
+                              } else {
                                 _currentChapterIndex = newChapterIndex;
                                 _currentPageIndex = newChapterIndex;
                                 _currentPageIndexInChapter = 0;
-                              });
+                              }
+                              _activeChapterIndexNotifier.value =
+                                  newChapterIndex;
                               _resolveChapterTitle(newChapterIndex);
                               _debounceSaveProgress(newChapterIndex, 0.0);
                             }
@@ -1393,7 +1513,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                       child: AnimatedSlide(
                         duration: const Duration(milliseconds: 200),
                         curve: Curves.easeInOut,
-                        offset: _isChromeVisible ? Offset.zero : const Offset(0, -1),
+                        offset: _isChromeVisible
+                            ? Offset.zero
+                            : const Offset(0, -1),
                         child: AnimatedOpacity(
                           duration: const Duration(milliseconds: 200),
                           opacity: _isChromeVisible ? 1.0 : 0.0,
@@ -1405,7 +1527,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                     // Jump to speaking sentence chip
                     if (_isUserDesyncedFromTts && isTtsPlaying)
                       Positioned(
-                        bottom: Spacing.xl + MediaQuery.paddingOf(context).bottom + 76,
+                        bottom:
+                            Spacing.xl +
+                            MediaQuery.paddingOf(context).bottom +
+                            76,
                         left: 0,
                         right: 0,
                         child: Center(
@@ -1421,7 +1546,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                                 _isUserDesyncedFromTts = false;
                               });
                               if (_speakingChapterIndex != null &&
-                                  _speakingChapterIndex != _currentChapterIndex) {
+                                  _speakingChapterIndex !=
+                                      _currentChapterIndex) {
                                 setState(() {
                                   _currentChapterIndex = _speakingChapterIndex!;
                                   _currentPageIndex = _speakingChapterIndex!;
@@ -1429,7 +1555,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                                       _speakingPageIndexInChapter ?? 0;
                                 });
                                 _resolveChapterTitle(_currentChapterIndex);
-                                _debounceSaveProgress(_currentChapterIndex, 0.0);
+                                _debounceSaveProgress(
+                                  _currentChapterIndex,
+                                  0.0,
+                                );
                               } else if (_speakingPageIndexInChapter != null &&
                                   _speakingPageIndexInChapter !=
                                       _currentPageIndexInChapter) {
@@ -1438,9 +1567,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                                       _speakingPageIndexInChapter!;
                                 });
                                 if (_isEpub) {
-                                  _canvasKey.currentState?.animateToPageInChapter(
-                                    _speakingPageIndexInChapter!,
-                                  );
+                                  _canvasKey.currentState
+                                      ?.animateToPageInChapter(
+                                        _speakingPageIndexInChapter!,
+                                      );
                                 } else if (_pageController.hasClients &&
                                     _pageController.positions.length == 1) {
                                   _pageController.animateToPage(
@@ -1459,7 +1589,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                     if (_isTtsBarVisible || isTtsPlaying)
                       Positioned(
                         bottom:
-                            Spacing.xl + MediaQuery.paddingOf(context).bottom + 16,
+                            Spacing.xl +
+                            MediaQuery.paddingOf(context).bottom +
+                            16,
                         left: 0,
                         right: 0,
                         child: Center(
@@ -1491,9 +1623,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                             _navigateToAnchor(match.startAnchor);
                           },
                           onOpenAllResults: () {
-                            _openNavigationDrawer(
-                              autoFocusSearch: true,
-                            );
+                            _openNavigationDrawer(autoFocusSearch: true);
                           },
                         ),
                       ),
@@ -1569,20 +1699,29 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.center,
                 ),
-                Text(
-                  (_currentChapterTitle != null &&
-                          _currentChapterTitle!.isNotEmpty)
-                      ? _currentChapterTitle!
-                      : (widget.document.isEpub
-                          ? 'Chapter ${_currentChapterIndex + 1}'
-                          : 'Page ${_currentPageIndex + 1}'),
-                  style: AppTypography.micro.copyWith(
-                    color: theme.textMuted,
-                    fontSize: 11,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.center,
+                ValueListenableBuilder<String?>(
+                  valueListenable: _chapterTitleNotifier,
+                  builder: (context, chapterTitle, _) {
+                    return ValueListenableBuilder<int>(
+                      valueListenable: _activeChapterIndexNotifier,
+                      builder: (context, activeChapterIdx, _) {
+                        return Text(
+                          (chapterTitle != null && chapterTitle.isNotEmpty)
+                              ? chapterTitle
+                              : (widget.document.isEpub
+                                    ? 'Chapter ${activeChapterIdx + 1}'
+                                    : 'Page ${activeChapterIdx + 1}'),
+                          style: AppTypography.micro.copyWith(
+                            color: theme.textMuted,
+                            fontSize: 11,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                        );
+                      },
+                    );
+                  },
                 ),
               ],
             ),
@@ -1603,16 +1742,19 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
             ),
 
           // Bookmark Toggle Button
-          Builder(
-            builder: (context) {
-              final bookmarksAsync =
-                  ref.watch(bookmarksStreamProvider(widget.document.id));
+          ValueListenableBuilder<int>(
+            valueListenable: _activeChapterIndexNotifier,
+            builder: (context, activeChapterIdx, _) {
+              final bookmarksAsync = ref.watch(
+                bookmarksStreamProvider(widget.document.id),
+              );
               final settings = ref.watch(readerSettingsProvider);
               final activeAnchor = ref.watch(activeReadingAnchorProvider);
               final activeBookmark = findBookmarkForActivePage(
                 bookmarks: bookmarksAsync.value ?? const [],
-                chapterIndex: _currentChapterIndex,
-                activePageChunk: (_currentChapterPages.isNotEmpty &&
+                chapterIndex: activeChapterIdx,
+                activePageChunk:
+                    (_currentChapterPages.isNotEmpty &&
                         _currentPageIndexInChapter >= 0 &&
                         _currentPageIndexInChapter <
                             _currentChapterPages.length)
@@ -1652,8 +1794,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
               color: !hasInstalledModels
                   ? theme.textMuted.withValues(alpha: 0.35)
                   : (_isTtsBarVisible || isTtsPlaying
-                      ? theme.accent
-                      : theme.textPrimary),
+                        ? theme.accent
+                        : theme.textPrimary),
             ),
             onPressed: _toggleTtsPlayback,
           ),

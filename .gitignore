@@ -55,3 +55,6 @@ test_assets/
 
 docs
 *_plan.md
+
+# Vendored ONNX Runtime binaries
+plugins/flutter_onnxruntime/linux/onnxruntime/

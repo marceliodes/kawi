@@ -15,10 +15,29 @@ project(${PROJECT_NAME} LANGUAGES CXX)
 set(PLUGIN_NAME "flutter_onnxruntime_plugin")
 
 # === ONNX Runtime Configuration ===
-# Option 1: Use pre-installed ONNX Runtime (preferred for system packages)
 option(USE_SYSTEM_ONNXRUNTIME "Use system-installed ONNX Runtime" ON)
 
-if(USE_SYSTEM_ONNXRUNTIME)
+# Option 0: Use vendored ONNX Runtime if present in the plugin source tree
+set(VENDORED_ONNXRUNTIME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/onnxruntime")
+if(EXISTS "${VENDORED_ONNXRUNTIME_DIR}/include/onnxruntime_cxx_api.h")
+  message(STATUS "Using vendored ONNX Runtime from: ${VENDORED_ONNXRUNTIME_DIR}")
+  set(USE_VENDORED_ONNXRUNTIME TRUE)
+  set(USE_SYSTEM_ONNXRUNTIME OFF)
+  set(ONNXRUNTIME_FOUND TRUE)
+  set(ONNXRUNTIME_INCLUDE_DIRS "${VENDORED_ONNXRUNTIME_DIR}/include")
+  set(ONNXRUNTIME_LIBRARY "${VENDORED_ONNXRUNTIME_DIR}/lib/libonnxruntime.so")
+  set(ONNXRUNTIME_LIBRARIES ${ONNXRUNTIME_LIBRARY})
+  if(EXISTS "${VENDORED_ONNXRUNTIME_DIR}/lib/libonnxruntime.so.1.18.1")
+    set(ONNXRUNTIME_BUNDLED_LIBRARIES "${VENDORED_ONNXRUNTIME_DIR}/lib/libonnxruntime.so.1.18.1")
+  else()
+    set(ONNXRUNTIME_BUNDLED_LIBRARIES "${VENDORED_ONNXRUNTIME_DIR}/lib/libonnxruntime.so")
+  endif()
+else()
+  set(USE_VENDORED_ONNXRUNTIME FALSE)
+endif()
+
+# Option 1: Use pre-installed ONNX Runtime (preferred for system packages)
+if(NOT USE_VENDORED_ONNXRUNTIME AND USE_SYSTEM_ONNXRUNTIME)
   # Try to find ONNX Runtime using pkg-config
   find_package(PkgConfig)
   if(PkgConfig_FOUND)
@@ -62,8 +81,8 @@ if(USE_SYSTEM_ONNXRUNTIME)
   endif()
 endif()
 
-# Option 2: Download ONNX Runtime if not using system installed version
-if(NOT USE_SYSTEM_ONNXRUNTIME)
+# Option 2: Download ONNX Runtime if not using vendored or system installed version
+if(NOT USE_VENDORED_ONNXRUNTIME AND NOT USE_SYSTEM_ONNXRUNTIME)
   include(FetchContent)
 
   # Set ONNX Runtime version - make sure this is defined Only set if not already defined, to allow the parent project to
@@ -235,18 +254,29 @@ target_link_libraries(${PLUGIN_NAME} PRIVATE ${ONNXRUNTIME_LIBRARIES})
 
 # Add a post-build command to copy ONNX Runtime libraries to the build directory
 if(NOT USE_SYSTEM_ONNXRUNTIME AND ONNXRUNTIME_LIBRARY)
-  add_custom_command(
-    TARGET ${PLUGIN_NAME}
-    POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${ONNXRUNTIME_LIBRARY} $<TARGET_FILE_DIR:${PLUGIN_NAME}>
-    COMMENT "Copying ONNX Runtime library to build directory")
+  if(ONNXRUNTIME_BUNDLED_LIBRARIES)
+    set(ONNXRUNTIME_COPY_LIBS ${ONNXRUNTIME_BUNDLED_LIBRARIES})
+  else()
+    set(ONNXRUNTIME_COPY_LIBS ${ONNXRUNTIME_LIBRARY})
+  endif()
+  foreach(ORT_LIB ${ONNXRUNTIME_COPY_LIBS})
+    add_custom_command(
+      TARGET ${PLUGIN_NAME}
+      POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different ${ORT_LIB} $<TARGET_FILE_DIR:${PLUGIN_NAME}>
+      COMMENT "Copying ONNX Runtime library (${ORT_LIB}) to build directory")
+  endforeach()
 endif()
 
 # List of absolute paths to libraries that should be bundled with the plugin. This list could contain prebuilt
 # libraries, or libraries created by an external build triggered from this build file.
 if(NOT USE_SYSTEM_ONNXRUNTIME AND ONNXRUNTIME_LIBRARY)
-  # When using the downloaded version, we need to bundle the library
-  set(bundled_libs ${ONNXRUNTIME_LIBRARY})
+  # When using the vendored or downloaded version, we need to bundle the library
+  if(ONNXRUNTIME_BUNDLED_LIBRARIES)
+    set(bundled_libs ${ONNXRUNTIME_BUNDLED_LIBRARIES})
+  else()
+    set(bundled_libs ${ONNXRUNTIME_LIBRARY})
+  endif()
 else()
   # When using system library, don't bundle it
   set(bundled_libs "")

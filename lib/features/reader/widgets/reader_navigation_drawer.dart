@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -15,8 +17,12 @@ import '../providers/document_content_provider.dart';
 import '../providers/highlights_provider.dart';
 import '../providers/reader_settings_provider.dart';
 import '../providers/search_provider.dart';
+import '../services/annotation_export_coordinator.dart';
 import '../services/document_extractor.dart';
 import 'highlight_note_dialog.dart';
+import 'reader_selection_toolbar.dart';
+
+enum _NotesExportAction { saveFiltered, saveAll, copyFiltered, copyAll }
 
 enum NavigationDrawerTab {
   contents,
@@ -51,6 +57,8 @@ class ReaderNavigationDrawer extends ConsumerStatefulWidget {
     super.key,
     required this.documentId,
     required this.filePath,
+    this.documentTitle,
+    this.documentAuthor,
     required this.currentPageIndex,
     required this.onSelectPage,
     this.onSelectAnchor,
@@ -61,6 +69,8 @@ class ReaderNavigationDrawer extends ConsumerStatefulWidget {
 
   final String documentId;
   final String filePath;
+  final String? documentTitle;
+  final String? documentAuthor;
   final int currentPageIndex;
   final ValueChanged<int> onSelectPage;
   final ValueChanged<ReadingAnchor>? onSelectAnchor;
@@ -79,12 +89,20 @@ class _ReaderNavigationDrawerState
   final TextEditingController _searchController = TextEditingController();
   late final FocusNode _searchFocusNode;
   bool _wasEscapeHandledOnKeyDown = false;
+  final Set<String> _selectedColorFilters = <String>{};
+  bool _filterHasNoteOnly = false;
+  bool _isMultiSelectMode = false;
+  final Set<String> _selectedHighlightIds = <String>{};
+  ({String message, bool isError})? _feedbackBanner;
+  Timer? _feedbackTimer;
 
   @override
   void initState() {
     super.initState();
     _activeTab = widget.initialTab;
-    ref.read(searchControllerProvider.notifier).setDocumentFilePath(widget.filePath);
+    ref
+        .read(searchControllerProvider.notifier)
+        .setDocumentFilePath(widget.filePath);
 
     if (widget.autoFocusSearch) {
       _searchController.text = ref.read(searchControllerProvider).query;
@@ -129,7 +147,17 @@ class _ReaderNavigationDrawerState
   void didUpdateWidget(covariant ReaderNavigationDrawer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.filePath != widget.filePath) {
-      ref.read(searchControllerProvider.notifier).setDocumentFilePath(widget.filePath);
+      ref
+          .read(searchControllerProvider.notifier)
+          .setDocumentFilePath(widget.filePath);
+    }
+    if (oldWidget.documentId != widget.documentId) {
+      _selectedColorFilters.clear();
+      _filterHasNoteOnly = false;
+      _isMultiSelectMode = false;
+      _selectedHighlightIds.clear();
+      _feedbackTimer?.cancel();
+      _feedbackBanner = null;
     }
     if (widget.autoFocusSearch && !oldWidget.autoFocusSearch) {
       _searchFocusNode.requestFocus();
@@ -138,6 +166,7 @@ class _ReaderNavigationDrawerState
 
   @override
   void dispose() {
+    _feedbackTimer?.cancel();
     _searchFocusNode.dispose();
     _searchController.dispose();
     super.dispose();
@@ -178,8 +207,12 @@ class _ReaderNavigationDrawerState
                         theme: theme,
                         showPageNumbers: showPageNumbers,
                       ),
-                      NavigationDrawerTab.bookmarks => _buildBookmarksTab(theme),
-                      NavigationDrawerTab.annotations => _buildAnnotationsTab(theme),
+                      NavigationDrawerTab.bookmarks => _buildBookmarksTab(
+                        theme,
+                      ),
+                      NavigationDrawerTab.annotations => _buildAnnotationsTab(
+                        theme,
+                      ),
                     },
             ),
           ],
@@ -247,12 +280,17 @@ class _ReaderNavigationDrawerState
     required NavigationDrawerTab tab,
     required ReaderThemeData theme,
   }) {
-    final isSelected = _activeTab == tab && _searchController.text.trim().isEmpty;
+    final isSelected =
+        _activeTab == tab && _searchController.text.trim().isEmpty;
 
     return InkWell(
       onTap: () {
         setState(() {
           _activeTab = tab;
+          if (tab != NavigationDrawerTab.annotations) {
+            _isMultiSelectMode = false;
+            _selectedHighlightIds.clear();
+          }
           if (_searchController.text.isNotEmpty) {
             _searchController.clear();
             ref.read(searchControllerProvider.notifier).clearSearch();
@@ -261,10 +299,7 @@ class _ReaderNavigationDrawerState
       },
       borderRadius: BorderRadius.circular(Radii.sm),
       child: Container(
-        padding: const EdgeInsets.symmetric(
-          horizontal: 4,
-          vertical: 6,
-        ),
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
         decoration: BoxDecoration(
           color: isSelected
               ? theme.accent.withValues(alpha: 0.12)
@@ -277,10 +312,10 @@ class _ReaderNavigationDrawerState
             PhosphorIcon(
               isSelected
                   ? (tab == NavigationDrawerTab.bookmarks
-                      ? PhosphorIconsFill.bookmarkSimple
-                      : tab == NavigationDrawerTab.annotations
-                          ? PhosphorIconsFill.highlighterCircle
-                          : PhosphorIconsFill.listBullets)
+                        ? PhosphorIconsFill.bookmarkSimple
+                        : tab == NavigationDrawerTab.annotations
+                        ? PhosphorIconsFill.highlighterCircle
+                        : PhosphorIconsFill.listBullets)
                   : tab.icon,
               size: 15.0,
               color: isSelected ? theme.accent : theme.textMuted,
@@ -416,9 +451,7 @@ class _ReaderNavigationDrawerState
                 const SizedBox(height: Spacing.xxs),
                 Text(
                   'This document does not contain outline markers.',
-                  style: AppTypography.micro.copyWith(
-                    color: theme.textMuted,
-                  ),
+                  style: AppTypography.micro.copyWith(color: theme.textMuted),
                 ),
               ],
             ),
@@ -462,11 +495,13 @@ class _ReaderNavigationDrawerState
       onTap: () {
         if (item.entry.pageIndex >= 0) {
           if (widget.onSelectAnchor != null) {
-            widget.onSelectAnchor!(ReadingAnchor(
-              chapterIndex: item.entry.pageIndex,
-              paragraphIndex: 0,
-              charOffset: 0,
-            ));
+            widget.onSelectAnchor!(
+              ReadingAnchor(
+                chapterIndex: item.entry.pageIndex,
+                paragraphIndex: 0,
+                charOffset: 0,
+              ),
+            );
           } else {
             widget.onSelectPage(item.entry.pageIndex);
           }
@@ -492,8 +527,8 @@ class _ReaderNavigationDrawerState
                 item.entry.title.isNotEmpty
                     ? item.entry.title
                     : (item.entry.pageIndex >= 0
-                        ? 'Chapter ${item.entry.pageIndex + 1}'
-                        : 'Section'),
+                          ? 'Chapter ${item.entry.pageIndex + 1}'
+                          : 'Section'),
                 style: AppTypography.body.copyWith(
                   color: isCurrent ? theme.accent : theme.textPrimary,
                   fontWeight: isCurrent ? FontWeight.w600 : FontWeight.w400,
@@ -519,7 +554,9 @@ class _ReaderNavigationDrawerState
   }
 
   Widget _buildBookmarksTab(ReaderThemeData theme) {
-    final bookmarksAsync = ref.watch(bookmarksStreamProvider(widget.documentId));
+    final bookmarksAsync = ref.watch(
+      bookmarksStreamProvider(widget.documentId),
+    );
 
     return bookmarksAsync.when(
       loading: () => Center(
@@ -579,10 +616,7 @@ class _ReaderNavigationDrawerState
           separatorBuilder: (_, _) => const SizedBox(height: Spacing.xs),
           itemBuilder: (context, index) {
             final bookmark = bookmarks[index];
-            return _buildBookmarkCard(
-              theme: theme,
-              bookmark: bookmark,
-            );
+            return _buildBookmarkCard(theme: theme, bookmark: bookmark);
           },
         );
       },
@@ -688,8 +722,9 @@ class _ReaderNavigationDrawerState
   }
 
   Widget _buildAnnotationsTab(ReaderThemeData theme) {
-    final highlightsAsync =
-        ref.watch(highlightsStreamProvider(widget.documentId));
+    final highlightsAsync = ref.watch(
+      highlightsStreamProvider(widget.documentId),
+    );
 
     return highlightsAsync.when(
       loading: () => Center(
@@ -728,12 +763,10 @@ class _ReaderNavigationDrawerState
                 ),
                 const SizedBox(height: Spacing.xxs),
                 Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: Spacing.xl),
+                  padding: const EdgeInsets.symmetric(horizontal: Spacing.xl),
                   child: Text(
                     'Select any text in the reader to highlight or add notes.',
-                    style: AppTypography.micro
-                        .copyWith(color: theme.textMuted),
+                    style: AppTypography.micro.copyWith(color: theme.textMuted),
                     textAlign: TextAlign.center,
                   ),
                 ),
@@ -742,20 +775,70 @@ class _ReaderNavigationDrawerState
           );
         }
 
-        return ListView.separated(
-          padding: const EdgeInsets.symmetric(
-            horizontal: Spacing.sm,
-            vertical: Spacing.xs,
-          ),
-          itemCount: highlights.length,
-          separatorBuilder: (_, _) => const SizedBox(height: Spacing.xs),
-          itemBuilder: (context, index) {
-            final highlight = highlights[index];
-            return _buildHighlightCard(
+        final hasActiveFilters =
+            _selectedColorFilters.isNotEmpty || _filterHasNoteOnly;
+        final visibleHighlights = highlights
+            .where((h) {
+              if (_selectedColorFilters.isNotEmpty &&
+                  !_selectedColorFilters.contains(h.colorHex.toLowerCase())) {
+                return false;
+              }
+              if (_filterHasNoteOnly &&
+                  (h.note == null || h.note!.trim().isEmpty)) {
+                return false;
+              }
+              return true;
+            })
+            .toList(growable: false);
+
+        final visibleIds = visibleHighlights.map((h) => h.id).toSet();
+        final selectedVisibleIds = _selectedHighlightIds
+            .where(visibleIds.contains)
+            .toList(growable: false);
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildNotesUtilityBar(
               theme: theme,
-              highlight: highlight,
-            );
-          },
+              allHighlights: highlights,
+              visibleHighlights: visibleHighlights,
+              hasActiveFilters: hasActiveFilters,
+              selectedVisibleIds: selectedVisibleIds,
+            ),
+            const Divider(height: 1),
+            if (_feedbackBanner != null) _buildFeedbackBanner(theme),
+            Expanded(
+              child: visibleHighlights.isEmpty
+                  ? _buildFilteredEmptyState(theme)
+                  : ListView.separated(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: Spacing.sm,
+                        vertical: Spacing.xs,
+                      ),
+                      itemCount: visibleHighlights.length,
+                      separatorBuilder: (_, _) =>
+                          const SizedBox(height: Spacing.xs),
+                      itemBuilder: (context, index) {
+                        final highlight = visibleHighlights[index];
+                        return _buildHighlightCard(
+                          theme: theme,
+                          highlight: highlight,
+                          isSelected: _selectedHighlightIds.contains(
+                            highlight.id,
+                          ),
+                        );
+                      },
+                    ),
+            ),
+            if (_isMultiSelectMode) ...[
+              const Divider(height: 1),
+              _buildBatchActionBar(
+                theme: theme,
+                selectedVisibleIds: selectedVisibleIds,
+              ),
+            ],
+          ],
         );
       },
     );
@@ -764,6 +847,7 @@ class _ReaderNavigationDrawerState
   Widget _buildHighlightCard({
     required ReaderThemeData theme,
     required Highlight highlight,
+    bool isSelected = false,
   }) {
     final chapterTitleAsync = ref.watch(
       documentChapterTitleProvider((
@@ -775,9 +859,14 @@ class _ReaderNavigationDrawerState
 
     return Container(
       decoration: BoxDecoration(
-        color: theme.bgCanvas,
+        color: isSelected
+            ? theme.accent.withValues(alpha: 0.08)
+            : theme.bgCanvas,
         borderRadius: BorderRadius.circular(Radii.sm),
-        border: Border.all(color: theme.borderSubtle),
+        border: Border.all(
+          color: isSelected ? theme.accent : theme.borderSubtle,
+          width: isSelected ? 1.5 : 1.0,
+        ),
       ),
       child: Material(
         color: Colors.transparent,
@@ -785,6 +874,16 @@ class _ReaderNavigationDrawerState
         child: InkWell(
           borderRadius: BorderRadius.circular(Radii.sm),
           onTap: () {
+            if (_isMultiSelectMode) {
+              setState(() {
+                if (isSelected) {
+                  _selectedHighlightIds.remove(highlight.id);
+                } else {
+                  _selectedHighlightIds.add(highlight.id);
+                }
+              });
+              return;
+            }
             if (widget.onSelectAnchor != null) {
               widget.onSelectAnchor!(highlight.startAnchor);
             } else {
@@ -796,9 +895,19 @@ class _ReaderNavigationDrawerState
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Header row: Color indicator, Chapter title, and Action buttons
+                // Header row: Selection checkbox (if active), Color indicator, Chapter title, and Action buttons
                 Row(
                   children: [
+                    if (_isMultiSelectMode) ...[
+                      PhosphorIcon(
+                        isSelected
+                            ? PhosphorIconsFill.checkSquare
+                            : PhosphorIconsLight.square,
+                        size: 16,
+                        color: isSelected ? theme.accent : theme.textMuted,
+                      ),
+                      const SizedBox(width: Spacing.xs),
+                    ],
                     // Color indicator
                     Container(
                       width: 12,
@@ -841,66 +950,97 @@ class _ReaderNavigationDrawerState
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
-                    // Edit Note Button
-                    IconButton(
-                      tooltip:
-                          highlight.note != null ? 'Edit note' : 'Add note',
-                      icon: PhosphorIcon(
-                        highlight.note != null
-                            ? PhosphorIconsFill.chatTeardropText
-                            : PhosphorIconsLight.chatTeardropText,
-                        size: 16,
-                        color: highlight.note != null
-                            ? theme.accent
-                            : theme.textMuted,
-                      ),
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(),
-                      onPressed: () {
-                        HighlightNoteDialog.show(
-                          context,
-                          selectedText: highlight.highlightedText,
-                          initialColorHex: highlight.colorHex,
-                          initialNote: highlight.note,
-                          onSave: (colorHex, note) async {
+                    if (!_isMultiSelectMode) ...[
+                      // Copy as Markdown Button
+                      IconButton(
+                        tooltip: 'Copy as Markdown',
+                        icon: PhosphorIcon(
+                          PhosphorIconsLight.copy,
+                          size: 16,
+                          color: theme.textMuted,
+                        ),
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(),
+                        onPressed: () async {
+                          try {
                             await ref
-                                .read(highlightsControllerProvider)
-                                .updateNote(
-                                  highlight.id,
-                                  note.isNotEmpty ? note : null,
+                                .read(annotationExportCoordinatorProvider)
+                                .copySingleHighlightAsMarkdown(
+                                  filePath: widget.filePath,
+                                  highlight: highlight,
+                                  chapterTitle: chapterTitle,
                                 );
-                            await ref
-                                .read(highlightsControllerProvider)
-                                .updateColor(
-                                  highlight.id,
-                                  colorHex,
-                                );
-                          },
-                          onDelete: () async {
-                            await ref
-                                .read(highlightsControllerProvider)
-                                .deleteHighlight(highlight.id);
-                          },
-                        );
-                      },
-                    ),
-                    const SizedBox(width: Spacing.xs),
-                    // Delete Highlight Button
-                    IconButton(
-                      tooltip: 'Delete highlight',
-                      icon: PhosphorIcon(
-                        PhosphorIconsLight.trash,
-                        size: 16,
-                        color: theme.textMuted,
+                            if (!mounted) return;
+                            _showFeedback('Copied highlight as Markdown');
+                          } catch (e) {
+                            if (!mounted) return;
+                            _showFeedback(
+                              'Failed to copy highlight: $e',
+                              isError: true,
+                            );
+                          }
+                        },
                       ),
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(),
-                      onPressed: () {
-                        ref
-                            .read(highlightsControllerProvider)
-                            .deleteHighlight(highlight.id);
-                      },
-                    ),
+                      const SizedBox(width: Spacing.xs),
+                      // Edit Note Button
+                      IconButton(
+                        tooltip: highlight.note != null
+                            ? 'Edit note'
+                            : 'Add note',
+                        icon: PhosphorIcon(
+                          highlight.note != null
+                              ? PhosphorIconsFill.chatTeardropText
+                              : PhosphorIconsLight.chatTeardropText,
+                          size: 16,
+                          color: highlight.note != null
+                              ? theme.accent
+                              : theme.textMuted,
+                        ),
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(),
+                        onPressed: () {
+                          HighlightNoteDialog.show(
+                            context,
+                            selectedText: highlight.highlightedText,
+                            initialColorHex: highlight.colorHex,
+                            initialNote: highlight.note,
+                            onSave: (colorHex, note) async {
+                              await ref
+                                  .read(highlightsControllerProvider)
+                                  .updateNote(
+                                    highlight.id,
+                                    note.isNotEmpty ? note : null,
+                                  );
+                              await ref
+                                  .read(highlightsControllerProvider)
+                                  .updateColor(highlight.id, colorHex);
+                            },
+                            onDelete: () async {
+                              await ref
+                                  .read(highlightsControllerProvider)
+                                  .deleteHighlight(highlight.id);
+                            },
+                          );
+                        },
+                      ),
+                      const SizedBox(width: Spacing.xs),
+                      // Delete Highlight Button
+                      IconButton(
+                        tooltip: 'Delete highlight',
+                        icon: PhosphorIcon(
+                          PhosphorIconsLight.trash,
+                          size: 16,
+                          color: theme.textMuted,
+                        ),
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(),
+                        onPressed: () {
+                          ref
+                              .read(highlightsControllerProvider)
+                              .deleteHighlight(highlight.id);
+                        },
+                      ),
+                    ],
                   ],
                 ),
                 const SizedBox(height: Spacing.xxs),
@@ -983,6 +1123,787 @@ class _ReaderNavigationDrawerState
     );
   }
 
+  void _showFeedback(String message, {bool isError = false}) {
+    _feedbackTimer?.cancel();
+    setState(() {
+      _feedbackBanner = (message: message, isError: isError);
+    });
+    _feedbackTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted) {
+        setState(() {
+          _feedbackBanner = null;
+        });
+      }
+    });
+  }
+
+  Widget _buildNotesUtilityBar({
+    required ReaderThemeData theme,
+    required List<Highlight> allHighlights,
+    required List<Highlight> visibleHighlights,
+    required bool hasActiveFilters,
+    required List<String> selectedVisibleIds,
+  }) {
+    final allVisibleSelected =
+        visibleHighlights.isNotEmpty &&
+        selectedVisibleIds.length == visibleHighlights.length;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        Spacing.sm,
+        Spacing.xs,
+        Spacing.sm,
+        Spacing.xs,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // Row 1: Count / Select All, Export menu, Select toggle
+          Row(
+            children: [
+              if (_isMultiSelectMode) ...[
+                TextButton.icon(
+                  onPressed: visibleHighlights.isEmpty
+                      ? null
+                      : () {
+                          setState(() {
+                            if (allVisibleSelected) {
+                              for (final h in visibleHighlights) {
+                                _selectedHighlightIds.remove(h.id);
+                              }
+                            } else {
+                              for (final h in visibleHighlights) {
+                                _selectedHighlightIds.add(h.id);
+                              }
+                            }
+                          });
+                        },
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: Spacing.xs,
+                      vertical: 4,
+                    ),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  icon: PhosphorIcon(
+                    allVisibleSelected
+                        ? PhosphorIconsFill.checkSquare
+                        : PhosphorIconsLight.square,
+                    size: 15,
+                    color: theme.accent,
+                  ),
+                  label: Text(
+                    allVisibleSelected ? 'Deselect All' : 'Select All',
+                    style: AppTypography.micro.copyWith(
+                      color: theme.accent,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: Spacing.xs),
+                Expanded(
+                  child: Text(
+                    '${selectedVisibleIds.length} selected',
+                    style: AppTypography.micro.copyWith(color: theme.textMuted),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ] else
+                Expanded(
+                  child: Text(
+                    hasActiveFilters
+                        ? '${visibleHighlights.length} of ${allHighlights.length} notes'
+                        : '${allHighlights.length} ${allHighlights.length == 1 ? 'note' : 'notes'}',
+                    style: AppTypography.micro.copyWith(color: theme.textMuted),
+                  ),
+                ),
+              if (!_isMultiSelectMode)
+                PopupMenuButton<_NotesExportAction>(
+                  tooltip: 'Export notes',
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 28,
+                    minHeight: 28,
+                  ),
+                  color: theme.bgCard,
+                  surfaceTintColor: Colors.transparent,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(Radii.sm),
+                    side: BorderSide(color: theme.borderSubtle),
+                  ),
+                  icon: PhosphorIcon(
+                    PhosphorIconsLight.export,
+                    size: 17,
+                    color: theme.textPrimary,
+                  ),
+                  onSelected: (action) => _handleExportAction(
+                    action: action,
+                    allHighlights: allHighlights,
+                    visibleHighlights: visibleHighlights,
+                  ),
+                  itemBuilder: (context) {
+                    if (hasActiveFilters) {
+                      return [
+                        PopupMenuItem<_NotesExportAction>(
+                          value: _NotesExportAction.saveFiltered,
+                          child: _buildExportMenuRow(
+                            theme: theme,
+                            icon: PhosphorIconsLight.fileMd,
+                            label:
+                                'Save filtered (${visibleHighlights.length}) as Markdown (.md)',
+                          ),
+                        ),
+                        PopupMenuItem<_NotesExportAction>(
+                          value: _NotesExportAction.saveAll,
+                          child: _buildExportMenuRow(
+                            theme: theme,
+                            icon: PhosphorIconsLight.fileMd,
+                            label:
+                                'Save all (${allHighlights.length}) as Markdown (.md)',
+                          ),
+                        ),
+                        PopupMenuItem<_NotesExportAction>(
+                          value: _NotesExportAction.copyFiltered,
+                          child: _buildExportMenuRow(
+                            theme: theme,
+                            icon: PhosphorIconsLight.clipboardText,
+                            label:
+                                'Copy filtered (${visibleHighlights.length}) as Markdown',
+                          ),
+                        ),
+                        PopupMenuItem<_NotesExportAction>(
+                          value: _NotesExportAction.copyAll,
+                          child: _buildExportMenuRow(
+                            theme: theme,
+                            icon: PhosphorIconsLight.clipboardText,
+                            label:
+                                'Copy all (${allHighlights.length}) as Markdown',
+                          ),
+                        ),
+                      ];
+                    }
+                    return [
+                      PopupMenuItem<_NotesExportAction>(
+                        value: _NotesExportAction.saveAll,
+                        child: _buildExportMenuRow(
+                          theme: theme,
+                          icon: PhosphorIconsLight.fileMd,
+                          label: 'Save as Markdown (.md)',
+                        ),
+                      ),
+                      PopupMenuItem<_NotesExportAction>(
+                        value: _NotesExportAction.copyAll,
+                        child: _buildExportMenuRow(
+                          theme: theme,
+                          icon: PhosphorIconsLight.clipboardText,
+                          label: 'Copy all as Markdown',
+                        ),
+                      ),
+                    ];
+                  },
+                ),
+              const SizedBox(width: Spacing.xxs),
+              TextButton.icon(
+                onPressed: () {
+                  setState(() {
+                    _isMultiSelectMode = !_isMultiSelectMode;
+                    if (!_isMultiSelectMode) {
+                      _selectedHighlightIds.clear();
+                    }
+                  });
+                },
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: Spacing.xs,
+                    vertical: 4,
+                  ),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  backgroundColor: _isMultiSelectMode
+                      ? theme.accent.withValues(alpha: 0.12)
+                      : Colors.transparent,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(Radii.sm),
+                  ),
+                ),
+                icon: PhosphorIcon(
+                  _isMultiSelectMode
+                      ? PhosphorIconsFill.checkSquare
+                      : PhosphorIconsLight.checkSquare,
+                  size: 15,
+                  color: _isMultiSelectMode ? theme.accent : theme.textMuted,
+                ),
+                label: Text(
+                  _isMultiSelectMode ? 'Done' : 'Select',
+                  style: AppTypography.micro.copyWith(
+                    color: _isMultiSelectMode
+                        ? theme.accent
+                        : theme.textPrimary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: Spacing.xs),
+
+          // Row 2: Horizontal Filter Chips (All, Colors, Underline, Has Note)
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                InkWell(
+                  onTap: () {
+                    setState(() {
+                      _selectedColorFilters.clear();
+                      _filterHasNoteOnly = false;
+                    });
+                  },
+                  borderRadius: BorderRadius.circular(Radii.sm),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: Spacing.xs,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: !hasActiveFilters
+                          ? theme.accent.withValues(alpha: 0.12)
+                          : theme.bgCanvas,
+                      borderRadius: BorderRadius.circular(Radii.sm),
+                      border: Border.all(
+                        color: !hasActiveFilters
+                            ? theme.accent
+                            : theme.borderSubtle,
+                      ),
+                    ),
+                    child: Text(
+                      'All',
+                      style: AppTypography.micro.copyWith(
+                        color: !hasActiveFilters
+                            ? theme.accent
+                            : theme.textMuted,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: Spacing.xs),
+                for (final c in kHighlightColors) ...[
+                  _buildFilterColorChip(
+                    theme: theme,
+                    label: c.label,
+                    hex: c.hex,
+                    color: c.color,
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                _buildFilterUnderlineChip(theme: theme),
+                Container(
+                  height: 16,
+                  width: 1,
+                  margin: const EdgeInsets.symmetric(horizontal: Spacing.xs),
+                  color: theme.borderSubtle,
+                ),
+                InkWell(
+                  onTap: () {
+                    setState(() {
+                      _filterHasNoteOnly = !_filterHasNoteOnly;
+                    });
+                  },
+                  borderRadius: BorderRadius.circular(Radii.sm),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: Spacing.xs,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _filterHasNoteOnly
+                          ? theme.accent.withValues(alpha: 0.12)
+                          : theme.bgCanvas,
+                      borderRadius: BorderRadius.circular(Radii.sm),
+                      border: Border.all(
+                        color: _filterHasNoteOnly
+                            ? theme.accent
+                            : theme.borderSubtle,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        PhosphorIcon(
+                          _filterHasNoteOnly
+                              ? PhosphorIconsFill.chatTeardropText
+                              : PhosphorIconsLight.chatTeardropText,
+                          size: 13,
+                          color: _filterHasNoteOnly
+                              ? theme.accent
+                              : theme.textMuted,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          'Has Note',
+                          style: AppTypography.micro.copyWith(
+                            color: _filterHasNoteOnly
+                                ? theme.accent
+                                : theme.textMuted,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildExportMenuRow({
+    required ReaderThemeData theme,
+    required PhosphorIconData icon,
+    required String label,
+  }) {
+    return Row(
+      children: [
+        PhosphorIcon(icon, size: 16, color: theme.textPrimary),
+        const SizedBox(width: Spacing.xs),
+        Flexible(
+          child: Text(
+            label,
+            style: AppTypography.body.copyWith(
+              color: theme.textPrimary,
+              fontSize: 13,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildFilterColorChip({
+    required ReaderThemeData theme,
+    required String label,
+    required String hex,
+    required Color color,
+  }) {
+    final normalized = hex.toLowerCase();
+    final isSelected = _selectedColorFilters.contains(normalized);
+    return Tooltip(
+      message: 'Filter $label',
+      child: InkWell(
+        onTap: () {
+          setState(() {
+            if (isSelected) {
+              _selectedColorFilters.remove(normalized);
+            } else {
+              _selectedColorFilters.add(normalized);
+            }
+          });
+        },
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          width: 22,
+          height: 22,
+          decoration: BoxDecoration(
+            color: color,
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: isSelected ? theme.accent : Colors.black26,
+              width: isSelected ? 2.5 : 1.0,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFilterUnderlineChip({required ReaderThemeData theme}) {
+    final isSelected = _selectedColorFilters.contains('underline');
+    return Tooltip(
+      message: 'Filter Underline',
+      child: InkWell(
+        onTap: () {
+          setState(() {
+            if (isSelected) {
+              _selectedColorFilters.remove('underline');
+            } else {
+              _selectedColorFilters.add('underline');
+            }
+          });
+        },
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          width: 22,
+          height: 22,
+          decoration: BoxDecoration(
+            color: isSelected
+                ? theme.accent.withValues(alpha: 0.16)
+                : theme.bgCanvas,
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: isSelected ? theme.accent : theme.borderSubtle,
+              width: isSelected ? 2.0 : 1.0,
+            ),
+          ),
+          child: Center(
+            child: Text(
+              'U',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+                decoration: TextDecoration.underline,
+                decorationThickness: 2.0,
+                color: isSelected ? theme.accent : theme.textPrimary,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFeedbackBanner(ReaderThemeData theme) {
+    final banner = _feedbackBanner!;
+    final borderColor = banner.isError
+        ? Colors.redAccent
+        : theme.accent.withValues(alpha: 0.45);
+    final iconColor = banner.isError ? Colors.redAccent : theme.accent;
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(Spacing.sm, Spacing.xs, Spacing.sm, 0),
+      padding: const EdgeInsets.symmetric(
+        horizontal: Spacing.sm,
+        vertical: Spacing.xs,
+      ),
+      decoration: BoxDecoration(
+        color: theme.bgCanvas,
+        borderRadius: BorderRadius.circular(Radii.sm),
+        border: Border.all(color: borderColor),
+      ),
+      child: Row(
+        children: [
+          PhosphorIcon(
+            banner.isError
+                ? PhosphorIconsLight.warningCircle
+                : PhosphorIconsFill.checkCircle,
+            size: 15,
+            color: iconColor,
+          ),
+          const SizedBox(width: Spacing.xs),
+          Expanded(
+            child: Text(
+              banner.message,
+              style: AppTypography.micro.copyWith(
+                color: theme.textPrimary,
+                fontSize: 11,
+              ),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          IconButton(
+            tooltip: 'Dismiss',
+            icon: PhosphorIcon(
+              PhosphorIconsLight.x,
+              size: 14,
+              color: theme.textMuted,
+            ),
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(),
+            onPressed: () {
+              _feedbackTimer?.cancel();
+              setState(() {
+                _feedbackBanner = null;
+              });
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFilteredEmptyState(ReaderThemeData theme) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(Spacing.lg),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            PhosphorIcon(
+              PhosphorIconsLight.funnel,
+              size: 40,
+              color: theme.textMuted,
+            ),
+            const SizedBox(height: Spacing.sm),
+            Text(
+              'No Matching Highlights',
+              style: AppTypography.headline.copyWith(color: theme.textPrimary),
+            ),
+            const SizedBox(height: Spacing.xxs),
+            Text(
+              'Adjust or clear your active filters to see annotations.',
+              style: AppTypography.micro.copyWith(color: theme.textMuted),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: Spacing.sm),
+            TextButton(
+              onPressed: () {
+                setState(() {
+                  _selectedColorFilters.clear();
+                  _filterHasNoteOnly = false;
+                });
+              },
+              child: Text(
+                'Clear Filters',
+                style: TextStyle(color: theme.accent),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBatchActionBar({
+    required ReaderThemeData theme,
+    required List<String> selectedVisibleIds,
+  }) {
+    final hasSelection = selectedVisibleIds.isNotEmpty;
+    return Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: Spacing.sm,
+        vertical: Spacing.xs,
+      ),
+      color: theme.bgCard,
+      child: Row(
+        children: [
+          Opacity(
+            opacity: hasSelection ? 1.0 : 0.4,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final c in kHighlightColors)
+                  Tooltip(
+                    message: 'Recolor ${c.label}',
+                    child: InkWell(
+                      onTap: hasSelection
+                          ? () => _applyBatchRecolor(
+                              selectedVisibleIds,
+                              c.hex,
+                              c.label,
+                            )
+                          : null,
+                      borderRadius: BorderRadius.circular(12),
+                      child: Container(
+                        width: 22,
+                        height: 22,
+                        margin: const EdgeInsets.symmetric(horizontal: 3),
+                        decoration: BoxDecoration(
+                          color: c.color,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: Colors.black26),
+                        ),
+                      ),
+                    ),
+                  ),
+                Tooltip(
+                  message: 'Recolor Underline',
+                  child: InkWell(
+                    onTap: hasSelection
+                        ? () => _applyBatchRecolor(
+                            selectedVisibleIds,
+                            'underline',
+                            'Underline',
+                          )
+                        : null,
+                    borderRadius: BorderRadius.circular(12),
+                    child: Container(
+                      width: 22,
+                      height: 22,
+                      margin: const EdgeInsets.symmetric(horizontal: 3),
+                      decoration: BoxDecoration(
+                        color: theme.bgCanvas,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: theme.borderSubtle),
+                      ),
+                      child: Center(
+                        child: Text(
+                          'U',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            decoration: TextDecoration.underline,
+                            decorationThickness: 2.0,
+                            color: theme.textPrimary,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const Spacer(),
+          TextButton.icon(
+            onPressed: hasSelection
+                ? () => _confirmBatchDelete(theme, selectedVisibleIds)
+                : null,
+            style: TextButton.styleFrom(
+              foregroundColor: Colors.redAccent,
+              padding: const EdgeInsets.symmetric(
+                horizontal: Spacing.xs,
+                vertical: 6,
+              ),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            icon: const PhosphorIcon(
+              PhosphorIconsLight.trash,
+              size: 16,
+              color: Colors.redAccent,
+            ),
+            label: Text(
+              'Delete (${selectedVisibleIds.length})',
+              style: AppTypography.micro.copyWith(
+                color: hasSelection ? Colors.redAccent : theme.textMuted,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _handleExportAction({
+    required _NotesExportAction action,
+    required List<Highlight> allHighlights,
+    required List<Highlight> visibleHighlights,
+  }) async {
+    final targetHighlights = switch (action) {
+      _NotesExportAction.saveFiltered ||
+      _NotesExportAction.copyFiltered => visibleHighlights,
+      _NotesExportAction.saveAll || _NotesExportAction.copyAll => allHighlights,
+    };
+
+    if (targetHighlights.isEmpty) {
+      _showFeedback('No highlights to export');
+      return;
+    }
+
+    final coordinator = ref.read(annotationExportCoordinatorProvider);
+    try {
+      switch (action) {
+        case _NotesExportAction.saveFiltered:
+        case _NotesExportAction.saveAll:
+          final result = await coordinator.saveHighlightsAsMarkdown(
+            documentId: widget.documentId,
+            filePath: widget.filePath,
+            highlights: targetHighlights,
+            documentTitle: widget.documentTitle,
+            documentAuthor: widget.documentAuthor,
+          );
+          if (!mounted) return;
+          switch (result) {
+            case AnnotationSaveSuccess(:final fileName, :final count):
+              _showFeedback('Saved $count notes to $fileName');
+            case AnnotationSaveCancelled():
+              break;
+          }
+        case _NotesExportAction.copyFiltered:
+        case _NotesExportAction.copyAll:
+          final count = await coordinator.copyHighlightsAsMarkdown(
+            documentId: widget.documentId,
+            filePath: widget.filePath,
+            highlights: targetHighlights,
+            documentTitle: widget.documentTitle,
+            documentAuthor: widget.documentAuthor,
+          );
+          if (!mounted) return;
+          _showFeedback('Copied $count notes as Markdown');
+      }
+    } catch (e) {
+      if (!mounted) return;
+      _showFeedback('Failed to export notes: $e', isError: true);
+    }
+  }
+
+  Future<void> _applyBatchRecolor(
+    List<String> ids,
+    String colorHex,
+    String label,
+  ) async {
+    try {
+      await ref
+          .read(highlightsControllerProvider)
+          .updateHighlightsColorBatch(ids, colorHex);
+      if (!mounted) return;
+      _showFeedback('Updated ${ids.length} highlights to $label');
+    } catch (e) {
+      if (!mounted) return;
+      _showFeedback('Failed to update highlights: $e', isError: true);
+    }
+  }
+
+  Future<void> _confirmBatchDelete(
+    ReaderThemeData theme,
+    List<String> ids,
+  ) async {
+    final count = ids.length;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        backgroundColor: theme.bgCard,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(Radii.md),
+          side: BorderSide(color: theme.borderSubtle),
+        ),
+        title: Text(
+          'Delete $count Highlight${count == 1 ? '' : 's'}?',
+          style: AppTypography.headline.copyWith(
+            color: theme.textPrimary,
+            fontSize: 16,
+          ),
+        ),
+        content: Text(
+          'This will permanently remove the selected highlight${count == 1 ? '' : 's'} and any attached notes.',
+          style: AppTypography.body.copyWith(color: theme.textPrimary),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: Text('Cancel', style: TextStyle(color: theme.textMuted)),
+          ),
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: Colors.redAccent),
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+    try {
+      await ref.read(highlightsControllerProvider).deleteHighlightsBatch(ids);
+      if (!mounted) return;
+      setState(() {
+        _isMultiSelectMode = false;
+        _selectedHighlightIds.clear();
+      });
+      _showFeedback('Deleted $count highlight${count == 1 ? '' : 's'}');
+    } catch (e) {
+      if (!mounted) return;
+      _showFeedback('Failed to delete highlights: $e', isError: true);
+    }
+  }
+
   String _formatDate(DateTime dt) {
     final months = [
       'Jan',
@@ -1046,9 +1967,7 @@ class _ReaderNavigationDrawerState
         ),
 
         // Results list or Empty State
-        Expanded(
-          child: _buildSearchResultsContent(theme, searchState),
-        ),
+        Expanded(child: _buildSearchResultsContent(theme, searchState)),
       ],
     );
   }
@@ -1152,8 +2071,7 @@ class _ReaderNavigationDrawerState
 
               // Match cards in this chapter
               ...group.matches.map((match) {
-                final isCurrentActive =
-                    searchState.activeMatch?.id == match.id;
+                final isCurrentActive = searchState.activeMatch?.id == match.id;
                 return Padding(
                   padding: const EdgeInsets.only(bottom: Spacing.xs),
                   child: InkWell(
@@ -1178,7 +2096,9 @@ class _ReaderNavigationDrawerState
                         border: Border.all(
                           color: isCurrentActive
                               ? theme.accent.withValues(alpha: 0.5)
-                              : (theme.isDark ? Colors.white10 : Colors.black12),
+                              : (theme.isDark
+                                    ? Colors.white10
+                                    : Colors.black12),
                         ),
                       ),
                       child: _buildSnippetRichText(theme, match),

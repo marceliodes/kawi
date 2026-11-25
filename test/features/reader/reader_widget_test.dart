@@ -348,7 +348,10 @@ void main() {
       expect(mockNotifier.lastSpokenText, isNotNull);
       expect(mockNotifier.lastSpokenText, contains('CHAPTER 1'));
       expect(mockNotifier.lastSpokenText, contains('It was the best of times'));
-      expect(mockNotifier.lastSpokenText, contains('It was the epoch of belief.'));
+      expect(
+        mockNotifier.lastSpokenText,
+        contains('It was the epoch of belief.'),
+      );
 
       // Verify that sentences from all visible pages were collected (not just 1/1 for page 0)
       expect(mockNotifier.state.totalSentences, greaterThanOrEqualTo(4));
@@ -409,8 +412,14 @@ void main() {
 
       expect(mockNotifier.lastSpokenText, isNotNull);
       expect(mockNotifier.lastSpokenText, isNot(contains('[image')));
-      expect(mockNotifier.lastSpokenText, contains('Chapter 1: The Diary (Part 1)'));
-      expect(mockNotifier.lastSpokenText, contains('It was a dark and quiet evening.'));
+      expect(
+        mockNotifier.lastSpokenText,
+        contains('Chapter 1: The Diary (Part 1)'),
+      );
+      expect(
+        mockNotifier.lastSpokenText,
+        contains('It was a dark and quiet evening.'),
+      );
 
       // Sentence 1 must be the chapter title itself, not empty or bracket tokens
       expect(mockNotifier.state.currentSentenceIndex, equals(0));
@@ -470,7 +479,9 @@ void main() {
           documentChapterNodesProvider.overrideWith((ref, arg) {
             return Future.value([
               const HeadingNode(1, [TextSegment('  Chapter 3: Resolve \n')]),
-              const ParagraphNode([TextSegment('Paragraph following heading.')]),
+              const ParagraphNode([
+                TextSegment('Paragraph following heading.'),
+              ]),
             ]);
           }),
         ],
@@ -490,11 +501,12 @@ void main() {
       );
       await tester.pump();
 
-      // Verify SelectableText has ttsHighlight on heading
-      final selectableTexts = tester
-          .widgetList<SelectableText>(find.byType(SelectableText))
+      // Verify RichText has ttsHighlight on heading
+      final richTexts = tester
+          .widgetList<RichText>(find.byType(RichText))
+          .where((r) => r.text.toPlainText().contains('Chapter 3: Resolve'))
           .toList();
-      expect(selectableTexts, isNotEmpty);
+      expect(richTexts, isNotEmpty);
 
       final theme = ReaderThemeTokens.fromPreset(ReaderThemePreset.paper);
       bool headingHighlighted = false;
@@ -507,7 +519,7 @@ void main() {
         }
       }
 
-      checkSpan(selectableTexts.first.textSpan!);
+      checkSpan(richTexts.first.text);
       expect(headingHighlighted, isTrue);
     },
   );
@@ -532,7 +544,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final state = tester.state(find.byType(ReaderScreen)) as WidgetsBindingObserver;
+      final state =
+          tester.state(find.byType(ReaderScreen)) as WidgetsBindingObserver;
       final exitResponse = await state.didRequestAppExit();
       expect(exitResponse, equals(AppExitResponse.exit));
 
@@ -603,7 +616,9 @@ class _MockReaderTtsNotifier extends TtsStateNotifier {
       playbackState: TtsPlaybackState.playing,
       currentSentenceIndex: startSentenceIndex,
       totalSentences: sentences.length,
-      currentSentenceText: sentences.isNotEmpty ? sentences[startSentenceIndex].text : '',
+      currentSentenceText: sentences.isNotEmpty
+          ? sentences[startSentenceIndex].text
+          : '',
     );
   }
 

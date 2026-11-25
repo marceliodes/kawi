@@ -277,10 +277,12 @@ class AppDatabase extends _$AppDatabase {
     required int chapterIndex,
   }) {
     return (select(highlights)
-          ..where((t) =>
-              t.documentId.equals(documentId) &
-              t.startChapterIndex.isSmallerOrEqualValue(chapterIndex) &
-              t.endChapterIndex.isBiggerOrEqualValue(chapterIndex))
+          ..where(
+            (t) =>
+                t.documentId.equals(documentId) &
+                t.startChapterIndex.isSmallerOrEqualValue(chapterIndex) &
+                t.endChapterIndex.isBiggerOrEqualValue(chapterIndex),
+          )
           ..orderBy([
             (t) => OrderingTerm(expression: t.startParagraphIndex),
             (t) => OrderingTerm(expression: t.startCharOffset),
@@ -293,10 +295,12 @@ class AppDatabase extends _$AppDatabase {
     required int chapterIndex,
   }) {
     return (select(highlights)
-          ..where((t) =>
-              t.documentId.equals(documentId) &
-              t.startChapterIndex.isSmallerOrEqualValue(chapterIndex) &
-              t.endChapterIndex.isBiggerOrEqualValue(chapterIndex))
+          ..where(
+            (t) =>
+                t.documentId.equals(documentId) &
+                t.startChapterIndex.isSmallerOrEqualValue(chapterIndex) &
+                t.endChapterIndex.isBiggerOrEqualValue(chapterIndex),
+          )
           ..orderBy([
             (t) => OrderingTerm(expression: t.startParagraphIndex),
             (t) => OrderingTerm(expression: t.startCharOffset),
@@ -324,8 +328,41 @@ class AppDatabase extends _$AppDatabase {
     return (delete(highlights)..where((t) => t.id.equals(id))).go();
   }
 
+  Future<void> deleteHighlightsBatch(List<String> ids) async {
+    if (ids.isEmpty) return;
+    final uniqueIds = ids.toSet().toList(growable: false);
+    await transaction(() async {
+      const chunkSize = 500;
+      for (var i = 0; i < uniqueIds.length; i += chunkSize) {
+        final end = (i + chunkSize).clamp(0, uniqueIds.length);
+        final chunk = uniqueIds.sublist(i, end);
+        await (delete(highlights)..where((t) => t.id.isIn(chunk))).go();
+      }
+    });
+  }
+
+  Future<void> updateHighlightsColorBatch(
+    List<String> ids,
+    String colorHex,
+  ) async {
+    if (ids.isEmpty) return;
+    final uniqueIds = ids.toSet().toList(growable: false);
+    await transaction(() async {
+      const chunkSize = 500;
+      for (var i = 0; i < uniqueIds.length; i += chunkSize) {
+        final end = (i + chunkSize).clamp(0, uniqueIds.length);
+        final chunk = uniqueIds.sublist(i, end);
+        await (update(highlights)..where((t) => t.id.isIn(chunk))).write(
+          HighlightsCompanion(colorHex: Value(colorHex)),
+        );
+      }
+    });
+  }
+
   Future<void> deleteHighlightsForDocument(String documentId) {
-    return (delete(highlights)..where((t) => t.documentId.equals(documentId))).go();
+    return (delete(
+      highlights,
+    )..where((t) => t.documentId.equals(documentId))).go();
   }
 }
 

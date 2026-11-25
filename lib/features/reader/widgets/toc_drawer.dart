@@ -11,6 +11,8 @@ class TocDrawer extends StatelessWidget {
     super.key,
     this.documentId = '',
     required this.filePath,
+    this.documentTitle,
+    this.documentAuthor,
     required this.currentPageIndex,
     required this.onSelectPage,
     this.onSelectAnchor,
@@ -21,6 +23,8 @@ class TocDrawer extends StatelessWidget {
 
   final String documentId;
   final String filePath;
+  final String? documentTitle;
+  final String? documentAuthor;
   final int currentPageIndex;
   final ValueChanged<int> onSelectPage;
   final ValueChanged<ReadingAnchor>? onSelectAnchor;
@@ -33,6 +37,8 @@ class TocDrawer extends StatelessWidget {
     return ReaderNavigationDrawer(
       documentId: documentId,
       filePath: filePath,
+      documentTitle: documentTitle,
+      documentAuthor: documentAuthor,
       currentPageIndex: currentPageIndex,
       onSelectPage: onSelectPage,
       onSelectAnchor: onSelectAnchor,
