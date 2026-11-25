@@ -731,7 +731,7 @@ void main() {
         expect(find.text('2 selected'), findsOneWidget);
         expect(find.text('Delete (2)'), findsOneWidget);
 
-        // Batch recolor to Coral (#FF8A80)
+        // Batch recolor to Coral (#FF8A80) exits multi-select mode cleanly
         await tester.tap(find.byTooltip('Recolor Coral'));
         await tester.pumpAndSettle();
 
@@ -739,6 +739,14 @@ void main() {
           'doc-annotations-test',
         );
         expect(recolored.every((h) => h.colorHex == '#FF8A80'), isTrue);
+        expect(find.text('Select'), findsOneWidget);
+        expect(find.text('Delete (2)'), findsNothing);
+
+        // Re-enter multi-select mode for batch delete
+        await tester.tap(find.text('Select'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Select All'));
+        await tester.pumpAndSettle();
 
         // Batch delete with confirmation
         await tester.tap(find.text('Delete (2)'));
@@ -754,6 +762,94 @@ void main() {
           isEmpty,
         );
         expect(find.text('No Highlights or Notes Yet'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'long-press enters multi-select mode, Clear resets partial selection, and Done exits',
+      (tester) async {
+        await db.insertHighlight(
+          HighlightsCompanion.insert(
+            id: 'hl-lp1',
+            documentId: 'doc-annotations-test',
+            startChapterIndex: 0,
+            startParagraphIndex: 0,
+            startCharOffset: 0,
+            endChapterIndex: 0,
+            endParagraphIndex: 0,
+            endCharOffset: 5,
+            highlightedText: 'First long press note.',
+            colorHex: '#FFD54F',
+            createdAt: DateTime.now(),
+          ),
+        );
+        await db.insertHighlight(
+          HighlightsCompanion.insert(
+            id: 'hl-lp2',
+            documentId: 'doc-annotations-test',
+            startChapterIndex: 0,
+            startParagraphIndex: 1,
+            startCharOffset: 0,
+            endChapterIndex: 0,
+            endParagraphIndex: 1,
+            endCharOffset: 5,
+            highlightedText: 'Second long press note.',
+            colorHex: '#81C784',
+            createdAt: DateTime.now(),
+          ),
+        );
+
+        final container = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            documentTocProvider.overrideWith(
+              (ref, path) => Future.value(const []),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          _wrapWithTestApp(
+            container: container,
+            drawer: ReaderNavigationDrawer(
+              documentId: 'doc-annotations-test',
+              filePath: '/test/book.epub',
+              currentPageIndex: 0,
+              initialTab: NavigationDrawerTab.annotations,
+              onSelectPage: (_) {},
+            ),
+          ),
+        );
+
+        tester.state<ScaffoldState>(find.byType(Scaffold)).openDrawer();
+        await tester.pumpAndSettle();
+
+        expect(find.text('Select'), findsOneWidget);
+
+        // Long-press first highlight card to enter multi-select mode
+        await tester.longPress(find.text('“First long press note.”'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Done'), findsOneWidget);
+        expect(find.text('1 selected'), findsOneWidget);
+        expect(find.text('Clear'), findsOneWidget);
+        expect(find.text('Delete (1)'), findsOneWidget);
+
+        // Clear partial selection while remaining in multi-select mode
+        await tester.tap(find.text('Clear'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('0 selected'), findsOneWidget);
+        expect(find.text('Delete (0)'), findsOneWidget);
+        expect(find.text('Done'), findsOneWidget);
+
+        // Exit multi-select mode via Done
+        await tester.tap(find.text('Done'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Select'), findsOneWidget);
+        expect(find.text('0 selected'), findsNothing);
       },
     );
   });

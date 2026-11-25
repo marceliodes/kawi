@@ -873,6 +873,14 @@ class _ReaderNavigationDrawerState
         borderRadius: BorderRadius.circular(Radii.sm),
         child: InkWell(
           borderRadius: BorderRadius.circular(Radii.sm),
+          onLongPress: _isMultiSelectMode
+              ? null
+              : () {
+                  setState(() {
+                    _isMultiSelectMode = true;
+                    _selectedHighlightIds.add(highlight.id);
+                  });
+                },
           onTap: () {
             if (_isMultiSelectMode) {
               setState(() {
@@ -1202,6 +1210,33 @@ class _ReaderNavigationDrawerState
                   ),
                 ),
                 const SizedBox(width: Spacing.xs),
+                if (selectedVisibleIds.isNotEmpty && !allVisibleSelected) ...[
+                  TextButton(
+                    onPressed: () {
+                      setState(() {
+                        for (final h in visibleHighlights) {
+                          _selectedHighlightIds.remove(h.id);
+                        }
+                      });
+                    },
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: Spacing.xs,
+                        vertical: 4,
+                      ),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    child: Text(
+                      'Clear',
+                      style: AppTypography.micro.copyWith(
+                        color: theme.textMuted,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: Spacing.xs),
+                ],
                 Expanded(
                   child: Text(
                     '${selectedVisibleIds.length} selected',
@@ -1843,6 +1878,10 @@ class _ReaderNavigationDrawerState
           .read(highlightsControllerProvider)
           .updateHighlightsColorBatch(ids, colorHex);
       if (!mounted) return;
+      setState(() {
+        _isMultiSelectMode = false;
+        _selectedHighlightIds.clear();
+      });
       _showFeedback('Updated ${ids.length} highlights to $label');
     } catch (e) {
       if (!mounted) return;
