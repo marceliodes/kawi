@@ -7,6 +7,11 @@ import '../../../core/theme/spacing.dart';
 import '../models/highlight.dart';
 import '../providers/document_content_provider.dart';
 
+typedef PlayFromHereCallback = void Function(
+  String text, {
+  ReadingAnchor? startAnchor,
+});
+
 const List<({String label, String hex, Color color})> kHighlightColors = [
   (label: 'Amber', hex: '#FFD54F', color: Color(0xFFFFD54F)),
   (label: 'Mint', hex: '#81C784', color: Color(0xFF81C784)),
@@ -37,7 +42,7 @@ class ReaderSelectionToolbar extends StatelessWidget {
   final ValueChanged<String> onColorSelected;
   final VoidCallback onAddOrEditNote;
   final VoidCallback onClose;
-  final ValueChanged<String>? onPlayFromHere;
+  final PlayFromHereCallback? onPlayFromHere;
   final VoidCallback? onDeleteHighlight;
 
   @override
@@ -52,8 +57,10 @@ class ReaderSelectionToolbar extends StatelessWidget {
     final double rawDy = flipBelow
         ? (anchors.secondaryAnchor?.dy ?? anchors.primaryAnchor.dy) + 12.0
         : anchors.primaryAnchor.dy - toolbarHeight - 12.0;
-    final double dy =
-        rawDy.clamp(12.0, screenSize.height - toolbarHeight - 12.0);
+    final double dy = rawDy.clamp(
+      12.0,
+      screenSize.height - toolbarHeight - 12.0,
+    );
 
     final double rawDx = anchors.primaryAnchor.dx - (toolbarWidth / 2);
     final double dx = rawDx.clamp(16.0, screenSize.width - toolbarWidth - 16.0);
@@ -125,8 +132,10 @@ class ReaderSelectionToolbar extends StatelessWidget {
                       onAddOrEditNote();
                     },
                     padding: EdgeInsets.zero,
-                    constraints:
-                        const BoxConstraints(minWidth: 32, minHeight: 32),
+                    constraints: const BoxConstraints(
+                      minWidth: 32,
+                      minHeight: 32,
+                    ),
                   ),
 
                   IconButton(
@@ -141,8 +150,10 @@ class ReaderSelectionToolbar extends StatelessWidget {
                       onClose();
                     },
                     padding: EdgeInsets.zero,
-                    constraints:
-                        const BoxConstraints(minWidth: 32, minHeight: 32),
+                    constraints: const BoxConstraints(
+                      minWidth: 32,
+                      minHeight: 32,
+                    ),
                   ),
 
                   if (onPlayFromHere != null && selectedText.trim().isNotEmpty)
@@ -154,12 +165,14 @@ class ReaderSelectionToolbar extends StatelessWidget {
                         color: theme.textPrimary,
                       ),
                       onPressed: () {
-                        onPlayFromHere!(selectedText);
+                        onPlayFromHere!(selectedText, startAnchor: startAnchor);
                         onClose();
                       },
                       padding: EdgeInsets.zero,
-                      constraints:
-                          const BoxConstraints(minWidth: 32, minHeight: 32),
+                      constraints: const BoxConstraints(
+                        minWidth: 32,
+                        minHeight: 32,
+                      ),
                     ),
 
                   if (existingHighlight != null && onDeleteHighlight != null)
@@ -175,8 +188,10 @@ class ReaderSelectionToolbar extends StatelessWidget {
                         onDeleteHighlight!();
                       },
                       padding: EdgeInsets.zero,
-                      constraints:
-                          const BoxConstraints(minWidth: 32, minHeight: 32),
+                      constraints: const BoxConstraints(
+                        minWidth: 32,
+                        minHeight: 32,
+                      ),
                     ),
                 ],
               ),
@@ -216,7 +231,7 @@ class ReaderSelectionToolbar extends StatelessWidget {
                       color: color.withValues(alpha: 0.6),
                       blurRadius: 4,
                       spreadRadius: 1,
-                    )
+                    ),
                   ]
                 : null,
           ),

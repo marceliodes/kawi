@@ -715,8 +715,16 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     _canvasKey.currentState?.requestFocus();
   }
 
-  Future<void> _startTts({String? fromSentence}) async {
-    if (fromSentence == null) {
+  Future<void> _startTts({
+    String? fromSentence,
+    ReadingAnchor? fromAnchor,
+  }) async {
+    final currentTts = ref.read(ttsStateProvider);
+    if (!currentTts.isStopped) {
+      ref.read(ttsStateProvider.notifier).stop();
+    }
+
+    if (fromSentence == null && fromAnchor == null) {
       final visibleSnippet = _canvasKey.currentState
           ?.getFirstVisibleTextSnippet();
       if (visibleSnippet != null && visibleSnippet.trim().isNotEmpty) {
@@ -728,7 +736,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     }
 
     AppLogger.d(
-      '>>> [TTS UI] _startTts called (fromSentence: ${fromSentence != null}) <<<',
+      '>>> [TTS UI] _startTts called (fromSentence: ${fromSentence != null}, fromAnchor: $fromAnchor) <<<',
     );
     setState(() {
       _isUserDesyncedFromTts = false;
@@ -736,6 +744,91 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     try {
       if (widget.document.isEpub) {
         final settings = ref.read(readerSettingsProvider);
+
+        // Structured anchor-aware path for EPUB chapters
+        List<DocumentNode> chapterNodes = const [];
+        try {
+          chapterNodes = await ref.read(
+            documentChapterNodesProvider((
+              filePath: widget.document.filePath,
+              chapterIndex: _currentPageIndex,
+            )).future,
+          );
+        } catch (_) {}
+
+        if (chapterNodes.isNotEmpty) {
+          final paragraphs = <TtsParagraphInput>[];
+          for (var i = 0; i < chapterNodes.length; i++) {
+            final node = chapterNodes[i];
+            final nodeText = (node is ParagraphNode)
+                ? node.plainText
+                : (node is HeadingNode ? node.plainText : '');
+            if (nodeText.trim().isNotEmpty) {
+              paragraphs.add(
+                TtsParagraphInput(
+                  chapterIndex: _currentPageIndex,
+                  paragraphIndex: i,
+                  text: nodeText,
+                ),
+              );
+            }
+          }
+
+          final chunks = TtsTextNormalizer.splitParagraphsWithAnchors(
+            paragraphs,
+          );
+          if (chunks.isNotEmpty) {
+            var startIndex = 0;
+            if (fromAnchor != null &&
+                fromAnchor.chapterIndex == _currentPageIndex) {
+              startIndex = TtsTextNormalizer.findChunkIndexForAnchor(
+                chunks,
+                fromAnchor,
+              );
+            } else if (fromSentence != null && fromSentence.trim().isNotEmpty) {
+              final needle = fromSentence
+                  .replaceAll(RegExp(r'\s+'), ' ')
+                  .trim()
+                  .toLowerCase();
+              final needleWords = needle
+                  .replaceAll(RegExp(r'[“”"’‘\.,;:!?\(\)\[\]]'), ' ')
+                  .split(RegExp(r'\s+'))
+                  .where((w) => w.length > 1)
+                  .take(5)
+                  .toList();
+              for (var i = 0; i < chunks.length; i++) {
+                final cText = chunks[i].text.toLowerCase();
+                if (cText.contains(needle) ||
+                    (needleWords.isNotEmpty &&
+                        needleWords.every(cText.contains))) {
+                  startIndex = i;
+                  break;
+                }
+              }
+            } else if (!settings.isPaginated) {
+              final anchor = ref.read(activeReadingAnchorProvider);
+              if (anchor != null &&
+                  anchor.chapterIndex == _currentPageIndex &&
+                  (anchor.paragraphIndex > 0 || anchor.charOffset > 0)) {
+                startIndex = TtsTextNormalizer.findChunkIndexForAnchor(
+                  chunks,
+                  anchor,
+                );
+              }
+            }
+
+            final ttsNotifier = ref.read(ttsStateProvider.notifier);
+            setState(() {
+              _isTtsBarVisible = true;
+            });
+            AppLogger.d(
+              '>>> [TTS UI] calling ttsNotifier.speakChunks() with ${chunks.length} chunks (startIndex: $startIndex, EPUB chapter $_currentPageIndex) <<<',
+            );
+            ttsNotifier.speakChunks(chunks, startSentenceIndex: startIndex);
+            return;
+          }
+        }
+
         String textToRead = '';
 
         if (settings.isPaginated) {
@@ -1454,8 +1547,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                           pageController: _pageController,
                           onPageChanged: _onPageOrScrollChanged,
                           onToggleChrome: _toggleChrome,
-                          onPlayFromHere: (sentence) {
-                            _startTts(fromSentence: sentence);
+                          onPlayFromHere: (sentence, {startAnchor}) {
+                            _startTts(
+                              fromSentence: sentence,
+                              fromAnchor: startAnchor,
+                            );
                           },
                           onToggleTts: _toggleTtsPlayback,
                           isTtsBarVisible: _isTtsBarVisible,

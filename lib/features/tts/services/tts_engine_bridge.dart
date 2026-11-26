@@ -5,7 +5,15 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_kokoro_tts/flutter_kokoro_tts.dart';
+// ignore: implementation_imports
+import 'package:flutter_kokoro_tts/src/model_manager.dart';
+// ignore: implementation_imports
+import 'package:flutter_kokoro_tts/src/phonemizer.dart';
+// ignore: implementation_imports
+import 'package:flutter_kokoro_tts/src/text_cleaner.dart';
+// ignore: implementation_imports
+import 'package:flutter_kokoro_tts/src/text_preprocessor.dart';
+import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:piper_tts/piper_tts.dart';
@@ -13,11 +21,15 @@ import 'package:piper_tts/piper_tts.dart';
 import '../../../core/utils/logger.dart';
 import '../../../core/utils/wav_encoder.dart';
 import '../models/tts_models.dart';
+import 'onnx_thread_profiler.dart';
 import 'tts_text_normalizer.dart';
 
 typedef WordBoundaryCallback = void Function(int start, int end, String word);
 typedef UtteranceDoneCallback = void Function();
-typedef AudioBufferCallback = void Function(List<double> samples, int sampleRate);
+typedef AudioBufferCallback = void Function(
+  List<double> samples,
+  int sampleRate,
+);
 typedef AudioBytesCallback = void Function(
   Uint8List wavBytes,
   int durationMs, [
@@ -47,6 +59,8 @@ abstract class TtsEngineBridge {
     String text, {
     double rate = 1.0,
     double pitch = 1.0,
+    List<WordOffsetSpan> wordSpans = const [],
+    bool Function()? isCancelled,
     required WordBoundaryCallback onWordBoundary,
     required UtteranceDoneCallback onDone,
     AudioBufferCallback? onAudioBuffer,
@@ -77,10 +91,33 @@ TtsEngineBridge createEngineBridge(TtsEngineType engineType) {
 
 /// Kokoro 82M TTS Engine implementation.
 ///
-/// Executes synthesis off the main UI thread in the background TTS isolate
-/// and emits WAV byte arrays to the main thread for playback.
+/// Wraps `flutter_onnxruntime` directly (reusing [KokoroModelManager],
+/// [Phonemizer], [TextCleaner], and [TextPreprocessor] from `flutter_kokoro_tts`)
+/// so [OrtSessionOptions] can dynamically size intra-op / inter-op threads
+/// based on [Platform.numberOfProcessors].
 class KokoroEngineBridge implements TtsEngineBridge {
-  KokoroTts? _kokoro;
+  static const int _maxTokens = 500;
+  static const int _sampleRate = 24000;
+  static const int _styleDim = 256;
+  static const double _speedPrior = 0.8;
+
+  static const Map<String, String> _voiceFileMap = {
+    'Default': 'af.bin',
+    'Bella': 'af_bella.bin',
+    'Nicole': 'af_nicole.bin',
+    'Sarah': 'af_sarah.bin',
+    'Adam': 'am_adam.bin',
+    'Michael': 'am_michael.bin',
+  };
+
+  final KokoroModelManager _modelManager = KokoroModelManager();
+  final Phonemizer _phonemizer = Phonemizer();
+  final TextCleaner _textCleaner = TextCleaner();
+  final TextPreprocessor _textPreprocessor = TextPreprocessor();
+  final Map<String, Float32List> _voiceCache = {};
+
+  OrtSession? _session;
+  OnnxThreadConfig? _threadConfig;
   bool _initialized = false;
   bool _isSpeaking = false;
   bool _isPaused = false;
@@ -88,6 +125,9 @@ class KokoroEngineBridge implements TtsEngineBridge {
   String? _modelPath;
   String? _resolvedModelPath;
   PiperEngineBridge? _fallbackPiperBridge;
+
+  /// Exposed for diagnostics and testing.
+  OnnxThreadConfig? get threadConfig => _threadConfig;
 
   /// Global flag tracking whether the Kokoro ONNX model opset is supported
   /// by the native onnxruntime library linked on this platform.
@@ -116,9 +156,15 @@ class KokoroEngineBridge implements TtsEngineBridge {
         rootIsolateToken: rootIsolateToken,
       );
       _initialized = _fallbackPiperBridge!.isInitialized;
-      AppLogger.d('>>> [KOKORO BRIDGE] Successfully initialized Piper fallback engine bridge <<<');
+      AppLogger.d(
+        '>>> [KOKORO BRIDGE] Successfully initialized Piper fallback engine bridge <<<',
+      );
     } catch (piperErr, st) {
-      AppLogger.e('[KokoroEngineBridge] Piper fallback initialization failed: $piperErr', piperErr, st);
+      AppLogger.e(
+        '[KokoroEngineBridge] Piper fallback initialization failed: $piperErr',
+        piperErr,
+        st,
+      );
       _initialized = false;
     }
   }
@@ -136,13 +182,43 @@ class KokoroEngineBridge implements TtsEngineBridge {
     }
     try {
       final appDir = await getApplicationDocumentsDirectory();
-      final defaultFile = File(p.join(appDir.path, 'kokoro', 'Kokoro-82M-ONNX', 'model_quantized.onnx'));
-      if (defaultFile.existsSync() && defaultFile.lengthSync() > 10 * 1024 * 1024) {
+      final defaultFile = File(
+        p.join(
+          appDir.path,
+          'kokoro',
+          'Kokoro-82M-ONNX',
+          'model_quantized.onnx',
+        ),
+      );
+      if (defaultFile.existsSync() &&
+          defaultFile.lengthSync() > 10 * 1024 * 1024) {
         _resolvedModelPath = defaultFile.path;
         return _resolvedModelPath;
       }
     } catch (_) {}
     return null;
+  }
+
+  Future<void> _ensureOrtSession() async {
+    if (_session != null) return;
+
+    await _modelManager.download();
+    await _modelManager.ensureEspeakData();
+    _phonemizer.initialize(dataPath: _modelManager.kokoroBaseDir);
+
+    final config = computeOnnxThreadConfig();
+    _threadConfig = config;
+    final options = OrtSessionOptions(
+      intraOpNumThreads: config.intraOpNumThreads,
+      interOpNumThreads: config.interOpNumThreads,
+    );
+
+    final modelPath = _resolvedModelPath ?? _modelManager.modelPath;
+    final ort = OnnxRuntime();
+    AppLogger.d(
+      '>>> [KOKORO BRIDGE] Creating OrtSession ($config, model: $modelPath) <<<',
+    );
+    _session = await ort.createSession(modelPath, options: options);
   }
 
   @override
@@ -164,23 +240,27 @@ class KokoroEngineBridge implements TtsEngineBridge {
     _resolvedModelPath = await _resolveKokoroModelPath();
 
     if (!isKokoroSupported) {
-      debugPrint('[KokoroEngineBridge] Kokoro marked unsupported on this runtime. Falling back to Piper.');
+      debugPrint(
+        '[KokoroEngineBridge] Kokoro marked unsupported on this runtime. Falling back to Piper.',
+      );
       await _initializePiperFallback(voice, rootIsolateToken);
       return;
     }
 
     try {
-      if (_kokoro == null) {
-        _kokoro = KokoroTts();
-        AppLogger.d('>>> [KOKORO BRIDGE] Initializing persistent ONNX session (style: $_voiceStyle, model: $_resolvedModelPath)... <<<');
-        await _kokoro!.initialize();
-        AppLogger.d('>>> [KOKORO BRIDGE] Persistent ONNX session initialized successfully <<<');
-      }
+      await _ensureOrtSession();
       _initialized = true;
+      AppLogger.d(
+        '>>> [KOKORO BRIDGE] Persistent ONNX session initialized successfully <<<',
+      );
     } catch (e, st) {
-      AppLogger.w('[KokoroEngineBridge] Initialization failed ($e). Falling back to Piper.', e, st);
+      AppLogger.w(
+        '[KokoroEngineBridge] Initialization failed ($e). Falling back to Piper.',
+        e,
+        st,
+      );
       isKokoroSupported = false;
-      _kokoro = null;
+      await _disposeSession();
       await _initializePiperFallback(voice, rootIsolateToken);
     }
   }
@@ -190,6 +270,8 @@ class KokoroEngineBridge implements TtsEngineBridge {
     String text, {
     double rate = 1.0,
     double pitch = 1.0,
+    List<WordOffsetSpan> wordSpans = const [],
+    bool Function()? isCancelled,
     required WordBoundaryCallback onWordBoundary,
     required UtteranceDoneCallback onDone,
     AudioBufferCallback? onAudioBuffer,
@@ -200,6 +282,8 @@ class KokoroEngineBridge implements TtsEngineBridge {
         text,
         rate: rate,
         pitch: pitch,
+        wordSpans: wordSpans,
+        isCancelled: isCancelled,
         onWordBoundary: onWordBoundary,
         onDone: onDone,
         onAudioBuffer: onAudioBuffer,
@@ -207,8 +291,11 @@ class KokoroEngineBridge implements TtsEngineBridge {
       );
     }
 
-    AppLogger.d('>>> [KOKORO BRIDGE] speak() called with: "$text" (rate=$rate, modelPath=$_resolvedModelPath) <<<');
+    AppLogger.d(
+      '>>> [KOKORO BRIDGE] speak() called with: "$text" (rate=$rate, modelPath=$_resolvedModelPath) <<<',
+    );
     await stop();
+    if (isCancelled?.call() == true) return;
     _isSpeaking = true;
     _isPaused = false;
 
@@ -220,15 +307,13 @@ class KokoroEngineBridge implements TtsEngineBridge {
     }
 
     final normalizedText = TtsTextNormalizer.normalizeAllCaps(cleaned);
-    final words = _extractWords(normalizedText);
+    final words = _extractWords(normalizedText, wordSpans: wordSpans);
     if (words.isEmpty) {
       onDone();
       return;
     }
 
     Float32List pcm = Float32List(0);
-    final sampleRate = _kokoro?.sampleRate ?? 24000;
-
     final resolvedPath = await _resolveKokoroModelPath();
     final modelReady = resolvedPath != null;
 
@@ -238,16 +323,25 @@ class KokoroEngineBridge implements TtsEngineBridge {
           normalizedText,
           voiceStyle: _voiceStyle,
           speed: rate,
+          isCancelled: isCancelled,
         );
-        final durationMs = (pcm.length / sampleRate * 1000).round();
-        AppLogger.d('[TTS Worker] Kokoro finished inference: ${pcm.length} samples (${durationMs}ms) for sentence: "$text"');
+        if (isCancelled?.call() == true || !_isSpeaking) return;
+
+        final durationMs = (pcm.length / _sampleRate * 1000).round();
+        AppLogger.d(
+          '[TTS Worker] Kokoro finished inference: ${pcm.length} samples (${durationMs}ms) for sentence: "$text"',
+        );
         if (pcm.isNotEmpty) {
-          onAudioBuffer?.call(pcm.toList(), sampleRate);
+          onAudioBuffer?.call(pcm.toList(), _sampleRate);
         }
       } catch (e, st) {
-        AppLogger.w('[KokoroEngineBridge] Synthesis failed ($e). Falling back to Piper.', e, st);
+        AppLogger.w(
+          '[KokoroEngineBridge] Synthesis failed ($e). Falling back to Piper.',
+          e,
+          st,
+        );
         isKokoroSupported = false;
-        _kokoro = null;
+        await _disposeSession();
         _fallbackPiperBridge = PiperEngineBridge();
         try {
           await _fallbackPiperBridge!.initialize(
@@ -261,6 +355,8 @@ class KokoroEngineBridge implements TtsEngineBridge {
             text,
             rate: rate,
             pitch: pitch,
+            wordSpans: wordSpans,
+            isCancelled: isCancelled,
             onWordBoundary: onWordBoundary,
             onDone: onDone,
             onAudioBuffer: onAudioBuffer,
@@ -268,30 +364,43 @@ class KokoroEngineBridge implements TtsEngineBridge {
           );
           return;
         } catch (piperErr) {
-          debugPrint('[KokoroEngineBridge] Piper fallback synthesis failed: $piperErr');
+          debugPrint(
+            '[KokoroEngineBridge] Piper fallback synthesis failed: $piperErr',
+          );
         }
       }
     } else {
       debugPrint('[KokoroEngineBridge] Kokoro model file not ready.');
     }
 
-    if (!_isSpeaking) return;
+    if (!_isSpeaking || isCancelled?.call() == true) return;
 
     if (pcm.isNotEmpty) {
-      // 1. Encode raw Float32 PCM samples into standard WAV byte array (Uint8List)
-      final wavBytes = encodeWav(samples: pcm, sampleRate: sampleRate);
-      final durationMs = (pcm.length / sampleRate * 1000).round();
-
-      // 2. Compute timed word boundaries aligned to actual duration
+      final wavBytes = encodeWav(samples: pcm, sampleRate: _sampleRate);
+      final durationMs = (pcm.length / _sampleRate * 1000).round();
       final timedWords = _computeTimedWords(words, durationMs);
-
-      // 3. Send WAV bytes and timed words back to the main thread via callback
       onAudioBytes?.call(wavBytes, durationMs, timedWords);
     } else {
-      // Inference produced no samples. Do NOT trigger onDone fallback timer to advance sentences silently.
       _isSpeaking = false;
-      debugPrint('[KokoroEngineBridge] No audio synthesized for sentence. Playback stopped.');
+      debugPrint(
+        '[KokoroEngineBridge] No audio synthesized for sentence. Playback stopped.',
+      );
     }
+  }
+
+  Future<Float32List> _getVoiceEmbedding(String voice) async {
+    final cached = _voiceCache[voice];
+    if (cached != null) return cached;
+
+    final fileName = _voiceFileMap[voice] ?? _voiceFileMap['Default']!;
+    final modelDir = _resolvedModelPath != null
+        ? p.dirname(_resolvedModelPath!)
+        : _modelManager.modelDir;
+    final path = p.join(modelDir, 'voices', fileName);
+    final bytes = await File(path).readAsBytes();
+    final embedding = bytes.buffer.asFloat32List();
+    _voiceCache[voice] = embedding;
+    return embedding;
   }
 
   /// Synthesizes raw speech samples off the UI thread reusing the persistent ONNX session.
@@ -299,15 +408,288 @@ class KokoroEngineBridge implements TtsEngineBridge {
     String text, {
     required String voiceStyle,
     required double speed,
+    bool Function()? isCancelled,
   }) async {
-    if (_kokoro == null) {
-      _kokoro = KokoroTts();
-      AppLogger.d('>>> [KOKORO BRIDGE] Creating initial ONNX session... <<<');
-      await _kokoro!.initialize();
-    } else {
-      AppLogger.d('>>> [KOKORO BRIDGE] Reusing existing persistent ONNX session for synthesis (no reload) <<<');
+    await _ensureOrtSession();
+    if (isCancelled?.call() == true) return Float32List(0);
+
+    final chunks = _splitIntoModelChunks(text);
+    final parts = <Float32List>[];
+
+    for (final chunk in chunks) {
+      if (isCancelled?.call() == true || !_isSpeaking) {
+        return Float32List(0);
+      }
+      final audio = await _synthesizeChunk(
+        chunk,
+        voiceStyle: voiceStyle,
+        speed: speed,
+        isCancelled: isCancelled,
+      );
+      if (audio.isNotEmpty) parts.add(audio);
     }
-    return await _kokoro!.generate(text, voice: voiceStyle, speed: speed);
+
+    if (parts.isEmpty) return Float32List(0);
+    if (parts.length == 1) return parts.first;
+
+    final total = parts.fold<int>(0, (sum, part) => sum + part.length);
+    final result = Float32List(total);
+    var offset = 0;
+    for (final part in parts) {
+      result.setRange(offset, offset + part.length, part);
+      offset += part.length;
+    }
+    return result;
+  }
+
+  static const Set<String> _abbrevBeforeDot = {
+    'mr',
+    'mrs',
+    'ms',
+    'dr',
+    'prof',
+    'sr',
+    'jr',
+    'st',
+    'vs',
+    'etc',
+    'e.g',
+    'i.e',
+  };
+
+  /// Phonemizes [text] clause-by-clause while preserving punctuation tokens
+  /// (`; : , . ! ? ¡ ¿ — …`) attached directly to the preceding IPA word.
+  ///
+  /// `espeak_TextToPhonemes` drops clause punctuation internally; re-attaching
+  /// it ensures Kokoro receives accurate prosodic pause cues (e.g. `self,`).
+  @visibleForTesting
+  static String phonemizePreservingPunctuation(
+    String text,
+    String Function(String segment) phonemizeSegment,
+  ) {
+    if (text.trim().isEmpty) return '';
+    final puncRegex = RegExp(r'([;:,.\!\?¡¿—…]+)');
+    final out = <String>[];
+    var cursor = 0;
+
+    for (final m in puncRegex.allMatches(text)) {
+      final punc = m.group(1)!;
+      if (punc == '.') {
+        final before = text.substring(0, m.start);
+        final wordMatch = RegExp(r'([a-zA-Z.]+)$').firstMatch(before);
+        if (wordMatch != null &&
+            _abbrevBeforeDot.contains(wordMatch.group(1)!.toLowerCase())) {
+          continue;
+        }
+        if (m.start > 0 &&
+            m.end < text.length &&
+            RegExp(r'\d').hasMatch(text[m.start - 1]) &&
+            RegExp(r'\d').hasMatch(text[m.end])) {
+          continue;
+        }
+      }
+
+      final seg = text.substring(cursor, m.start).trim();
+      if (seg.isNotEmpty) {
+        final ipa = phonemizeSegment(seg).trim();
+        if (ipa.isNotEmpty) {
+          out.add('$ipa$punc');
+        } else {
+          out.add(punc);
+        }
+      } else if (out.isNotEmpty) {
+        out[out.length - 1] = '${out.last}$punc';
+      }
+      cursor = m.end;
+    }
+
+    final tail = text.substring(cursor).trim();
+    if (tail.isNotEmpty) {
+      final ipa = phonemizeSegment(tail).trim();
+      if (ipa.isNotEmpty) {
+        out.add(ipa);
+      }
+    }
+
+    return out.join(' ').trim();
+  }
+
+  Future<Float32List> _synthesizeChunk(
+    String chunk, {
+    required String voiceStyle,
+    required double speed,
+    bool Function()? isCancelled,
+  }) async {
+    final normalizedQuotes = chunk
+        .replaceAll('’', "'")
+        .replaceAll('‘', "'")
+        .replaceAll('“', '"')
+        .replaceAll('”', '"');
+    final cleanText = _textPreprocessor.process(normalizedQuotes);
+    final cleanWithPunc = _addTrailingPunctuation(cleanText.trim());
+    final phonemes = phonemizePreservingPunctuation(
+      cleanWithPunc,
+      _phonemizer.phonemize,
+    );
+    final encodedTokens = _textCleaner.encodeAndWrap(phonemes);
+
+    if (encodedTokens.length > _maxTokens) {
+      final charMid = (chunk.length ~/ 2).clamp(0, chunk.length);
+      var splitAt = chunk.indexOf(RegExp(r'[.!?,;:\s]'), charMid);
+      if (splitAt < 0 || splitAt >= chunk.length - 1) {
+        splitAt = charMid;
+      } else if (chunk[splitAt].trim().isNotEmpty) {
+        // Keep punctuation attached to firstHalf
+        splitAt += 1;
+      }
+      final firstHalf = chunk.substring(0, splitAt).trim();
+      final secondHalf = chunk.substring(splitAt).trim();
+      final parts = <Float32List>[];
+      if (firstHalf.isNotEmpty) {
+        parts.add(
+          await _synthesizeChunk(
+            firstHalf,
+            voiceStyle: voiceStyle,
+            speed: speed,
+            isCancelled: isCancelled,
+          ),
+        );
+      }
+      if (secondHalf.isNotEmpty && isCancelled?.call() != true) {
+        parts.add(
+          await _synthesizeChunk(
+            secondHalf,
+            voiceStyle: voiceStyle,
+            speed: speed,
+            isCancelled: isCancelled,
+          ),
+        );
+      }
+      if (parts.isEmpty) return Float32List(0);
+      if (parts.length == 1) return parts.first;
+      final total = parts.fold<int>(0, (sum, part) => sum + part.length);
+      final result = Float32List(total);
+      var offset = 0;
+      for (final part in parts) {
+        result.setRange(offset, offset + part.length, part);
+        offset += part.length;
+      }
+      return result;
+    }
+
+    final styleAll = await _getVoiceEmbedding(voiceStyle);
+    final numVectors = styleAll.length ~/ _styleDim;
+    if (numVectors == 0) {
+      throw Exception('Voice file for "$voiceStyle" has no style vectors.');
+    }
+    final tokenLen = encodedTokens.length.clamp(0, numVectors - 1);
+    final style = Float32List.sublistView(
+      styleAll,
+      tokenLen * _styleDim,
+      (tokenLen + 1) * _styleDim,
+    );
+
+    final effectiveSpeed = speed * _speedPrior;
+    final inputIds = await OrtValue.fromList(
+      Int64List.fromList(encodedTokens),
+      [1, encodedTokens.length],
+    );
+    final styleTensor = await OrtValue.fromList(style, [1, _styleDim]);
+    final speedTensor = await OrtValue.fromList([effectiveSpeed], [1]);
+
+    Map<String, OrtValue> outputs = const {};
+    try {
+      outputs = await _session!.run({
+        'input_ids': inputIds,
+        'style': styleTensor,
+        'speed': speedTensor,
+      });
+    } finally {
+      await inputIds.dispose();
+      await styleTensor.dispose();
+      await speedTensor.dispose();
+    }
+
+    if (isCancelled?.call() == true || !_isSpeaking) {
+      for (final v in outputs.values) {
+        await v.dispose();
+      }
+      return Float32List(0);
+    }
+
+    OrtValue? audioOut;
+    var audioLen = 0;
+    for (final entry in outputs.entries) {
+      final len = entry.value.shape.fold<int>(1, (a, b) => a * b);
+      if (len > audioLen) {
+        audioOut = entry.value;
+        audioLen = len;
+      }
+    }
+
+    if (audioOut == null) {
+      for (final v in outputs.values) {
+        await v.dispose();
+      }
+      return Float32List(0);
+    }
+
+    final rawList = await audioOut.asFlattenedList();
+    for (final v in outputs.values) {
+      await v.dispose();
+    }
+
+    var audio = rawList is List<double>
+        ? Float32List.fromList(rawList)
+        : Float32List.fromList(
+            rawList.map((e) => (e as num).toDouble()).toList(),
+          );
+
+    if (audio.length > 5000) {
+      audio = Float32List.sublistView(audio, 0, audio.length - 5000);
+    }
+    return audio;
+  }
+
+  List<String> _splitIntoModelChunks(String text, {int maxLen = 200}) {
+    final sentences = text.split(RegExp(r'(?<=[.!?])\s+'));
+    final chunks = <String>[];
+    final buf = StringBuffer();
+    for (final s in sentences) {
+      final trimmed = s.trim();
+      if (trimmed.isEmpty) continue;
+      if (buf.length + trimmed.length + 1 > maxLen && buf.isNotEmpty) {
+        chunks.add(_addTrailingPunctuation(buf.toString().trim()));
+        buf.clear();
+      }
+      if (buf.isNotEmpty) buf.write(' ');
+      buf.write(trimmed);
+    }
+    if (buf.isNotEmpty) {
+      chunks.add(_addTrailingPunctuation(buf.toString().trim()));
+    }
+    return chunks.isEmpty ? [_addTrailingPunctuation(text.trim())] : chunks;
+  }
+
+  static String _addTrailingPunctuation(String t) {
+    final trimmed = t.trim();
+    if (trimmed.isEmpty) return trimmed;
+    return '.!?,;:'.contains(trimmed[trimmed.length - 1])
+        ? trimmed
+        : '$trimmed,';
+  }
+
+  Future<void> _disposeSession() async {
+    if (_session != null) {
+      try {
+        await _session!.close();
+      } catch (_) {}
+      _session = null;
+    }
+    try {
+      _phonemizer.dispose();
+    } catch (_) {}
+    _voiceCache.clear();
   }
 
   @override
@@ -328,7 +710,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
     await stop();
     await _fallbackPiperBridge?.dispose();
     _fallbackPiperBridge = null;
-    _kokoro = null;
+    await _disposeSession();
     _resolvedModelPath = null;
     _initialized = false;
   }
@@ -356,7 +738,9 @@ class PiperEngineBridge implements TtsEngineBridge {
     if (_resolvedModelPath != null && File(_resolvedModelPath!).existsSync()) {
       return _resolvedModelPath;
     }
-    if (_modelPath != null && _modelPath!.isNotEmpty && File(_modelPath!).existsSync()) {
+    if (_modelPath != null &&
+        _modelPath!.isNotEmpty &&
+        File(_modelPath!).existsSync()) {
       _resolvedModelPath = _modelPath;
       return _resolvedModelPath;
     }
@@ -409,9 +793,15 @@ class PiperEngineBridge implements TtsEngineBridge {
           if (onnx.existsSync()) {
             try {
               DynamicLibrary.open(onnx.path);
-              AppLogger.d('>>> [PIPER BRIDGE] Pre-loaded onnxruntime from: ${onnx.path} <<<');
+              AppLogger.d(
+                '>>> [PIPER BRIDGE] Pre-loaded onnxruntime from: ${onnx.path} <<<',
+              );
             } catch (e, st) {
-              AppLogger.w('>>> [PIPER BRIDGE] Note on loading ${onnx.path}: $e <<<', e, st);
+              AppLogger.w(
+                '>>> [PIPER BRIDGE] Note on loading ${onnx.path}: $e <<<',
+                e,
+                st,
+              );
             }
           }
 
@@ -419,16 +809,26 @@ class PiperEngineBridge implements TtsEngineBridge {
           if (piper.existsSync()) {
             try {
               DynamicLibrary.open(piper.path);
-              AppLogger.d('>>> [PIPER BRIDGE] Pre-loaded piper from: ${piper.path} <<<');
+              AppLogger.d(
+                '>>> [PIPER BRIDGE] Pre-loaded piper from: ${piper.path} <<<',
+              );
             } catch (e, st) {
-              AppLogger.w('>>> [PIPER BRIDGE] Note on loading ${piper.path}: $e <<<', e, st);
+              AppLogger.w(
+                '>>> [PIPER BRIDGE] Note on loading ${piper.path}: $e <<<',
+                e,
+                st,
+              );
             }
           }
         }
       }
       _nativeLibsLoaded = true;
     } catch (e, st) {
-      AppLogger.e('>>> [PIPER BRIDGE] Error during native library pre-loading: $e <<<', e, st);
+      AppLogger.e(
+        '>>> [PIPER BRIDGE] Error during native library pre-loading: $e <<<',
+        e,
+        st,
+      );
     }
   }
 
@@ -447,12 +847,20 @@ class PiperEngineBridge implements TtsEngineBridge {
           File(_resolvedModelPath!).existsSync()) {
         Piper.modelPath = _resolvedModelPath!;
         Piper.initModel(_resolvedModelPath!);
-        AppLogger.d('>>> [PIPER BRIDGE] Persistent Piper session loaded in memory for: $_resolvedModelPath <<<');
+        AppLogger.d(
+          '>>> [PIPER BRIDGE] Persistent Piper session loaded in memory for: $_resolvedModelPath <<<',
+        );
       }
-      AppLogger.d('>>> [PIPER BRIDGE] initialize() for voice: ${voice.name} (id: ${voice.id}), resolvedPath: $_resolvedModelPath (exists: ${_resolvedModelPath != null && File(_resolvedModelPath!).existsSync()}) <<<');
+      AppLogger.d(
+        '>>> [PIPER BRIDGE] initialize() for voice: ${voice.name} (id: ${voice.id}), resolvedPath: $_resolvedModelPath (exists: ${_resolvedModelPath != null && File(_resolvedModelPath!).existsSync()}) <<<',
+      );
       _initialized = true;
     } catch (e, st) {
-      AppLogger.e('>>> [PIPER BRIDGE] Native initialization error: $e\n$st <<<', e, st);
+      AppLogger.e(
+        '>>> [PIPER BRIDGE] Native initialization error: $e\n$st <<<',
+        e,
+        st,
+      );
       rethrow;
     }
   }
@@ -462,6 +870,8 @@ class PiperEngineBridge implements TtsEngineBridge {
     String text, {
     double rate = 1.0,
     double pitch = 1.0,
+    List<WordOffsetSpan> wordSpans = const [],
+    bool Function()? isCancelled,
     required WordBoundaryCallback onWordBoundary,
     required UtteranceDoneCallback onDone,
     AudioBufferCallback? onAudioBuffer,
@@ -469,15 +879,19 @@ class PiperEngineBridge implements TtsEngineBridge {
   }) async {
     _ensureNativeLibrariesLoaded();
     await stop();
+    if (isCancelled?.call() == true) return;
     _isSpeaking = true;
     _isPaused = false;
 
-    final modelPath = _resolvedModelPath ?? await _resolvePiperModelPath(_activeVoiceId);
+    final modelPath =
+        _resolvedModelPath ?? await _resolvePiperModelPath(_activeVoiceId);
     if (modelPath != null && _resolvedModelPath != modelPath) {
       _resolvedModelPath = modelPath;
       Piper.modelPath = modelPath;
     }
-    AppLogger.d('>>> [PIPER BRIDGE] speak() called with text: "$text", model: "$modelPath" <<<');
+    AppLogger.d(
+      '>>> [PIPER BRIDGE] speak() called with text: "$text", model: "$modelPath" <<<',
+    );
 
     var cleaned = TtsTextNormalizer.filterPlaceholdersAndTags(text);
     cleaned = cleaned.replaceAll(RegExp(r'\s+'), ' ').trim();
@@ -487,7 +901,7 @@ class PiperEngineBridge implements TtsEngineBridge {
     }
 
     final normalizedText = TtsTextNormalizer.normalizeAllCaps(cleaned);
-    final words = _extractWords(normalizedText);
+    final words = _extractWords(normalizedText, wordSpans: wordSpans);
     if (words.isEmpty) {
       onDone();
       return;
@@ -496,32 +910,51 @@ class PiperEngineBridge implements TtsEngineBridge {
     if (modelPath != null && File(modelPath).existsSync()) {
       try {
         Piper.modelPath = modelPath;
-        AppLogger.d('>>> [PIPER BRIDGE] Starting Piper speech generation with in-memory model session: $modelPath <<<');
+        AppLogger.d(
+          '>>> [PIPER BRIDGE] Starting Piper speech generation with in-memory model session: $modelPath <<<',
+        );
         final file = await Piper.generateSpeech(normalizedText);
-        AppLogger.d('>>> [PIPER BRIDGE] Piper generateSpeech returned file: ${file.path} (exists: ${file.existsSync()}) <<<');
+        AppLogger.d(
+          '>>> [PIPER BRIDGE] Piper generateSpeech returned file: ${file.path} (exists: ${file.existsSync()}) <<<',
+        );
         if (file.existsSync() && _isSpeaking) {
           final bytes = await file.readAsBytes();
           if (bytes.length > 44) {
             final pcm = bytes.sublist(44);
             final samples = <double>[];
             for (var i = 0; i < pcm.length - 1; i += 2) {
-              final sample16 = pcm.buffer.asByteData().getInt16(i, Endian.little);
+              final sample16 = pcm.buffer.asByteData().getInt16(
+                i,
+                Endian.little,
+              );
               samples.add(sample16 / 32768.0);
             }
             onAudioBuffer?.call(samples, 22050);
 
             final durationMs = ((pcm.length / (22050 * 2)) * 1000).round();
-            AppLogger.d('>>> [PIPER BRIDGE] Piper finished synthesis: ${bytes.length} bytes (${durationMs}ms) for sentence: "$text" <<<');
+            AppLogger.d(
+              '>>> [PIPER BRIDGE] Piper finished synthesis: ${bytes.length} bytes (${durationMs}ms) for sentence: "$text" <<<',
+            );
             final timedWords = _computeTimedWords(words, durationMs);
-            onAudioBytes?.call(Uint8List.fromList(bytes), durationMs, timedWords);
+            onAudioBytes?.call(
+              Uint8List.fromList(bytes),
+              durationMs,
+              timedWords,
+            );
             return;
           }
         }
       } catch (e, st) {
-        AppLogger.e('>>> [PIPER BRIDGE] ERROR in Piper synthesis: $e\n$st <<<', e, st);
+        AppLogger.e(
+          '>>> [PIPER BRIDGE] ERROR in Piper synthesis: $e\n$st <<<',
+          e,
+          st,
+        );
       }
     } else {
-      AppLogger.w('>>> [PIPER BRIDGE] Piper model file not found at: $modelPath <<<');
+      AppLogger.w(
+        '>>> [PIPER BRIDGE] Piper model file not found at: $modelPath <<<',
+      );
     }
 
     // If no audio was generated, do not advance sentences on a fallback timer
@@ -580,12 +1013,15 @@ class MockTtsEngineBridge implements TtsEngineBridge {
     String text, {
     double rate = 1.0,
     double pitch = 1.0,
+    List<WordOffsetSpan> wordSpans = const [],
+    bool Function()? isCancelled,
     required WordBoundaryCallback onWordBoundary,
     required UtteranceDoneCallback onDone,
     AudioBufferCallback? onAudioBuffer,
     AudioBytesCallback? onAudioBytes,
   }) async {
     await stop();
+    if (isCancelled?.call() == true) return;
     _isSpeaking = true;
     _isPaused = false;
 
@@ -596,7 +1032,7 @@ class MockTtsEngineBridge implements TtsEngineBridge {
       return;
     }
 
-    final words = _extractWords(cleaned);
+    final words = _extractWords(cleaned, wordSpans: wordSpans);
     if (words.isEmpty) {
       onDone();
       return;
@@ -639,40 +1075,44 @@ class MockTtsEngineBridge implements TtsEngineBridge {
   }
 }
 
-List<SentenceWord> _extractWords(String text) {
+List<SentenceWord> _extractWords(
+  String text, {
+  List<WordOffsetSpan> wordSpans = const [],
+}) {
   final result = <SentenceWord>[];
-  final matches = RegExp(r'\S+').allMatches(text);
-  for (final m in matches) {
-    result.add(SentenceWord(
-      word: m.group(0)!,
-      start: m.start,
-      end: m.end,
-    ));
+  final matches = RegExp(r'\S+').allMatches(text).toList();
+  for (var i = 0; i < matches.length; i++) {
+    final m = matches[i];
+    final span = i < wordSpans.length ? wordSpans[i] : null;
+    result.add(
+      SentenceWord(
+        word: m.group(0)!,
+        start: m.start,
+        end: m.end,
+        origStart: span?.origStart ?? -1,
+        origEnd: span?.origEnd ?? -1,
+      ),
+    );
   }
   return result;
 }
 
-List<SentenceWord> _computeTimedWords(List<SentenceWord> words, int totalDurationMs) {
+List<SentenceWord> _computeTimedWords(
+  List<SentenceWord> words,
+  int totalDurationMs,
+) {
   if (words.isEmpty) return const [];
   final totalChars = words.fold<int>(0, (sum, w) => sum + w.word.length);
   var elapsedMs = 0;
   final result = <SentenceWord>[];
   for (var i = 0; i < words.length; i++) {
     final w = words[i];
-    final proportion =
-        totalChars > 0 ? (w.word.length / totalChars) : (1.0 / words.length);
+    final proportion = totalChars > 0
+        ? (w.word.length / totalChars)
+        : (1.0 / words.length);
     final wordDuration = (totalDurationMs * proportion).round().clamp(20, 5000);
-    result.add(
-      SentenceWord(
-        word: w.word,
-        start: w.start,
-        end: w.end,
-        startMs: elapsedMs,
-        endMs: elapsedMs + wordDuration,
-      ),
-    );
+    result.add(w.copyWith(startMs: elapsedMs, endMs: elapsedMs + wordDuration));
     elapsedMs += wordDuration;
   }
   return result;
 }
-

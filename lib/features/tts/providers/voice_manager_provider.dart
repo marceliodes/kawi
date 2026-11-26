@@ -30,8 +30,10 @@ class VoiceManagerState {
   final String? errorMessage;
 
   bool get hasInstalledModels => voices.any((v) => v.isInstalled);
-  List<TtsVoiceModel> get installedVoices => voices.where((v) => v.isInstalled).toList();
-  List<TtsVoiceModel> get availableVoices => voices.where((v) => !v.isInstalled).toList();
+  List<TtsVoiceModel> get installedVoices =>
+      voices.where((v) => v.isInstalled).toList();
+  List<TtsVoiceModel> get availableVoices =>
+      voices.where((v) => !v.isInstalled).toList();
 
   bool get isKokoroInstalled =>
       voices.any((v) => v.engineType == TtsEngineType.kokoro && v.isInstalled);
@@ -106,20 +108,27 @@ class VoiceManagerNotifier extends Notifier<VoiceManagerState> {
 
       TtsVoiceModel? active;
       if (savedVoiceId != null) {
-        active = voices.where((v) => v.id == savedVoiceId && v.isInstalled).firstOrNull;
+        active = voices
+            .where((v) => v.id == savedVoiceId && v.isInstalled)
+            .firstOrNull;
       }
 
       if (active == null) {
         final currentActiveId = state.activeVoice?.id;
-        if (currentActiveId != null && voices.any((v) => v.id == currentActiveId && v.isInstalled)) {
+        if (currentActiveId != null &&
+            voices.any((v) => v.id == currentActiveId && v.isInstalled)) {
           active = voices.firstWhere((v) => v.id == currentActiveId);
         }
       }
 
       // If active voice is Kokoro but Kokoro is unsupported, fall back to installed Piper
-      if (active != null && active.engineType == TtsEngineType.kokoro && !KokoroEngineBridge.isKokoroSupported) {
+      if (active != null &&
+          active.engineType == TtsEngineType.kokoro &&
+          !KokoroEngineBridge.isKokoroSupported) {
         final installed = voices.where((v) => v.isInstalled).toList();
-        final piperVoice = installed.where((v) => v.engineType == TtsEngineType.piper).firstOrNull;
+        final piperVoice = installed
+            .where((v) => v.engineType == TtsEngineType.piper)
+            .firstOrNull;
         if (piperVoice != null) {
           active = piperVoice;
           try {
@@ -133,8 +142,12 @@ class VoiceManagerNotifier extends Notifier<VoiceManagerState> {
       if (active == null) {
         // Fallback: Piper ('piper-en_US-lessac-medium') if installed, or any installed Piper, or null
         final installed = voices.where((v) => v.isInstalled).toList();
-        active = installed.where((v) => v.id == 'piper-en_US-lessac-medium').firstOrNull;
-        active ??= installed.where((v) => v.engineType == TtsEngineType.piper).firstOrNull;
+        active = installed
+            .where((v) => v.id == 'piper-en_US-lessac-medium')
+            .firstOrNull;
+        active ??= installed
+            .where((v) => v.engineType == TtsEngineType.piper)
+            .firstOrNull;
       }
 
       state = state.copyWith(
@@ -157,7 +170,9 @@ class VoiceManagerNotifier extends Notifier<VoiceManagerState> {
   void selectVoice(TtsVoiceModel voice, {bool initializeImmediately = false}) {
     if (!voice.isInstalled) return;
     state = state.copyWith(activeVoice: voice);
-    ref.read(audioPlaybackServiceProvider).setActiveVoice(voice, initializeImmediately: initializeImmediately);
+    ref
+        .read(audioPlaybackServiceProvider)
+        .setActiveVoice(voice, initializeImmediately: initializeImmediately);
     try {
       final db = ref.read(databaseProvider);
       db.setSetting('active_voice_id', voice.id);
@@ -203,8 +218,9 @@ class VoiceManagerNotifier extends Notifier<VoiceManagerState> {
 
       // Auto-select downloaded voice if no active voice
       if (state.activeVoice == null) {
-        final updatedVoice =
-            state.voices.where((v) => v.id == voice.id).firstOrNull;
+        final updatedVoice = state.voices
+            .where((v) => v.id == voice.id)
+            .firstOrNull;
         if (updatedVoice != null && updatedVoice.isInstalled) {
           selectVoice(updatedVoice);
         }
@@ -227,7 +243,8 @@ class VoiceManagerNotifier extends Notifier<VoiceManagerState> {
   }
 
   Future<void> downloadKokoroEngine() async {
-    final kokoroVoice = state.kokoroVoices.firstOrNull ??
+    final kokoroVoice =
+        state.kokoroVoices.firstOrNull ??
         const TtsVoiceModel(
           id: 'kokoro-default',
           name: 'Kokoro - Default (af)',
@@ -237,7 +254,8 @@ class VoiceManagerNotifier extends Notifier<VoiceManagerState> {
   }
 
   Future<void> deleteKokoroEngine() async {
-    final kokoroVoice = state.kokoroVoices.where((v) => v.isInstalled).firstOrNull ??
+    final kokoroVoice =
+        state.kokoroVoices.where((v) => v.isInstalled).firstOrNull ??
         state.kokoroVoices.firstOrNull;
     if (kokoroVoice != null) {
       await deleteVoice(kokoroVoice);
@@ -247,8 +265,8 @@ class VoiceManagerNotifier extends Notifier<VoiceManagerState> {
 
 final voiceManagerProvider =
     NotifierProvider<VoiceManagerNotifier, VoiceManagerState>(
-  VoiceManagerNotifier.new,
-);
+      VoiceManagerNotifier.new,
+    );
 
 final hasInstalledTtsModelsProvider = Provider<bool>((ref) {
   return ref.watch(voiceManagerProvider).hasInstalledModels;

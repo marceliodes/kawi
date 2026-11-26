@@ -1,0 +1,112 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+
+/// Threading configuration for an ONNX Runtime inference session.
+@immutable
+class OnnxThreadConfig {
+  const OnnxThreadConfig({
+    required this.intraOpNumThreads,
+    required this.interOpNumThreads,
+    required this.totalProcessors,
+  });
+
+  final int intraOpNumThreads;
+  final int interOpNumThreads;
+  final int totalProcessors;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is OnnxThreadConfig &&
+          runtimeType == other.runtimeType &&
+          intraOpNumThreads == other.intraOpNumThreads &&
+          interOpNumThreads == other.interOpNumThreads &&
+          totalProcessors == other.totalProcessors;
+
+  @override
+  int get hashCode =>
+      Object.hash(intraOpNumThreads, interOpNumThreads, totalProcessors);
+
+  @override
+  String toString() =>
+      'OnnxThreadConfig(intraOp: $intraOpNumThreads, interOp: $interOpNumThreads, cores: $totalProcessors)';
+}
+
+/// Computes dynamic ONNX Runtime thread counts based on [processorCount]
+/// (defaulting to [Platform.numberOfProcessors]).
+///
+/// Reserves CPU cores for Flutter's UI, raster, audio playback, and OS threads
+/// so scrolling and rendering stay at 60fps during background neural synthesis.
+OnnxThreadConfig computeOnnxThreadConfig({int? processorCount}) {
+  final cores = (processorCount ?? Platform.numberOfProcessors).clamp(1, 128);
+
+  final int intraOp;
+  if (cores <= 4) {
+    intraOp = 1;
+  } else if (cores <= 8) {
+    intraOp = (cores - 3).clamp(2, 6);
+  } else {
+    intraOp = (cores - 4).clamp(4, 6);
+  }
+
+  return OnnxThreadConfig(
+    intraOpNumThreads: intraOp,
+    interOpNumThreads: 1,
+    totalProcessors: cores,
+  );
+}
+
+/// Computes adaptive lookahead synthesis depth based on [processorCount]
+/// (defaulting to [Platform.numberOfProcessors]).
+///
+/// Uses 1 on `<= 4` core machines so low-end laptops don't stay pegged at
+/// 100% CPU pre-synthesizing 3 sentences ahead, and 3 on higher-core CPUs.
+int computeLookaheadDepth({int? processorCount}) {
+  final cores = (processorCount ?? Platform.numberOfProcessors).clamp(1, 128);
+  return cores <= 4 ? 1 : 3;
+}
+
+/// Lightweight debug/profile telemetry helper with zero overhead in release builds.
+class TtsTelemetryTracker {
+  int _underrunCount = 0;
+  int _lastTtfaMs = 0;
+  Stopwatch? _ttfaStopwatch;
+
+  int get underrunCount => _underrunCount;
+  int get lastTtfaMs => _lastTtfaMs;
+
+  void startTtfaTimer() {
+    if (kReleaseMode) return;
+    _ttfaStopwatch = Stopwatch()..start();
+  }
+
+  int stopTtfaTimer() {
+    if (kReleaseMode) return 0;
+    final sw = _ttfaStopwatch;
+    if (sw == null) return _lastTtfaMs;
+    sw.stop();
+    _lastTtfaMs = sw.elapsedMilliseconds;
+    _ttfaStopwatch = null;
+    return _lastTtfaMs;
+  }
+
+  void recordUnderrun() {
+    if (kReleaseMode) return;
+    _underrunCount++;
+  }
+
+  void reset() {
+    _underrunCount = 0;
+    _lastTtfaMs = 0;
+    _ttfaStopwatch = null;
+  }
+
+  static double computeRtf({
+    required int synthesisMs,
+    required int audioDurationMs,
+  }) {
+    if (audioDurationMs <= 0) return 0.0;
+    return synthesisMs / audioDurationMs;
+  }
+}

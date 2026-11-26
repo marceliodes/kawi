@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:isolate';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kawi/features/reader/models/reading_anchor.dart';
 import 'package:kawi/features/tts/models/tts_models.dart';
+import 'package:kawi/features/tts/services/tts_engine_bridge.dart';
 import 'package:kawi/features/tts/services/tts_isolate_worker.dart';
 
 void main() {
@@ -40,29 +42,32 @@ void main() {
       broadcastController.close();
     });
 
-    test('splits text into sentences and emits updated totalSentences', () async {
-      final stateCompleter = Completer<TtsState>();
+    test(
+      'splits text into sentences and emits updated totalSentences',
+      () async {
+        final stateCompleter = Completer<TtsState>();
 
-      broadcastController.stream.listen((message) {
-        if (message is StateUpdatedEvent) {
-          if (!stateCompleter.isCompleted) {
-            stateCompleter.complete(message.state);
+        broadcastController.stream.listen((message) {
+          if (message is StateUpdatedEvent) {
+            if (!stateCompleter.isCompleted) {
+              stateCompleter.complete(message.state);
+            }
           }
-        }
-      });
+        });
 
-      const sampleText =
-          'Hello world! This is Dr. Smith speaking. '
-          'We have 3.14 units left.\n\nHere is a new paragraph.';
+        const sampleText =
+            'Hello world! This is Dr. Smith speaking. '
+            'We have 3.14 units left.\n\nHere is a new paragraph.';
 
-      toWorkerPort.send(const LoadTextCommand(sampleText));
+        toWorkerPort.send(const LoadTextCommand(sampleText));
 
-      final state = await stateCompleter.future;
-      expect(state.totalSentences, equals(4));
-      expect(state.currentSentenceIndex, equals(0));
-      expect(state.currentSentenceText, equals('Hello world!'));
-      expect(state.playbackState, equals(TtsPlaybackState.stopped));
-    });
+        final state = await stateCompleter.future;
+        expect(state.totalSentences, equals(4));
+        expect(state.currentSentenceIndex, equals(0));
+        expect(state.currentSentenceText, equals('Hello world!'));
+        expect(state.playbackState, equals(TtsPlaybackState.stopped));
+      },
+    );
 
     test('LoadTextCommand normalizes soft line breaks within paragraphs without cutting clauses', () async {
       final stateCompleter = Completer<TtsState>();
@@ -144,22 +149,25 @@ void main() {
       );
     });
 
-    test('zero-model safeguard: play without voice emits TtsErrorEvent', () async {
-      toWorkerPort.send(const LoadTextCommand('Test sentence.'));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+    test(
+      'zero-model safeguard: play without voice emits TtsErrorEvent',
+      () async {
+        toWorkerPort.send(const LoadTextCommand('Test sentence.'));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
 
-      final errorCompleter = Completer<TtsErrorEvent>();
-      final sub = broadcastController.stream.listen((msg) {
-        if (msg is TtsErrorEvent && !errorCompleter.isCompleted) {
-          errorCompleter.complete(msg);
-        }
-      });
+        final errorCompleter = Completer<TtsErrorEvent>();
+        final sub = broadcastController.stream.listen((msg) {
+          if (msg is TtsErrorEvent && !errorCompleter.isCompleted) {
+            errorCompleter.complete(msg);
+          }
+        });
 
-      toWorkerPort.send(const PlayCommand());
-      final error = await errorCompleter.future;
-      expect(error.errorMessage, contains('No TTS engine downloaded.'));
-      await sub.cancel();
-    });
+        toWorkerPort.send(const PlayCommand());
+        final error = await errorCompleter.future;
+        expect(error.errorMessage, contains('No TTS engine downloaded.'));
+        await sub.cancel();
+      },
+    );
 
     test('play, pause, next, and utterance completion cycle', () async {
       final events = <TtsEvent>[];
@@ -178,7 +186,9 @@ void main() {
       toWorkerPort.send(const ConfigureVoiceCommand(voice: mockVoice));
 
       // Wait until voice is configured
-      while (!events.any((e) => e is StateUpdatedEvent && e.state.hasInstalledModels)) {
+      while (!events.any(
+        (e) => e is StateUpdatedEvent && e.state.hasInstalledModels,
+      )) {
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
 
@@ -186,7 +196,9 @@ void main() {
       toWorkerPort.send(const LoadTextCommand(sampleText));
 
       // Wait until text is loaded
-      while (!events.any((e) => e is StateUpdatedEvent && e.state.totalSentences == 3)) {
+      while (!events.any(
+        (e) => e is StateUpdatedEvent && e.state.totalSentences == 3,
+      )) {
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
 
@@ -219,7 +231,9 @@ void main() {
 
       // 4. Next sentence
       toWorkerPort.send(const NextSentenceCommand());
-      while (!events.any((e) => e is StateUpdatedEvent && e.state.currentSentenceIndex == 2)) {
+      while (!events.any(
+        (e) => e is StateUpdatedEvent && e.state.currentSentenceIndex == 2,
+      )) {
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
 
@@ -231,12 +245,19 @@ void main() {
       toWorkerPort.send(const PlayCommand());
       await Future<void>.delayed(const Duration(milliseconds: 30));
       toWorkerPort.send(const UtteranceCompletedCommand());
-      while (!events.any((e) => e is StateUpdatedEvent && e.state.playbackState == TtsPlaybackState.completed)) {
+      while (!events.any(
+        (e) =>
+            e is StateUpdatedEvent &&
+            e.state.playbackState == TtsPlaybackState.completed,
+      )) {
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
 
       final finalState = events.whereType<StateUpdatedEvent>().last;
-      expect(finalState.state.playbackState, equals(TtsPlaybackState.completed));
+      expect(
+        finalState.state.playbackState,
+        equals(TtsPlaybackState.completed),
+      );
 
       await subscription.cancel();
     });
@@ -254,11 +275,7 @@ void main() {
       });
 
       toWorkerPort.send(
-        const UtteranceProgressCommand(
-          word: 'quick',
-          start: 4,
-          end: 9,
-        ),
+        const UtteranceProgressCommand(word: 'quick', start: 4, end: 9),
       );
 
       final event = await boundaryCompleter.future;
@@ -291,9 +308,146 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 150));
 
       // Should only configure once
-      expect(stateEvents.where((e) => e.state.activeVoice?.id == 'mock-v1').length, equals(1));
+      expect(
+        stateEvents.where((e) => e.state.activeVoice?.id == 'mock-v1').length,
+        equals(1),
+      );
 
       await subscription.cancel();
+    });
+
+    test('LoadChunksCommand propagates ReadingAnchor and lookahead buffers up to kLookaheadDepth', () async {
+      const mockVoice = TtsVoiceModel(
+        id: 'mock-v2',
+        name: 'Mock Voice 2',
+        engineType: TtsEngineType.mock,
+        isInstalled: true,
+      );
+
+      final prebufferedIndices = <int>[];
+      final playedIndices = <int>[];
+      final stateCompleter = Completer<TtsState>();
+
+      final subscription = broadcastController.stream.listen((message) {
+        if (message is StateUpdatedEvent &&
+            message.state.totalSentences == 5 &&
+            !stateCompleter.isCompleted) {
+          stateCompleter.complete(message.state);
+        } else if (message is PlayAudioBytesEvent) {
+          playedIndices.add(message.sentenceIndex);
+        } else if (message is PrebufferedAudioBytesEvent) {
+          prebufferedIndices.add(message.sentenceIndex);
+        }
+      });
+
+      final chunks = List.generate(
+        5,
+        (i) => SentenceChunk(
+          index: i,
+          text: 'Sentence $i.',
+          charStart: i * 12,
+          charEnd: (i + 1) * 12 - 1,
+          words: ['Sentence', '$i.'],
+          startAnchor: ReadingAnchor(
+            chapterIndex: 1,
+            paragraphIndex: 0,
+            charOffset: i * 12,
+          ),
+          endAnchor: ReadingAnchor(
+            chapterIndex: 1,
+            paragraphIndex: 0,
+            charOffset: (i + 1) * 12 - 1,
+          ),
+        ),
+      );
+
+      toWorkerPort.send(const ConfigureVoiceCommand(voice: mockVoice));
+      toWorkerPort.send(LoadChunksCommand(chunks, startSentenceIndex: 1));
+
+      final loadedState = await stateCompleter.future;
+      expect(loadedState.currentSentenceIndex, equals(1));
+      expect(
+        loadedState.currentSentenceStartAnchor,
+        const ReadingAnchor(chapterIndex: 1, paragraphIndex: 0, charOffset: 12),
+      );
+
+      toWorkerPort.send(const PlayCommand());
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+
+      expect(playedIndices, contains(1));
+      final expectedLookahead = List.generate(
+        TtsIsolateWorker.defaultLookaheadDepth,
+        (i) => 2 + i,
+      );
+      expect(prebufferedIndices, containsAll(expectedLookahead));
+
+      // Seek invalidates lookahead and starts cleanly at target index
+      prebufferedIndices.clear();
+      playedIndices.clear();
+      toWorkerPort.send(const SeekSentenceCommand(0));
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(playedIndices, contains(0));
+
+      await subscription.cancel();
+    });
+
+    test('adaptive lookahead depth 1 buffers only 1 sentence ahead', () async {
+      final lowCorePort = ReceivePort();
+      final lowCoreStream = StreamController<dynamic>.broadcast();
+      lowCorePort.listen(lowCoreStream.add);
+
+      final readyCompleter = Completer<SendPort>();
+      final prebufferedIndices = <int>[];
+      final playedIndices = <int>[];
+
+      lowCoreStream.stream.listen((message) {
+        if (message is IsolateReadyEvent && !readyCompleter.isCompleted) {
+          readyCompleter.complete(message.isolateSendPort);
+        } else if (message is PlayAudioBytesEvent) {
+          playedIndices.add(message.sentenceIndex);
+        } else if (message is PrebufferedAudioBytesEvent) {
+          prebufferedIndices.add(message.sentenceIndex);
+        }
+      });
+
+      final lowCoreIsolate = await Isolate.spawn(
+        TtsIsolateWorker.entryPointWithBridge(
+          () => createEngineBridge(TtsEngineType.mock),
+          lookaheadDepth: 1,
+        ),
+        lowCorePort.sendPort,
+      );
+      addTearDown(() {
+        lowCoreIsolate.kill(priority: Isolate.immediate);
+        lowCorePort.close();
+        lowCoreStream.close();
+      });
+
+      final toLowCore = await readyCompleter.future;
+      const mockVoice = TtsVoiceModel(
+        id: 'mock-low-core',
+        name: 'Mock Low Core',
+        engineType: TtsEngineType.mock,
+        isInstalled: true,
+      );
+      final chunks = List.generate(
+        5,
+        (i) => SentenceChunk(
+          index: i,
+          text: 'Sentence $i.',
+          charStart: i * 12,
+          charEnd: (i + 1) * 12 - 1,
+          words: ['Sentence', '$i.'],
+        ),
+      );
+
+      toLowCore.send(const ConfigureVoiceCommand(voice: mockVoice));
+      toLowCore.send(LoadChunksCommand(chunks, startSentenceIndex: 1));
+      toLowCore.send(const PlayCommand());
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+
+      expect(playedIndices, equals([1]));
+      expect(prebufferedIndices, equals([2]));
     });
   });
 }

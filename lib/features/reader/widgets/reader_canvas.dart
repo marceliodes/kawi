@@ -78,7 +78,7 @@ class ReaderCanvas extends ConsumerStatefulWidget {
   final PageController pageController;
   final void Function(int pageIndex, double offset) onPageChanged;
   final VoidCallback onToggleChrome;
-  final ValueChanged<String>? onPlayFromHere;
+  final PlayFromHereCallback? onPlayFromHere;
   final VoidCallback? onToggleTts;
   final bool isTtsBarVisible;
 
@@ -2701,7 +2701,7 @@ class _PageContentWidget extends ConsumerStatefulWidget {
   final String filePath;
   final int pageIndex;
   final ReaderSettings settings;
-  final ValueChanged<String>? onPlayFromHere;
+  final PlayFromHereCallback? onPlayFromHere;
   final bool isUserDesynced;
   final void Function(bool isProgrammatic)? onProgrammaticScroll;
 
@@ -3021,7 +3021,7 @@ Widget _buildReaderContextMenu(
   BuildContext context,
   EditableTextState state,
   ReaderThemeData theme, {
-  ValueChanged<String>? onPlayFromHere,
+  PlayFromHereCallback? onPlayFromHere,
   String? nodeText,
 }) {
   final selection = state.textEditingValue.selection;
@@ -3104,7 +3104,7 @@ class _ContinuousChapterSectionWidget extends ConsumerWidget {
   final double columnHeight;
   final ReaderThemeData theme;
   final TextStyle baseStyle;
-  final ValueChanged<String>? onPlayFromHere;
+  final PlayFromHereCallback? onPlayFromHere;
   final bool isUserDesynced;
   final void Function(bool isProgrammatic)? onProgrammaticScroll;
 
@@ -3326,7 +3326,7 @@ class _EpubScopedNodeWidget extends ConsumerStatefulWidget {
   final bool isUserDesynced;
   final void Function(bool isProgrammatic)? onProgrammaticScroll;
   final bool isContinuous;
-  final ValueChanged<String>? onPlayFromHere;
+  final PlayFromHereCallback? onPlayFromHere;
   final List<Highlight>? chapterHighlights;
   final List<SearchMatch>? chapterSearchMatches;
 
@@ -3596,26 +3596,51 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
     final isTtsActive = ttsState.isPlaying || ttsState.isPaused;
     final currentSentenceIndex = ttsState.currentSentenceIndex;
 
+    final docId = widget.documentId;
+    final chapterIdx = widget.chapterIndex ?? 0;
+    final paragraphIdx = widget.paragraphIndex ?? 0;
+    final sliceOffset = widget.sliceCharOffset ?? 0;
+
+    final ttsStartAnchor = ttsState.currentSentenceStartAnchor;
+    final ttsEndAnchor = ttsState.currentSentenceEndAnchor;
+    final hasAnchorMatch =
+        isTtsActive &&
+        ttsStartAnchor != null &&
+        ttsStartAnchor.chapterIndex == chapterIdx &&
+        ttsStartAnchor.paragraphIndex == paragraphIdx;
+
     final isMatched =
         isTtsActive &&
-        (() {
-          final sentence = ttsState.currentSentenceText.trim();
-          if (sentence.isEmpty) return false;
-          final plain = paragraphText.trim();
-          if (plain.isEmpty) return false;
-          if (plain.contains(sentence)) return true;
+        (hasAnchorMatch ||
+            (ttsStartAnchor == null &&
+                (() {
+                  final sentence = ttsState.currentSentenceText.trim();
+                  if (sentence.isEmpty) return false;
+                  final plain = paragraphText.trim();
+                  if (plain.isEmpty) return false;
+                  if (plain.contains(sentence)) return true;
 
-          final normPlain = plain.replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
-          final normSentence = sentence
-              .replaceAll(RegExp(r'\s+'), ' ')
-              .toLowerCase();
-          if (normPlain == normSentence) return true;
-          if (normPlain.contains(normSentence) ||
-              normSentence.contains(normPlain)) {
-            return true;
-          }
-          return false;
-        })();
+                  final normPlain = plain
+                      .replaceAll(RegExp(r'\s+'), ' ')
+                      .toLowerCase();
+                  final normSentence = sentence
+                      .replaceAll(RegExp(r'\s+'), ' ')
+                      .toLowerCase();
+                  if (normPlain == normSentence) return true;
+                  if (normPlain.contains(normSentence) ||
+                      normSentence.contains(normPlain)) {
+                    return true;
+                  }
+                  return false;
+                })()));
+
+    final ({int start, int end})? ttsSentenceRange =
+        hasAnchorMatch &&
+            ttsEndAnchor != null &&
+            ttsEndAnchor.chapterIndex == chapterIdx &&
+            ttsEndAnchor.paragraphIndex == paragraphIdx
+        ? (start: ttsStartAnchor.charOffset, end: ttsEndAnchor.charOffset)
+        : null;
 
     if (isMatched && !widget.isUserDesynced && widget.isContinuous) {
       final bool transitionToMatched = !_wasMatched;
@@ -3647,11 +3672,6 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
 
     final strutStyle = EpubPaginationMetrics.strutStyleFor(effectiveStyle);
 
-    final docId = widget.documentId;
-    final chapterIdx = widget.chapterIndex ?? 0;
-    final paragraphIdx = widget.paragraphIndex ?? 0;
-    final sliceOffset = widget.sliceCharOffset ?? 0;
-
     final List<Highlight> highlights =
         widget.chapterHighlights ??
         ((docId != null && docId.isNotEmpty)
@@ -3681,44 +3701,48 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
       readerSettingsProvider.select((s) => s.ttsHighlightStyle),
     );
 
-    final TextSpan contentSpan = HighlightSpanBuilder.buildSpans(
-      node: widget.node,
-      baseStyle: effectiveStyle,
-      chapterIndex: chapterIdx,
-      paragraphIndex: paragraphIdx,
-      sliceCharOffset: sliceOffset,
-      highlights: highlights,
-      searchMatches: searchMatches,
-      activeSearchMatch: activeSearchMatch,
-      theme: widget.theme,
-      ttsState: isMatched ? ttsState : null,
-      ttsHighlightStyle: ttsHighlightStyle,
-      onHighlightTapped: (hl) {
-        HighlightNoteDialog.show(
-          context,
-          selectedText: hl.highlightedText,
-          initialColorHex: hl.colorHex,
-          initialNote: hl.note,
-          onSave: (colorHex, note) async {
-            if (docId != null && docId.isNotEmpty) {
-              await ref
-                  .read(highlightsControllerProvider)
-                  .updateNote(hl.id, note.isNotEmpty ? note : null);
-              await ref
-                  .read(highlightsControllerProvider)
-                  .updateColor(hl.id, colorHex);
-            }
-          },
-          onDelete: () async {
-            if (docId != null && docId.isNotEmpty) {
-              await ref
-                  .read(highlightsControllerProvider)
-                  .deleteHighlight(hl.id);
-            }
-          },
-        );
-      },
-    );
+    TextSpan buildContentSpan(({int start, int end})? wordRange) {
+      return HighlightSpanBuilder.buildSpans(
+        node: widget.node,
+        baseStyle: effectiveStyle,
+        chapterIndex: chapterIdx,
+        paragraphIndex: paragraphIdx,
+        sliceCharOffset: sliceOffset,
+        highlights: highlights,
+        searchMatches: searchMatches,
+        activeSearchMatch: activeSearchMatch,
+        theme: widget.theme,
+        ttsState: isMatched ? ttsState : null,
+        ttsSentenceRange: isMatched ? ttsSentenceRange : null,
+        ttsWordRange: wordRange,
+        ttsHighlightStyle: ttsHighlightStyle,
+        onHighlightTapped: (hl) {
+          HighlightNoteDialog.show(
+            context,
+            selectedText: hl.highlightedText,
+            initialColorHex: hl.colorHex,
+            initialNote: hl.note,
+            onSave: (colorHex, note) async {
+              if (docId != null && docId.isNotEmpty) {
+                await ref
+                    .read(highlightsControllerProvider)
+                    .updateNote(hl.id, note.isNotEmpty ? note : null);
+                await ref
+                    .read(highlightsControllerProvider)
+                    .updateColor(hl.id, colorHex);
+              }
+            },
+            onDelete: () async {
+              if (docId != null && docId.isNotEmpty) {
+                await ref
+                    .read(highlightsControllerProvider)
+                    .deleteHighlight(hl.id);
+              }
+            },
+          );
+        },
+      );
+    }
 
     Widget defaultContextMenuBuilder(
       BuildContext context,
@@ -3885,9 +3909,9 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
         },
         onClose: clearSelectionAndDismiss,
         onPlayFromHere: widget.onPlayFromHere != null
-            ? (str) {
+            ? (str, {startAnchor}) {
                 clearSelectionAndDismiss();
-                widget.onPlayFromHere!(str);
+                widget.onPlayFromHere!(str, startAnchor: startAnchor);
               }
             : null,
         onDeleteHighlight: existingHighlight != null
@@ -3908,21 +3932,38 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
         _isSelectableActive ||
         (_activeSelection != null && !_activeSelection!.isCollapsed);
 
-    final Widget textWidget = useSelectable
-        ? SelectableText.rich(
-            contentSpan,
-            textAlign: TextAlign.start,
-            strutStyle: strutStyle,
-            textScaler: TextScaler.noScaling,
-            contextMenuBuilder: defaultContextMenuBuilder,
-            onSelectionChanged: _handleSelectionChanged,
+    Widget buildTextWidget(TextSpan span) {
+      return useSelectable
+          ? SelectableText.rich(
+              span,
+              textAlign: TextAlign.start,
+              strutStyle: strutStyle,
+              textScaler: TextScaler.noScaling,
+              contextMenuBuilder: defaultContextMenuBuilder,
+              onSelectionChanged: _handleSelectionChanged,
+            )
+          : Text.rich(
+              span,
+              textAlign: TextAlign.start,
+              strutStyle: strutStyle,
+              textScaler: TextScaler.noScaling,
+            );
+    }
+
+    final Widget textWidget = isMatched
+        ? ValueListenableBuilder<ActiveWordHighlight?>(
+            valueListenable: ref.watch(ttsActiveWordListenableProvider),
+            builder: (context, activeWord, _) {
+              final wordRange =
+                  activeWord != null &&
+                      activeWord.chapterIndex == chapterIdx &&
+                      activeWord.paragraphIndex == paragraphIdx
+                  ? (start: activeWord.charStart, end: activeWord.charEnd)
+                  : null;
+              return buildTextWidget(buildContentSpan(wordRange));
+            },
           )
-        : Text.rich(
-            contentSpan,
-            textAlign: TextAlign.start,
-            strutStyle: strutStyle,
-            textScaler: TextScaler.noScaling,
-          );
+        : buildTextWidget(buildContentSpan(null));
 
     return MouseRegion(
       onEnter: (_) => _activateSelectable(),

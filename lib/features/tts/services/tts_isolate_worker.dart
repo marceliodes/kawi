@@ -1,21 +1,29 @@
 import 'dart:isolate';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../../../core/utils/logger.dart';
 import '../models/tts_models.dart';
+import 'onnx_thread_profiler.dart';
 import 'tts_engine_bridge.dart';
 import 'tts_text_normalizer.dart';
 
 /// Worker class running completely inside a dedicated background isolate.
 ///
-/// Handles text tokenization, sentence chunking, queue sequencing,
+/// Handles text tokenization, lookahead synthesis, queue sequencing,
 /// and delegates speech synthesis & word-boundary emission to [TtsEngineBridge].
 class TtsIsolateWorker {
-  TtsIsolateWorker(this._toMainPort, [this._engineBridge]);
+  TtsIsolateWorker(this._toMainPort, [this._engineBridge, int? lookaheadDepth])
+    : _hasInjectedBridge = _engineBridge != null,
+      _lookaheadDepth = lookaheadDepth ?? computeLookaheadDepth();
+
+  static int get defaultLookaheadDepth => computeLookaheadDepth();
 
   final SendPort _toMainPort;
   final ReceivePort _fromMainPort = ReceivePort();
+  final bool _hasInjectedBridge;
+  final int _lookaheadDepth;
 
   TtsEngineBridge? _engineBridge;
   RootIsolateToken? _rootIsolateToken;
@@ -27,16 +35,31 @@ class TtsIsolateWorker {
   TtsEngineType? _activeEngineType;
   bool _isConfiguringVoice = false;
 
-  int? _prebufferingIndex;
-  int _prebufferGeneration = 0;
+  int _playbackGeneration = 0;
+  int? _synthesizingIndex;
+  final Set<int> _dispatchedIndices = {};
   int _lastWordStart = -1;
-  ({int index, Uint8List wavBytes, int durationMs, List<SentenceWord> words})?
-      _prebufferedSentence;
+  final TtsTelemetryTracker _telemetry = TtsTelemetryTracker();
 
   /// Entry point called by [Isolate.spawn].
   static void entryPoint(SendPort mainSendPort) {
     final worker = TtsIsolateWorker(mainSendPort);
     worker._init();
+  }
+
+  /// Entry point factory for testing with a custom [TtsEngineBridge] and optional [lookaheadDepth].
+  static void Function(SendPort) entryPointWithBridge(
+    TtsEngineBridge Function() createBridge, {
+    int? lookaheadDepth,
+  }) {
+    return (SendPort mainSendPort) {
+      final worker = TtsIsolateWorker(
+        mainSendPort,
+        createBridge(),
+        lookaheadDepth,
+      );
+      worker._init();
+    };
   }
 
   void _init() {
@@ -49,13 +72,25 @@ class TtsIsolateWorker {
     });
   }
 
+  void _invalidateLookahead([int? clientGeneration]) {
+    if (clientGeneration != null) {
+      _playbackGeneration = clientGeneration;
+    } else {
+      _playbackGeneration++;
+    }
+    _synthesizingIndex = null;
+    _dispatchedIndices.clear();
+  }
+
   void _handleCommand(TtsCommand command) {
     switch (command) {
       case InitIsolateCommand(:final rootIsolateToken):
         _rootIsolateToken = rootIsolateToken;
         if (rootIsolateToken != null) {
           try {
-            BackgroundIsolateBinaryMessenger.ensureInitialized(rootIsolateToken);
+            BackgroundIsolateBinaryMessenger.ensureInitialized(
+              rootIsolateToken,
+            );
           } catch (_) {}
         }
 
@@ -63,65 +98,95 @@ class TtsIsolateWorker {
         :final voice,
         :final rootIsolateToken,
         :final initializeImmediately,
+        :final generation,
       ):
         if (rootIsolateToken != null) {
           _rootIsolateToken = rootIsolateToken;
         }
+        _invalidateLookahead(generation);
         _configureVoice(voice, initializeImmediately: initializeImmediately);
 
-      case LoadTextCommand(:final text, :final startSentenceIndex):
-        AppLogger.d('[TTS Worker] LoadTextCommand received with ${text.length} chars (startSentenceIndex: $startSentenceIndex)');
-        _loadText(text, startSentenceIndex);
+      case LoadTextCommand(
+        :final text,
+        :final startSentenceIndex,
+        :final generation,
+      ):
+        AppLogger.d(
+          '[TTS Worker] LoadTextCommand received with ${text.length} chars (startSentenceIndex: $startSentenceIndex)',
+        );
+        _loadText(text, startSentenceIndex, generation: generation);
 
-      case PlayCommand():
-        AppLogger.d('[TTS Worker] PlayCommand received (sentences: ${_sentences.length}, currentIndex: $_currentIndex)');
+      case LoadChunksCommand(
+        :final chunks,
+        :final startSentenceIndex,
+        :final generation,
+      ):
+        AppLogger.d(
+          '[TTS Worker] LoadChunksCommand received with ${chunks.length} chunks (startSentenceIndex: $startSentenceIndex)',
+        );
+        _loadChunks(chunks, startSentenceIndex, generation: generation);
+
+      case PlayCommand(:final generation):
+        if (generation != null && generation != _playbackGeneration) {
+          _playbackGeneration = generation;
+        }
+        AppLogger.d(
+          '[TTS Worker] PlayCommand received (sentences: ${_sentences.length}, currentIndex: $_currentIndex)',
+        );
         _play();
 
-      case PauseCommand():
+      case PauseCommand(:final generation):
+        if (generation != null && generation > _playbackGeneration) {
+          _playbackGeneration = generation;
+        }
         _pause();
 
-      case StopCommand():
-        _stop();
+      case StopCommand(:final generation):
+        _stop(generation: generation);
 
-      case NextSentenceCommand():
-        _nextSentence();
+      case NextSentenceCommand(:final generation):
+        _nextSentence(generation: generation);
 
-      case PreviousSentenceCommand():
-        _previousSentence();
+      case PreviousSentenceCommand(:final generation):
+        _previousSentence(generation: generation);
 
-      case SeekSentenceCommand(:final sentenceIndex):
-        _seekSentence(sentenceIndex);
+      case SeekSentenceCommand(:final sentenceIndex, :final generation):
+        _seekSentence(sentenceIndex, generation: generation);
 
-      case SetRateCommand(:final rate):
-        _prebufferGeneration++;
-        _prebufferingIndex = null;
-        _prebufferedSentence = null;
+      case SetRateCommand(:final rate, :final generation):
+        _invalidateLookahead(generation);
         _state = _state.copyWith(speechRate: rate);
         _emitState();
         if (_state.isPlaying) {
-          _triggerPrebuffer();
+          _pumpLookahead();
         }
 
-      case SetPitchCommand(:final pitch):
-        _prebufferGeneration++;
-        _prebufferingIndex = null;
-        _prebufferedSentence = null;
+      case SetPitchCommand(:final pitch, :final generation):
+        _invalidateLookahead(generation);
         _state = _state.copyWith(pitch: pitch);
         _emitState();
         if (_state.isPlaying) {
-          _triggerPrebuffer();
+          _pumpLookahead();
         }
 
-      case UtteranceCompletedCommand(:final alreadyPlaying):
-        _onUtteranceCompleted(alreadyPlaying: alreadyPlaying);
+      case UtteranceCompletedCommand(
+        :final alreadyPlaying,
+        :final nextIndex,
+        :final generation,
+      ):
+        if (generation != null && generation != _playbackGeneration) {
+          return;
+        }
+        _onUtteranceCompleted(
+          alreadyPlaying: alreadyPlaying,
+          nextIndex: nextIndex,
+        );
 
       case UtteranceProgressCommand(:final word, :final start, :final end):
         _onUtteranceProgress(start, end, word);
 
       case DisposeCommand():
-        _prebufferGeneration++;
-        _prebufferingIndex = null;
-        _prebufferedSentence = null;
+        _invalidateLookahead();
         _activeVoiceId = null;
         _activeEngineType = null;
         _isConfiguringVoice = false;
@@ -137,7 +202,9 @@ class TtsIsolateWorker {
     TtsVoiceModel? voice, {
     bool initializeImmediately = false,
   }) async {
-    AppLogger.d('>>> [TTS ISOLATE] _configureVoice called (voice: ${voice?.name}, engine: ${voice?.engineType}) <<<');
+    AppLogger.d(
+      '>>> [TTS ISOLATE] _configureVoice called (voice: ${voice?.name}, engine: ${voice?.engineType}) <<<',
+    );
     if (voice == null) {
       _activeVoiceId = null;
       _activeEngineType = null;
@@ -145,6 +212,7 @@ class TtsIsolateWorker {
       await _engineBridge?.stop();
       _engineBridge?.dispose();
       _engineBridge = null;
+      _configuredVoice = null;
       _state = _state.copyWith(
         clearActiveVoice: true,
         hasInstalledModels: false,
@@ -163,10 +231,7 @@ class TtsIsolateWorker {
     }
 
     _configuredVoice = voice;
-    _state = _state.copyWith(
-      activeVoice: voice,
-      hasInstalledModels: true,
-    );
+    _state = _state.copyWith(activeVoice: voice, hasInstalledModels: true);
     _emitState();
 
     if (initializeImmediately || _state.isPlaying) {
@@ -188,68 +253,66 @@ class TtsIsolateWorker {
     _activeEngineType = voice.engineType;
 
     try {
-      await _engineBridge?.dispose();
-      _engineBridge = createEngineBridge(voice.engineType);
-      AppLogger.d('>>> [TTS ISOLATE] Created engine bridge: ${_engineBridge.runtimeType} <<<');
+      if (!_hasInjectedBridge) {
+        if (_engineBridge != null) {
+          await _engineBridge!.dispose();
+          _engineBridge = null;
+        }
+        _engineBridge ??= createEngineBridge(voice.engineType);
+      }
+      AppLogger.d(
+        '>>> [TTS ISOLATE] Created engine bridge: ${_engineBridge.runtimeType} <<<',
+      );
       await _engineBridge!.initialize(
         voice: voice,
         rootIsolateToken: _rootIsolateToken,
       );
-      AppLogger.d('>>> [TTS ISOLATE] Engine bridge initialized successfully <<<');
+      AppLogger.d(
+        '>>> [TTS ISOLATE] Engine bridge initialized successfully <<<',
+      );
     } catch (e, st) {
       _activeVoiceId = null;
       _activeEngineType = null;
-      AppLogger.e('>>> [TTS ISOLATE] Engine bridge initialization FAILED: $e <<<', e, st);
+      AppLogger.e(
+        '>>> [TTS ISOLATE] Engine bridge initialization FAILED: $e <<<',
+        e,
+        st,
+      );
     } finally {
       _isConfiguringVoice = false;
     }
   }
 
-  void _loadText(String rawText, int startSentenceIndex) {
-    _prebufferGeneration++;
-    _prebufferingIndex = null;
-    _prebufferedSentence = null;
+  void _loadText(String rawText, int startSentenceIndex, {int? generation}) {
+    final chunks = TtsTextNormalizer.splitIntoSentences(rawText);
+    _loadChunks(chunks, startSentenceIndex, generation: generation);
+  }
 
-    final text = TtsTextNormalizer.flattenSoftLineBreaks(rawText);
-
-    final sentenceRegex = RegExp(
-      r'''(?<!\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|vs|etc|e\.g|i\.e)\.["'”’]?)(?<=[.!?]["'”’]?)\s+(?=[A-Z0-9“"‘'])|(?:\r?\n){2,}''',
-    );
-
-    final List<String> rawChunks = text
-        .split(sentenceRegex)
-        .map((s) => s.replaceFirst(RegExp(r'''^[”’»\)\]]+\s*'''), '').trim())
-        .where((s) => s.isNotEmpty && RegExp(r'[a-zA-Z0-9]').hasMatch(s))
-        .toList();
-
-    // Populate _sentences with sanitized chunks
-    _sentences = [
-      for (var i = 0; i < rawChunks.length; i++)
-        SentenceChunk(
-          index: i,
-          text: TtsTextNormalizer.normalizeAllCaps(rawChunks[i]),
-          charStart: 0,
-          charEnd: rawChunks[i].length,
-          words: rawChunks[i]
-              .split(RegExp(r'\s+'))
-              .where((w) => w.isNotEmpty && RegExp(r'[a-zA-Z0-9]').hasMatch(w))
-              .toList(),
-        ),
-    ];
+  void _loadChunks(
+    List<SentenceChunk> chunks,
+    int startSentenceIndex, {
+    int? generation,
+  }) {
+    _invalidateLookahead(generation);
+    _sentences = chunks;
 
     _currentIndex = _sentences.isEmpty
         ? 0
         : startSentenceIndex.clamp(0, _sentences.length - 1);
     _lastWordStart = -1;
 
-    final currentSentenceText =
-        _sentences.isNotEmpty ? _sentences[_currentIndex].text : '';
+    final currentChunk = _sentences.isNotEmpty
+        ? _sentences[_currentIndex]
+        : null;
 
     _state = _state.copyWith(
       playbackState: TtsPlaybackState.stopped,
       currentSentenceIndex: _currentIndex,
       totalSentences: _sentences.length,
-      currentSentenceText: currentSentenceText,
+      currentSentenceText: currentChunk?.text ?? '',
+      currentSentenceStartAnchor: currentChunk?.startAnchor,
+      currentSentenceEndAnchor: currentChunk?.endAnchor,
+      clearSentenceAnchors: currentChunk?.startAnchor == null,
       currentWord: '',
       activeWordStart: 0,
       activeWordEnd: 0,
@@ -271,9 +334,10 @@ class TtsIsolateWorker {
     }
 
     final voiceToUse = _configuredVoice ?? _state.activeVoice;
-    // Zero-model safeguard: do not throw or crash if no voice is available
     if (_engineBridge == null && voiceToUse == null) {
-      AppLogger.w('>>> [TTS ISOLATE] Play aborted: no engine bridge and no active voice <<<');
+      AppLogger.w(
+        '>>> [TTS ISOLATE] Play aborted: no engine bridge and no active voice <<<',
+      );
       _toMainPort.send(const TtsErrorEvent('No TTS engine downloaded.'));
       return;
     }
@@ -291,167 +355,271 @@ class TtsIsolateWorker {
     }
 
     final currentSentence = _sentences[_currentIndex];
-    var cleanSentenceText =
-        TtsTextNormalizer.filterPlaceholdersAndTags(currentSentence.text);
-    cleanSentenceText = cleanSentenceText.replaceAll(RegExp(r'\s+'), ' ').trim();
-    if (cleanSentenceText.isEmpty || !TtsTextNormalizer.hasAlphanumeric(cleanSentenceText)) {
+    var cleanSentenceText = TtsTextNormalizer.filterPlaceholdersAndTags(
+      currentSentence.text,
+    );
+    cleanSentenceText = cleanSentenceText
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (cleanSentenceText.isEmpty ||
+        !TtsTextNormalizer.hasAlphanumeric(cleanSentenceText)) {
       _onUtteranceCompleted(alreadyPlaying: true);
       return;
     }
-    AppLogger.d('>>> [TTS ISOLATE] Received synthesis command for: "${currentSentence.text}" (engine=${_engineBridge?.runtimeType}, index=${_currentIndex + 1}/${_sentences.length}) <<<');
+
+    AppLogger.d(
+      '>>> [TTS ISOLATE] Received synthesis command for: "${currentSentence.text}" (engine=${_engineBridge?.runtimeType}, index=${_currentIndex + 1}/${_sentences.length}) <<<',
+    );
+
+    _telemetry.startTtfaTimer();
+    final activeGen = _playbackGeneration;
 
     _state = _state.copyWith(
       playbackState: TtsPlaybackState.playing,
       currentSentenceIndex: _currentIndex,
       totalSentences: _sentences.length,
       currentSentenceText: currentSentence.text,
+      currentSentenceStartAnchor: currentSentence.startAnchor,
+      currentSentenceEndAnchor: currentSentence.endAnchor,
+      clearSentenceAnchors: currentSentence.startAnchor == null,
     );
     _emitState();
 
-    // Also notify main isolate of current chunk
     _toMainPort.send(
       SpeakChunkEvent(
         sentenceIndex: _currentIndex,
         text: currentSentence.text,
+        generation: activeGen,
       ),
     );
 
-    // If this sentence was already pre-buffered, dispatch it immediately!
-    if (_prebufferedSentence != null && _prebufferedSentence!.index == _currentIndex) {
-      final pre = _prebufferedSentence!;
-      _prebufferedSentence = null;
-      AppLogger.d('>>> [TTS ISOLATE] Sentence index $_currentIndex was pre-buffered! Dispatching immediately. <<<');
-      _toMainPort.send(
-        PlayAudioBytesEvent(
-          sentenceIndex: _currentIndex,
-          wavBytes: pre.wavBytes,
-          durationMs: pre.durationMs,
-          words: pre.words,
-        ),
-      );
-      _triggerPrebuffer();
+    // If this sentence was already dispatched or is currently synthesizing, never double-synthesize
+    if (_dispatchedIndices.contains(_currentIndex) ||
+        _synthesizingIndex == _currentIndex) {
+      _pumpLookahead();
       return;
     }
 
-    // If an engine bridge is present, speak through it
     if (_engineBridge != null) {
+      final targetIndex = _currentIndex;
+      _synthesizingIndex = targetIndex;
+      final synthWatch = kReleaseMode ? null : (Stopwatch()..start());
       try {
         await _engineBridge!.speak(
           currentSentence.text,
           rate: _state.speechRate,
           pitch: _state.pitch,
+          wordSpans: currentSentence.wordSpans,
+          isCancelled: () =>
+              _playbackGeneration != activeGen || !_state.isPlaying,
           onWordBoundary: _onUtteranceProgress,
           onDone: () {},
           onAudioBuffer: (samples, sampleRate) {
+            if (_playbackGeneration != activeGen) return;
             _toMainPort.send(
               AudioBufferEvent(
-                sentenceIndex: _currentIndex,
+                sentenceIndex: targetIndex,
                 samples: samples,
                 sampleRate: sampleRate,
+                generation: activeGen,
               ),
             );
           },
           onAudioBytes: (wavBytes, durationMs, [words = const []]) {
-            AppLogger.d('>>> [TTS ISOLATE] onAudioBytes: ${wavBytes.length} bytes, ${durationMs}ms for sentence index $_currentIndex <<<');
+            if (_playbackGeneration != activeGen) return;
+            if (_synthesizingIndex == targetIndex) {
+              _synthesizingIndex = null;
+            }
+            _dispatchedIndices.add(targetIndex);
+            synthWatch?.stop();
+            _emitTelemetry(
+              synthesisMs: synthWatch?.elapsedMilliseconds ?? 0,
+              audioDurationMs: durationMs,
+              isFirstAudio: true,
+            );
+            AppLogger.d(
+              '>>> [TTS ISOLATE] onAudioBytes: ${wavBytes.length} bytes, ${durationMs}ms for sentence index $targetIndex <<<',
+            );
             _toMainPort.send(
               PlayAudioBytesEvent(
-                sentenceIndex: _currentIndex,
+                sentenceIndex: targetIndex,
                 wavBytes: wavBytes,
                 durationMs: durationMs,
                 words: words,
+                sentenceText: currentSentence.text,
+                startAnchor: currentSentence.startAnchor,
+                endAnchor: currentSentence.endAnchor,
+                generation: activeGen,
               ),
             );
-            // While sentence _currentIndex is now playing on the main thread,
-            // immediately trigger background synthesis for sentence _currentIndex + 1!
-            _triggerPrebuffer();
+            _pumpLookahead();
           },
         );
       } catch (e, st) {
-        AppLogger.e('>>> [TTS ISOLATE] ERROR in _engineBridge.speak(): $e <<<', e, st);
-        _toMainPort.send(TtsErrorEvent('TTS synthesis failed: $e'));
+        if (_playbackGeneration == activeGen) {
+          if (_synthesizingIndex == targetIndex) {
+            _synthesizingIndex = null;
+          }
+          AppLogger.e(
+            '>>> [TTS ISOLATE] ERROR in _engineBridge.speak(): $e <<<',
+            e,
+            st,
+          );
+          _toMainPort.send(TtsErrorEvent('TTS synthesis failed: $e'));
+        }
       }
     } else {
-      AppLogger.w('>>> [TTS ISOLATE] _engineBridge is null, no synthesis performed <<<');
+      AppLogger.w(
+        '>>> [TTS ISOLATE] _engineBridge is null, no synthesis performed <<<',
+      );
     }
   }
 
-  void _triggerPrebuffer() {
-    if (!_state.isPlaying) return;
-    final nextIndex = _currentIndex + 1;
-    if (nextIndex >= _sentences.length) return;
-    if (_prebufferingIndex == nextIndex) return;
-    if (_prebufferedSentence?.index == nextIndex) return;
-    if (_engineBridge == null) return;
+  /// Pumps the lookahead window up to [_lookaheadDepth] chunks ahead of [_currentIndex].
+  ///
+  /// Each chunk is synthesized and dispatched to the main thread **at most once**
+  /// per generation, preventing duplicate writes or underrun double-advancement.
+  void _pumpLookahead() {
+    if (!_state.isPlaying || _engineBridge == null) return;
+    if (_synthesizingIndex != null) return;
 
-    _prebufferingIndex = nextIndex;
-    final currentGen = ++_prebufferGeneration;
-    final nextSentence = _sentences[nextIndex];
-
-    AppLogger.d('>>> [TTS ISOLATE] Lookahead: Pre-buffering sentence [${nextIndex + 1}/${_sentences.length}]: "${nextSentence.text}" <<<');
-
-    _engineBridge!.speak(
-      nextSentence.text,
-      rate: _state.speechRate,
-      pitch: _state.pitch,
-      onWordBoundary: (_, _, _) {},
-      onDone: () {},
-      onAudioBytes: (wavBytes, durationMs, [words = const []]) {
-        if (_prebufferGeneration != currentGen) {
-          return;
-        }
-        _prebufferingIndex = null;
-        _prebufferedSentence = (
-          index: nextIndex,
-          wavBytes: wavBytes,
-          durationMs: durationMs,
-          words: words,
-        );
-
-        AppLogger.d('>>> [TTS ISOLATE] Lookahead: Pre-buffering COMPLETE for sentence [${nextIndex + 1}/${_sentences.length}] (${wavBytes.length} bytes, ${durationMs}ms) <<<');
-
-        if (_currentIndex == nextIndex) {
-          _prebufferedSentence = null;
-          AppLogger.d('>>> [TTS ISOLATE] In-flight prebuffer caught up with current sentence $nextIndex, dispatching PlayAudioBytesEvent <<<');
-          _toMainPort.send(
-            PlayAudioBytesEvent(
-              sentenceIndex: nextIndex,
-              wavBytes: wavBytes,
-              durationMs: durationMs,
-              words: words,
-            ),
-          );
-          _triggerPrebuffer();
-        } else {
-          _toMainPort.send(
-            PrebufferedAudioBytesEvent(
-              sentenceIndex: nextIndex,
-              wavBytes: wavBytes,
-              durationMs: durationMs,
-              words: words,
-            ),
-          );
-        }
-      },
-    ).catchError((e, st) {
-      if (_prebufferGeneration == currentGen) {
-        _prebufferingIndex = null;
-        AppLogger.w('>>> [TTS ISOLATE] Lookahead pre-buffering error: $e <<<', e, st);
+    int? targetIndex;
+    final maxTarget = (_currentIndex + _lookaheadDepth).clamp(
+      0,
+      _sentences.length - 1,
+    );
+    for (var idx = _currentIndex + 1; idx <= maxTarget; idx++) {
+      if (!_dispatchedIndices.contains(idx)) {
+        targetIndex = idx;
+        break;
       }
-    });
+    }
+    if (targetIndex == null) return;
+
+    final nextIndex = targetIndex;
+    _synthesizingIndex = nextIndex;
+    final activeGen = _playbackGeneration;
+    final nextSentence = _sentences[nextIndex];
+    final synthWatch = kReleaseMode ? null : (Stopwatch()..start());
+
+    AppLogger.d(
+      '>>> [TTS ISOLATE] Lookahead: Pre-buffering sentence [${nextIndex + 1}/${_sentences.length}]: "${nextSentence.text}" <<<',
+    );
+
+    _engineBridge!
+        .speak(
+          nextSentence.text,
+          rate: _state.speechRate,
+          pitch: _state.pitch,
+          wordSpans: nextSentence.wordSpans,
+          isCancelled: () =>
+              _playbackGeneration != activeGen || !_state.isPlaying,
+          onWordBoundary: (_, _, _) {},
+          onDone: () {},
+          onAudioBytes: (wavBytes, durationMs, [words = const []]) {
+            if (_playbackGeneration != activeGen) {
+              return;
+            }
+            if (_synthesizingIndex == nextIndex) {
+              _synthesizingIndex = null;
+            }
+            _dispatchedIndices.add(nextIndex);
+            synthWatch?.stop();
+            _emitTelemetry(
+              synthesisMs: synthWatch?.elapsedMilliseconds ?? 0,
+              audioDurationMs: durationMs,
+              isFirstAudio: false,
+            );
+
+            AppLogger.d(
+              '>>> [TTS ISOLATE] Lookahead: Pre-buffering COMPLETE for sentence [${nextIndex + 1}/${_sentences.length}] (${wavBytes.length} bytes, ${durationMs}ms) <<<',
+            );
+
+            if (_currentIndex == nextIndex) {
+              _toMainPort.send(
+                PlayAudioBytesEvent(
+                  sentenceIndex: nextIndex,
+                  wavBytes: wavBytes,
+                  durationMs: durationMs,
+                  words: words,
+                  sentenceText: nextSentence.text,
+                  startAnchor: nextSentence.startAnchor,
+                  endAnchor: nextSentence.endAnchor,
+                  generation: activeGen,
+                ),
+              );
+            } else {
+              _toMainPort.send(
+                PrebufferedAudioBytesEvent(
+                  sentenceIndex: nextIndex,
+                  wavBytes: wavBytes,
+                  durationMs: durationMs,
+                  words: words,
+                  sentenceText: nextSentence.text,
+                  startAnchor: nextSentence.startAnchor,
+                  endAnchor: nextSentence.endAnchor,
+                  generation: activeGen,
+                ),
+              );
+            }
+
+            _pumpLookahead();
+          },
+        )
+        .catchError((e, st) {
+          if (_playbackGeneration == activeGen) {
+            if (_synthesizingIndex == nextIndex) {
+              _synthesizingIndex = null;
+            }
+            AppLogger.w(
+              '>>> [TTS ISOLATE] Lookahead pre-buffering error: $e <<<',
+              e,
+              st,
+            );
+          }
+        });
+  }
+
+  void _emitTelemetry({
+    required int synthesisMs,
+    required int audioDurationMs,
+    required bool isFirstAudio,
+  }) {
+    if (kReleaseMode) return;
+    final ttfaMs = isFirstAudio
+        ? _telemetry.stopTtfaTimer()
+        : _telemetry.lastTtfaMs;
+    final rtf = TtsTelemetryTracker.computeRtf(
+      synthesisMs: synthesisMs,
+      audioDurationMs: audioDurationMs,
+    );
+    _toMainPort.send(
+      TtsTelemetryEvent(
+        TtsTelemetrySnapshot(
+          ttfaMs: ttfaMs,
+          lastSynthesisMs: synthesisMs,
+          lastAudioDurationMs: audioDurationMs,
+          rtf: rtf,
+          underrunCount: _telemetry.underrunCount,
+          ringBufferDepth: (_dispatchedIndices
+              .where((i) => i > _currentIndex)
+              .length),
+        ),
+        generation: _playbackGeneration,
+      ),
+    );
   }
 
   void _pause() {
     _engineBridge?.pause();
     _state = _state.copyWith(playbackState: TtsPlaybackState.paused);
     _emitState();
-    _toMainPort.send(const PauseAudioEvent());
+    _toMainPort.send(PauseAudioEvent(generation: _playbackGeneration));
   }
 
-  void _stop() {
+  void _stop({int? generation}) {
     _lastWordStart = -1;
-    _prebufferGeneration++;
-    _prebufferingIndex = null;
-    _prebufferedSentence = null;
+    _invalidateLookahead(generation);
     _engineBridge?.stop();
     _state = _state.copyWith(
       playbackState: TtsPlaybackState.stopped,
@@ -460,47 +628,51 @@ class TtsIsolateWorker {
       activeWordEnd: 0,
     );
     _emitState();
-    _toMainPort.send(const StopAudioEvent());
+    _toMainPort.send(StopAudioEvent(generation: _playbackGeneration));
   }
 
-  void _nextSentence() {
+  void _nextSentence({int? generation}) {
     if (_sentences.isEmpty) return;
 
     if (_currentIndex < _sentences.length - 1) {
-      _seekSentence(_currentIndex + 1);
+      _seekSentence(_currentIndex + 1, generation: generation);
     } else {
-      _stop();
+      _stop(generation: generation);
     }
   }
 
-  void _previousSentence() {
+  void _previousSentence({int? generation}) {
     if (_sentences.isEmpty) return;
 
     if (_currentIndex > 0) {
-      _seekSentence(_currentIndex - 1);
+      _seekSentence(_currentIndex - 1, generation: generation);
     } else {
-      _seekSentence(0);
+      _seekSentence(0, generation: generation);
     }
   }
 
-  void _seekSentence(int index) {
+  void _seekSentence(int index, {int? generation}) {
     if (_sentences.isEmpty) return;
 
     _lastWordStart = -1;
-    _prebufferGeneration++;
-    _prebufferingIndex = null;
-    _prebufferedSentence = null;
+    _invalidateLookahead(generation);
     _engineBridge?.stop();
     final wasPlaying = _state.isPlaying;
     _currentIndex = index.clamp(0, _sentences.length - 1);
+    final chunk = _sentences[_currentIndex];
 
     _state = _state.copyWith(
       currentSentenceIndex: _currentIndex,
-      currentSentenceText: _sentences[_currentIndex].text,
+      currentSentenceText: chunk.text,
+      currentSentenceStartAnchor: chunk.startAnchor,
+      currentSentenceEndAnchor: chunk.endAnchor,
+      clearSentenceAnchors: chunk.startAnchor == null,
       currentWord: '',
       activeWordStart: 0,
       activeWordEnd: 0,
-      playbackState: wasPlaying ? TtsPlaybackState.playing : TtsPlaybackState.stopped,
+      playbackState: wasPlaying
+          ? TtsPlaybackState.playing
+          : TtsPlaybackState.stopped,
     );
     _emitState();
 
@@ -509,19 +681,26 @@ class TtsIsolateWorker {
     }
   }
 
-  void _onUtteranceCompleted({bool alreadyPlaying = false}) {
+  void _onUtteranceCompleted({bool alreadyPlaying = false, int? nextIndex}) {
     if (_sentences.isEmpty) return;
 
     _lastWordStart = -1;
-    if (_currentIndex < _sentences.length - 1) {
-      _currentIndex++;
-      AppLogger.d('[TTS Worker] Utterance completed. Advancing to sentence [${_currentIndex + 1}/${_sentences.length}] (alreadyPlaying: $alreadyPlaying)');
+    final targetIndex = nextIndex ?? (_currentIndex + 1);
+    if (targetIndex < _sentences.length) {
+      _currentIndex = targetIndex;
+      final chunk = _sentences[_currentIndex];
+      AppLogger.d(
+        '[TTS Worker] Utterance completed. Advancing to sentence [${_currentIndex + 1}/${_sentences.length}] (alreadyPlaying: $alreadyPlaying)',
+      );
 
       _state = _state.copyWith(
         playbackState: TtsPlaybackState.playing,
         currentSentenceIndex: _currentIndex,
         totalSentences: _sentences.length,
-        currentSentenceText: _sentences[_currentIndex].text,
+        currentSentenceText: chunk.text,
+        currentSentenceStartAnchor: chunk.startAnchor,
+        currentSentenceEndAnchor: chunk.endAnchor,
+        clearSentenceAnchors: chunk.startAnchor == null,
         currentWord: '',
         activeWordStart: 0,
         activeWordEnd: 0,
@@ -531,36 +710,22 @@ class TtsIsolateWorker {
       _toMainPort.send(
         SpeakChunkEvent(
           sentenceIndex: _currentIndex,
-          text: _sentences[_currentIndex].text,
+          text: chunk.text,
+          generation: _playbackGeneration,
         ),
       );
 
-      if (alreadyPlaying) {
-        // Main thread is already playing the pre-buffered audio!
-        _prebufferedSentence = null;
-        _triggerPrebuffer();
+      if (alreadyPlaying ||
+          _dispatchedIndices.contains(_currentIndex) ||
+          _synthesizingIndex == _currentIndex) {
+        _pumpLookahead();
       } else {
-        if (_prebufferedSentence != null && _prebufferedSentence!.index == _currentIndex) {
-          final pre = _prebufferedSentence!;
-          _prebufferedSentence = null;
-          AppLogger.d('>>> [TTS ISOLATE] Using pre-buffered audio for sentence index $_currentIndex <<<');
-          _toMainPort.send(
-            PlayAudioBytesEvent(
-              sentenceIndex: _currentIndex,
-              wavBytes: pre.wavBytes,
-              durationMs: pre.durationMs,
-              words: pre.words,
-            ),
-          );
-          _triggerPrebuffer();
-        } else if (_prebufferingIndex == _currentIndex) {
-          AppLogger.d('>>> [TTS ISOLATE] Pre-buffering in flight for active sentence $_currentIndex, will dispatch on finish <<<');
-        } else {
-          _play();
-        }
+        _play();
       }
     } else {
-      AppLogger.d('[TTS Worker] Utterance completed. All ${_sentences.length} sentences finished.');
+      AppLogger.d(
+        '[TTS Worker] Utterance completed. All ${_sentences.length} sentences finished.',
+      );
       _state = _state.copyWith(
         playbackState: TtsPlaybackState.completed,
         currentWord: '',
@@ -573,25 +738,24 @@ class TtsIsolateWorker {
 
   void _onUtteranceProgress(int start, int end, String word) {
     if (start < _lastWordStart) {
-      // Strictly monotonic: ignore backward jump during active utterance playback
       return;
     }
     _lastWordStart = start;
 
-    // Highlighting is sentence-level only: word progress is forwarded as a raw
-    // event and deliberately does not touch [_state], so word ticks never
-    // trigger a TtsState emission (and therefore no UI rebuilds).
     _toMainPort.send(
       WordBoundaryEvent(
         sentenceIndex: _currentIndex,
         word: word,
         start: start,
         end: end,
+        generation: _playbackGeneration,
       ),
     );
   }
 
   void _emitState() {
-    _toMainPort.send(StateUpdatedEvent(_state));
+    _toMainPort.send(
+      StateUpdatedEvent(_state, generation: _playbackGeneration),
+    );
   }
 }

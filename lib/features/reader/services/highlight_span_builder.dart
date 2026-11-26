@@ -24,6 +24,8 @@ class HighlightSpanBuilder {
     SearchMatch? activeSearchMatch,
     required ReaderThemeData theme,
     TtsState? ttsState,
+    ({int start, int end})? ttsSentenceRange,
+    ({int start, int end})? ttsWordRange,
     TtsHighlightStyle ttsHighlightStyle = TtsHighlightStyle.background,
     void Function(Highlight highlight)? onHighlightTapped,
   }) {
@@ -48,10 +50,11 @@ class HighlightSpanBuilder {
       );
       if (slice == null) continue;
 
-      final nodeStart =
-          (slice.start - sliceCharOffset).clamp(0, plainText.length);
-      final nodeEnd =
-          (slice.end - sliceCharOffset).clamp(0, plainText.length);
+      final nodeStart = (slice.start - sliceCharOffset).clamp(
+        0,
+        plainText.length,
+      );
+      final nodeEnd = (slice.end - sliceCharOffset).clamp(0, plainText.length);
       if (nodeStart < 0 ||
           nodeStart > plainText.length ||
           nodeEnd < 0 ||
@@ -64,15 +67,21 @@ class HighlightSpanBuilder {
     }
 
     // 2. Identify search match slices intersecting this node
-    final activeSearchSlices = <({SearchMatch match, int start, int end, bool isActive})>[];
+    final activeSearchSlices =
+        <({SearchMatch match, int start, int end, bool isActive})>[];
     for (final m in searchMatches) {
-      if (m.chapterIndex != chapterIndex || m.paragraphIndex != paragraphIndex) {
+      if (m.chapterIndex != chapterIndex ||
+          m.paragraphIndex != paragraphIndex) {
         continue;
       }
-      final nodeStart =
-          (m.startAnchor.charOffset - sliceCharOffset).clamp(0, plainText.length);
-      final nodeEnd =
-          (m.endAnchor.charOffset - sliceCharOffset).clamp(0, plainText.length);
+      final nodeStart = (m.startAnchor.charOffset - sliceCharOffset).clamp(
+        0,
+        plainText.length,
+      );
+      final nodeEnd = (m.endAnchor.charOffset - sliceCharOffset).clamp(
+        0,
+        plainText.length,
+      );
       if (nodeStart < nodeEnd) {
         activeSearchSlices.add((
           match: m,
@@ -83,10 +92,19 @@ class HighlightSpanBuilder {
       }
     }
 
-    // 3. Identify TTS range if active
+    // 3. Identify TTS sentence and word ranges if active
     int ttsStart = -1;
     int ttsEnd = -1;
-    if (ttsState != null && (ttsState.isPlaying || ttsState.isPaused)) {
+    if (ttsSentenceRange != null) {
+      ttsStart = (ttsSentenceRange.start - sliceCharOffset).clamp(
+        0,
+        plainText.length,
+      );
+      ttsEnd = (ttsSentenceRange.end - sliceCharOffset).clamp(
+        0,
+        plainText.length,
+      );
+    } else if (ttsState != null && (ttsState.isPlaying || ttsState.isPaused)) {
       final sentence = ttsState.currentSentenceText.trim();
       if (sentence.isNotEmpty) {
         if (plainText.contains(sentence)) {
@@ -94,10 +112,11 @@ class HighlightSpanBuilder {
           ttsEnd = ttsStart + sentence.length;
         } else {
           // Fallback to normalized word matching
-          final normSentence =
-              sentence.replaceAll(RegExp(r'\s+'), ' ').trim();
-          final words =
-              normSentence.split(' ').where((w) => w.isNotEmpty).toList();
+          final normSentence = sentence.replaceAll(RegExp(r'\s+'), ' ').trim();
+          final words = normSentence
+              .split(' ')
+              .where((w) => w.isNotEmpty)
+              .toList();
           if (words.isNotEmpty) {
             final pattern = RegExp(
               words.map(RegExp.escape).join(r'\s+'),
@@ -113,11 +132,31 @@ class HighlightSpanBuilder {
       }
     }
 
+    int ttsWordStart = -1;
+    int ttsWordEnd = -1;
+    if (ttsWordRange != null) {
+      ttsWordStart = (ttsWordRange.start - sliceCharOffset).clamp(
+        0,
+        plainText.length,
+      );
+      ttsWordEnd = (ttsWordRange.end - sliceCharOffset).clamp(
+        0,
+        plainText.length,
+      );
+    }
+
     final hasValidTts =
         ttsStart >= 0 && ttsEnd <= plainText.length && ttsStart < ttsEnd;
+    final hasValidTtsWord =
+        ttsWordStart >= 0 &&
+        ttsWordEnd <= plainText.length &&
+        ttsWordStart < ttsWordEnd;
 
     // Fast path: If no user highlights, no search matches, and no TTS, return standard spans immediately
-    if (activeSlices.isEmpty && activeSearchSlices.isEmpty && !hasValidTts) {
+    if (activeSlices.isEmpty &&
+        activeSearchSlices.isEmpty &&
+        !hasValidTts &&
+        !hasValidTtsWord) {
       return TextSpan(
         style: baseStyle,
         children: [
@@ -158,9 +197,13 @@ class HighlightSpanBuilder {
         boundaries.add(s.end);
       }
     }
-    if (ttsStart >= 0 && ttsEnd <= plainText.length && ttsStart < ttsEnd) {
+    if (hasValidTts) {
       boundaries.add(ttsStart);
       boundaries.add(ttsEnd);
+    }
+    if (hasValidTtsWord) {
+      boundaries.add(ttsWordStart);
+      boundaries.add(ttsWordEnd);
     }
     boundaries.removeWhere((b) => b < 0 || b > plainText.length);
     boundaries.add(0);
@@ -189,9 +232,11 @@ class HighlightSpanBuilder {
           .where((s) => s.start <= segStart && s.end >= segEnd)
           .lastOrNull;
 
-      // Check for TTS in this interval
+      // Check for TTS sentence and word in this interval
       final isTtsActive =
           hasValidTts && segStart >= ttsStart && segEnd <= ttsEnd;
+      final isTtsWordActive =
+          hasValidTtsWord && segStart >= ttsWordStart && segEnd <= ttsWordEnd;
 
       Color? background;
       TextDecoration? decoration;
@@ -236,6 +281,13 @@ class HighlightSpanBuilder {
         }
       }
 
+      if (isTtsWordActive) {
+        background = theme.accent.withValues(alpha: theme.isDark ? 0.36 : 0.28);
+        decoration = TextDecoration.underline;
+        decorationColor = theme.accent;
+        decorationThickness = 2.0;
+      }
+
       final spanStyle = TextStyle(
         fontWeight: segmentProps.isBold ? FontWeight.bold : null,
         fontStyle: segmentProps.isItalic ? FontStyle.italic : null,
@@ -247,15 +299,17 @@ class HighlightSpanBuilder {
 
       final recognizer = (matchedSlice != null && onHighlightTapped != null)
           ? (TapGestureRecognizer()
-            ..onTap = () => onHighlightTapped(matchedSlice.highlight))
+              ..onTap = () => onHighlightTapped(matchedSlice.highlight))
           : null;
 
-      spans.add(TextSpan(
-        text: chunkText,
-        style: spanStyle,
-        recognizer: recognizer,
-        mouseCursor: matchedSlice != null ? SystemMouseCursors.click : null,
-      ));
+      spans.add(
+        TextSpan(
+          text: chunkText,
+          style: spanStyle,
+          recognizer: recognizer,
+          mouseCursor: matchedSlice != null ? SystemMouseCursors.click : null,
+        ),
+      );
     }
 
     return TextSpan(style: baseStyle, children: spans);

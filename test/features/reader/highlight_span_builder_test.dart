@@ -51,8 +51,16 @@ void main() {
       final highlight = Highlight(
         id: 'hl-1',
         documentId: 'doc-1',
-        startAnchor: const ReadingAnchor(chapterIndex: 0, paragraphIndex: 0, charOffset: 6),
-        endAnchor: const ReadingAnchor(chapterIndex: 0, paragraphIndex: 0, charOffset: 15),
+        startAnchor: const ReadingAnchor(
+          chapterIndex: 0,
+          paragraphIndex: 0,
+          charOffset: 6,
+        ),
+        endAnchor: const ReadingAnchor(
+          chapterIndex: 0,
+          paragraphIndex: 0,
+          charOffset: 15,
+        ),
         highlightedText: 'wonderful',
         colorHex: '#FFD54F',
         createdAt: DateTime.now(),
@@ -78,7 +86,10 @@ void main() {
       expect(pre.style?.backgroundColor, isNull);
 
       expect(mid.text, 'wonderful');
-      expect(mid.style?.backgroundColor, highlight.getBackgroundTint(isDark: theme.isDark));
+      expect(
+        mid.style?.backgroundColor,
+        highlight.getBackgroundTint(isDark: theme.isDark),
+      );
 
       expect(post.text, ' world of reading');
       expect(post.style?.backgroundColor, isNull);
@@ -89,80 +100,106 @@ void main() {
       expect(span.style?.fontFamily, 'Literata');
     });
 
-    test('preserves bold and italic formatting across sliced highlight boundaries', () {
-      // "Normal, " (0..8) + bold "bold phrase, " (8..21) + italic "italic text." (21..33)
-      const node = ParagraphNode([
-        TextSegment('Normal, '),
-        TextSegment('bold phrase, ', isBold: true),
-        TextSegment('italic text.', isItalic: true),
-      ]);
+    test(
+      'preserves bold and italic formatting across sliced highlight boundaries',
+      () {
+        // "Normal, " (0..8) + bold "bold phrase, " (8..21) + italic "italic text." (21..33)
+        const node = ParagraphNode([
+          TextSegment('Normal, '),
+          TextSegment('bold phrase, ', isBold: true),
+          TextSegment('italic text.', isItalic: true),
+        ]);
 
-      // Highlight spans from offset 4 to 26 (spans into Normal, all of bold, and start of italic)
-      final highlight = Highlight(
-        id: 'hl-across',
-        documentId: 'doc-1',
-        startAnchor: const ReadingAnchor(chapterIndex: 0, paragraphIndex: 0, charOffset: 4),
-        endAnchor: const ReadingAnchor(chapterIndex: 0, paragraphIndex: 0, charOffset: 26),
-        highlightedText: 'al, bold phrase, itali',
-        colorHex: '#81C784',
-        createdAt: DateTime.now(),
-      );
+        // Highlight spans from offset 4 to 26 (spans into Normal, all of bold, and start of italic)
+        final highlight = Highlight(
+          id: 'hl-across',
+          documentId: 'doc-1',
+          startAnchor: const ReadingAnchor(
+            chapterIndex: 0,
+            paragraphIndex: 0,
+            charOffset: 4,
+          ),
+          endAnchor: const ReadingAnchor(
+            chapterIndex: 0,
+            paragraphIndex: 0,
+            charOffset: 26,
+          ),
+          highlightedText: 'al, bold phrase, itali',
+          colorHex: '#81C784',
+          createdAt: DateTime.now(),
+        );
 
-      final span = HighlightSpanBuilder.buildSpans(
-        node: node,
-        baseStyle: baseStyle,
-        chapterIndex: 0,
-        paragraphIndex: 0,
-        highlights: [highlight],
-        theme: theme,
-      );
+        final span = HighlightSpanBuilder.buildSpans(
+          node: node,
+          baseStyle: baseStyle,
+          chapterIndex: 0,
+          paragraphIndex: 0,
+          highlights: [highlight],
+          theme: theme,
+        );
 
-      final children = span.children!;
-      // Expected boundaries: 0, 4, 8, 21, 26, 33
-      // Intervals:
-      // 0..4: 'Norm' (unhighlighted normal)
-      // 4..8: 'al, ' (highlighted normal)
-      // 8..21: 'bold phrase, ' (highlighted bold)
-      // 21..26: 'itali' (highlighted italic)
-      // 26..33: 'c text.' (unhighlighted italic)
-      expect(children.length, 5);
+        final children = span.children!;
+        // Expected boundaries: 0, 4, 8, 21, 26, 33
+        // Intervals:
+        // 0..4: 'Norm' (unhighlighted normal)
+        // 4..8: 'al, ' (highlighted normal)
+        // 8..21: 'bold phrase, ' (highlighted bold)
+        // 21..26: 'itali' (highlighted italic)
+        // 26..33: 'c text.' (unhighlighted italic)
+        expect(children.length, 5);
 
-      final s0 = children[0] as TextSpan;
-      expect(s0.text, 'Norm');
-      expect(s0.style?.fontWeight, isNull);
-      expect(s0.style?.backgroundColor, isNull);
+        final s0 = children[0] as TextSpan;
+        expect(s0.text, 'Norm');
+        expect(s0.style?.fontWeight, isNull);
+        expect(s0.style?.backgroundColor, isNull);
 
-      final s1 = children[1] as TextSpan;
-      expect(s1.text, 'al, ');
-      expect(s1.style?.fontWeight, isNull);
-      expect(s1.style?.backgroundColor, highlight.getBackgroundTint(isDark: theme.isDark));
+        final s1 = children[1] as TextSpan;
+        expect(s1.text, 'al, ');
+        expect(s1.style?.fontWeight, isNull);
+        expect(
+          s1.style?.backgroundColor,
+          highlight.getBackgroundTint(isDark: theme.isDark),
+        );
 
-      final s2 = children[2] as TextSpan;
-      expect(s2.text, 'bold phrase, ');
-      expect(s2.style?.fontWeight, FontWeight.bold);
-      expect(s2.style?.backgroundColor, highlight.getBackgroundTint(isDark: theme.isDark));
+        final s2 = children[2] as TextSpan;
+        expect(s2.text, 'bold phrase, ');
+        expect(s2.style?.fontWeight, FontWeight.bold);
+        expect(
+          s2.style?.backgroundColor,
+          highlight.getBackgroundTint(isDark: theme.isDark),
+        );
 
-      final s3 = children[3] as TextSpan;
-      expect(s3.text, 'itali');
-      expect(s3.style?.fontStyle, FontStyle.italic);
-      expect(s3.style?.backgroundColor, highlight.getBackgroundTint(isDark: theme.isDark));
+        final s3 = children[3] as TextSpan;
+        expect(s3.text, 'itali');
+        expect(s3.style?.fontStyle, FontStyle.italic);
+        expect(
+          s3.style?.backgroundColor,
+          highlight.getBackgroundTint(isDark: theme.isDark),
+        );
 
-      final s4 = children[4] as TextSpan;
-      expect(s4.text, 'c text.');
-      expect(s4.style?.fontStyle, FontStyle.italic);
-      expect(s4.style?.backgroundColor, isNull);
-    });
+        final s4 = children[4] as TextSpan;
+        expect(s4.text, 'c text.');
+        expect(s4.style?.fontStyle, FontStyle.italic);
+        expect(s4.style?.backgroundColor, isNull);
+      },
+    );
 
     test('underline style applies TextDecoration.underline without background color', () {
-      const node = ParagraphNode([
-        TextSegment('Underlined phrase test'),
-      ]);
+      const node = ParagraphNode([TextSegment('Underlined phrase test')]);
 
       final underline = Highlight(
         id: 'hl-under',
         documentId: 'doc-1',
-        startAnchor: const ReadingAnchor(chapterIndex: 0, paragraphIndex: 0, charOffset: 0),
-        endAnchor: const ReadingAnchor(chapterIndex: 0, paragraphIndex: 0, charOffset: 10),
+        startAnchor: const ReadingAnchor(
+          chapterIndex: 0,
+          paragraphIndex: 0,
+          charOffset: 0,
+        ),
+        endAnchor: const ReadingAnchor(
+          chapterIndex: 0,
+          paragraphIndex: 0,
+          charOffset: 10,
+        ),
         highlightedText: 'Underlined',
         colorHex: 'underline',
         createdAt: DateTime.now(),
@@ -194,8 +231,16 @@ void main() {
       final highlight = Highlight(
         id: 'hl-page2',
         documentId: 'doc-1',
-        startAnchor: const ReadingAnchor(chapterIndex: 0, paragraphIndex: 3, charOffset: 60),
-        endAnchor: const ReadingAnchor(chapterIndex: 0, paragraphIndex: 3, charOffset: 74),
+        startAnchor: const ReadingAnchor(
+          chapterIndex: 0,
+          paragraphIndex: 3,
+          charOffset: 60,
+        ),
+        endAnchor: const ReadingAnchor(
+          chapterIndex: 0,
+          paragraphIndex: 3,
+          charOffset: 74,
+        ),
         highlightedText: 'text on the se',
         colorHex: '#64B5F6',
         createdAt: DateTime.now(),
@@ -220,17 +265,24 @@ void main() {
     });
 
     test('defensively ignores negative offsets and out-of-bounds highlight boundaries without RangeError', () {
-      const text = 'Testing defensive boundary handling with negative start offset.';
-      const node = ParagraphNode([
-        TextSegment(text),
-      ]);
+      const text =
+          'Testing defensive boundary handling with negative start offset.';
+      const node = ParagraphNode([TextSegment(text)]);
 
       // Highlight with negative start offset (-1) and out-of-bounds end offset (9999)
       final negativeHighlight = Highlight(
         id: 'hl-neg',
         documentId: 'doc-1',
-        startAnchor: const ReadingAnchor(chapterIndex: 0, paragraphIndex: 0, charOffset: -1),
-        endAnchor: const ReadingAnchor(chapterIndex: 0, paragraphIndex: 0, charOffset: 9999),
+        startAnchor: const ReadingAnchor(
+          chapterIndex: 0,
+          paragraphIndex: 0,
+          charOffset: -1,
+        ),
+        endAnchor: const ReadingAnchor(
+          chapterIndex: 0,
+          paragraphIndex: 0,
+          charOffset: 9999,
+        ),
         highlightedText: text,
         colorHex: '#FFD54F',
         createdAt: DateTime.now(),
@@ -240,8 +292,16 @@ void main() {
       final zeroLengthHighlight = Highlight(
         id: 'hl-zero',
         documentId: 'doc-1',
-        startAnchor: const ReadingAnchor(chapterIndex: 0, paragraphIndex: 0, charOffset: 5),
-        endAnchor: const ReadingAnchor(chapterIndex: 0, paragraphIndex: 0, charOffset: 5),
+        startAnchor: const ReadingAnchor(
+          chapterIndex: 0,
+          paragraphIndex: 0,
+          charOffset: 5,
+        ),
+        endAnchor: const ReadingAnchor(
+          chapterIndex: 0,
+          paragraphIndex: 0,
+          charOffset: 5,
+        ),
         highlightedText: '',
         colorHex: '#FFD54F',
         createdAt: DateTime.now(),
@@ -276,56 +336,63 @@ void main() {
       expect(reconstructed, text);
     });
 
-    test('handles negative sliceCharOffset and excessive sliceCharOffset cleanly', () {
-      const text = 'Slice offset handling test.';
-      const node = ParagraphNode([
-        TextSegment(text),
-      ]);
+    test(
+      'handles negative sliceCharOffset and excessive sliceCharOffset cleanly',
+      () {
+        const text = 'Slice offset handling test.';
+        const node = ParagraphNode([TextSegment(text)]);
 
-      final highlight = Highlight(
-        id: 'hl-slice',
-        documentId: 'doc-1',
-        startAnchor: const ReadingAnchor(chapterIndex: 0, paragraphIndex: 0, charOffset: 0),
-        endAnchor: const ReadingAnchor(chapterIndex: 0, paragraphIndex: 0, charOffset: 10),
-        highlightedText: 'Slice off',
-        colorHex: '#81C784',
-        createdAt: DateTime.now(),
-      );
+        final highlight = Highlight(
+          id: 'hl-slice',
+          documentId: 'doc-1',
+          startAnchor: const ReadingAnchor(
+            chapterIndex: 0,
+            paragraphIndex: 0,
+            charOffset: 0,
+          ),
+          endAnchor: const ReadingAnchor(
+            chapterIndex: 0,
+            paragraphIndex: 0,
+            charOffset: 10,
+          ),
+          highlightedText: 'Slice off',
+          colorHex: '#81C784',
+          createdAt: DateTime.now(),
+        );
 
-      // Slicing offset greater than plainText length
-      expect(
-        () => HighlightSpanBuilder.buildSpans(
-          node: node,
-          baseStyle: baseStyle,
-          chapterIndex: 0,
-          paragraphIndex: 0,
-          sliceCharOffset: 1000,
-          highlights: [highlight],
-          theme: theme,
-        ),
-        returnsNormally,
-      );
+        // Slicing offset greater than plainText length
+        expect(
+          () => HighlightSpanBuilder.buildSpans(
+            node: node,
+            baseStyle: baseStyle,
+            chapterIndex: 0,
+            paragraphIndex: 0,
+            sliceCharOffset: 1000,
+            highlights: [highlight],
+            theme: theme,
+          ),
+          returnsNormally,
+        );
 
-      // Slicing offset negative
-      expect(
-        () => HighlightSpanBuilder.buildSpans(
-          node: node,
-          baseStyle: baseStyle,
-          chapterIndex: 0,
-          paragraphIndex: 0,
-          sliceCharOffset: -10,
-          highlights: [highlight],
-          theme: theme,
-        ),
-        returnsNormally,
-      );
-    });
+        // Slicing offset negative
+        expect(
+          () => HighlightSpanBuilder.buildSpans(
+            node: node,
+            baseStyle: baseStyle,
+            chapterIndex: 0,
+            paragraphIndex: 0,
+            sliceCharOffset: -10,
+            highlights: [highlight],
+            theme: theme,
+          ),
+          returnsNormally,
+        );
+      },
+    );
 
     test('handles TTS state with non-matching or invalid sentence without RangeError', () {
       const text = 'TTS boundary sanitation test.';
-      const node = ParagraphNode([
-        TextSegment(text),
-      ]);
+      const node = ParagraphNode([TextSegment(text)]);
 
       expect(
         () => HighlightSpanBuilder.buildSpans(
@@ -352,8 +419,16 @@ void main() {
         id: 'c0_p0_o4',
         chapterIndex: 0,
         paragraphIndex: 0,
-        startAnchor: ReadingAnchor(chapterIndex: 0, paragraphIndex: 0, charOffset: 4),
-        endAnchor: ReadingAnchor(chapterIndex: 0, paragraphIndex: 0, charOffset: 9),
+        startAnchor: ReadingAnchor(
+          chapterIndex: 0,
+          paragraphIndex: 0,
+          charOffset: 4,
+        ),
+        endAnchor: ReadingAnchor(
+          chapterIndex: 0,
+          paragraphIndex: 0,
+          charOffset: 9,
+        ),
         matchedText: 'quick',
         snippet: 'The quick brown fox...',
         snippetMatchStart: 4,
@@ -364,8 +439,16 @@ void main() {
         id: 'c0_p0_o35',
         chapterIndex: 0,
         paragraphIndex: 0,
-        startAnchor: ReadingAnchor(chapterIndex: 0, paragraphIndex: 0, charOffset: 35),
-        endAnchor: ReadingAnchor(chapterIndex: 0, paragraphIndex: 0, charOffset: 40),
+        startAnchor: ReadingAnchor(
+          chapterIndex: 0,
+          paragraphIndex: 0,
+          charOffset: 35,
+        ),
+        endAnchor: ReadingAnchor(
+          chapterIndex: 0,
+          paragraphIndex: 0,
+          charOffset: 40,
+        ),
         matchedText: 'quick',
         snippet: '...over the quick dog.',
         snippetMatchStart: 12,
@@ -385,13 +468,17 @@ void main() {
       );
 
       final children = span.children!;
-      final passiveSpan = children.firstWhere((c) => (c as TextSpan).text == 'quick') as TextSpan;
+      final passiveSpan = children.firstWhere(
+        (c) => (c as TextSpan).text == 'quick',
+      ) as TextSpan;
       expect(
         passiveSpan.style?.backgroundColor,
         const Color(0xFFFFEB3B).withValues(alpha: 0.35),
       );
 
-      final activeSpan = children.lastWhere((c) => (c as TextSpan).text == 'quick') as TextSpan;
+      final activeSpan = children.lastWhere(
+        (c) => (c as TextSpan).text == 'quick',
+      ) as TextSpan;
       expect(
         activeSpan.style?.backgroundColor,
         const Color(0xFFFF9800).withValues(alpha: 0.75),
@@ -404,6 +491,50 @@ void main() {
       expect(activeSpan.style?.fontFamily, isNull);
       expect(span.style?.fontSize, baseStyle.fontSize);
       expect(span.style?.fontFamily, baseStyle.fontFamily);
+    });
+
+    test('layers high-contrast word highlight inside softer TTS sentence range without reflow', () {
+      const node = ParagraphNode([
+        TextSegment('Repeat this phrase. Repeat this phrase.'),
+      ]);
+
+      final span = HighlightSpanBuilder.buildSpans(
+        node: node,
+        baseStyle: baseStyle,
+        chapterIndex: 0,
+        paragraphIndex: 0,
+        highlights: const [],
+        theme: theme,
+        ttsSentenceRange: (start: 20, end: 39),
+        ttsWordRange: (start: 27, end: 31), // "this" in the second sentence
+      );
+
+      final children = span.children!.cast<TextSpan>();
+      expect(
+        children.map((c) => c.text).join(),
+        equals('Repeat this phrase. Repeat this phrase.'),
+      );
+
+      // First occurrence is untouched
+      final firstPart = children.firstWhere(
+        (c) => c.text == 'Repeat this phrase. ',
+      );
+      expect(firstPart.style?.backgroundColor, isNull);
+
+      // Second sentence prefix "Repeat " has sentence highlight
+      final secondPrefix = children.firstWhere((c) => c.text == 'Repeat ');
+      expect(secondPrefix.style?.backgroundColor, theme.ttsHighlight);
+      expect(secondPrefix.style?.decoration, isNull);
+
+      // Active word "this" has layered accent tint + underline
+      final activeWord = children.firstWhere((c) => c.text == 'this');
+      expect(
+        activeWord.style?.backgroundColor,
+        theme.accent.withValues(alpha: theme.isDark ? 0.36 : 0.28),
+      );
+      expect(activeWord.style?.decoration, TextDecoration.underline);
+      expect(activeWord.style?.decorationColor, theme.accent);
+      expect(activeWord.style?.fontSize, isNull);
     });
   });
 }

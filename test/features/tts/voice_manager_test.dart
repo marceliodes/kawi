@@ -12,24 +12,25 @@ import 'package:kawi/features/tts/services/voice_manager_service.dart';
 
 class FakeVoiceManagerService extends VoiceManagerService {
   FakeVoiceManagerService({List<TtsVoiceModel>? initialVoices})
-      : _voices = initialVoices ??
-            [
-              const TtsVoiceModel(
-                id: 'piper-en_US-lessac-medium',
-                name: 'Piper - Lessac',
-                engineType: TtsEngineType.piper,
-                isInstalled: true,
-                isDefault: true,
-                sizeBytes: 36 * 1024 * 1024,
-              ),
-              const TtsVoiceModel(
-                id: 'kokoro-default',
-                name: 'Kokoro - Default (af)',
-                engineType: TtsEngineType.kokoro,
-                isInstalled: true,
-                sizeBytes: 86 * 1024 * 1024,
-              ),
-            ];
+    : _voices =
+          initialVoices ??
+          [
+            const TtsVoiceModel(
+              id: 'piper-en_US-lessac-medium',
+              name: 'Piper - Lessac',
+              engineType: TtsEngineType.piper,
+              isInstalled: true,
+              isDefault: true,
+              sizeBytes: 36 * 1024 * 1024,
+            ),
+            const TtsVoiceModel(
+              id: 'kokoro-default',
+              name: 'Kokoro - Default (af)',
+              engineType: TtsEngineType.kokoro,
+              isInstalled: true,
+              sizeBytes: 86 * 1024 * 1024,
+            ),
+          ];
 
   List<TtsVoiceModel> _voices;
   bool deleteCalled = false;
@@ -153,23 +154,26 @@ void main() {
       expect(emptyState.installedVoices.isEmpty, isTrue);
     });
 
-    test('VoiceManagerNotifier loads voices and auto-selects default active voice', () async {
-      final fakeService = FakeVoiceManagerService();
-      final container = ProviderContainer(
-        overrides: [
-          voiceManagerServiceProvider.overrideWithValue(fakeService),
-        ],
-      );
-      addTearDown(container.dispose);
+    test(
+      'VoiceManagerNotifier loads voices and auto-selects default active voice',
+      () async {
+        final fakeService = FakeVoiceManagerService();
+        final container = ProviderContainer(
+          overrides: [
+            voiceManagerServiceProvider.overrideWithValue(fakeService),
+          ],
+        );
+        addTearDown(container.dispose);
 
-      await container.read(voiceManagerProvider.notifier).refresh();
+        await container.read(voiceManagerProvider.notifier).refresh();
 
-      final state = container.read(voiceManagerProvider);
-      expect(state.voices.length, equals(2));
-      expect(state.hasInstalledModels, isTrue);
-      expect(state.activeVoice?.id, equals('piper-en_US-lessac-medium'));
-      expect(state.totalDiskUsageBytes, equals((36 + 86) * 1024 * 1024));
-    });
+        final state = container.read(voiceManagerProvider);
+        expect(state.voices.length, equals(2));
+        expect(state.hasInstalledModels, isTrue);
+        expect(state.activeVoice?.id, equals('piper-en_US-lessac-medium'));
+        expect(state.totalDiskUsageBytes, equals((36 + 86) * 1024 * 1024));
+      },
+    );
 
     test('deleting active model updates activeVoice and transitions to zero-model state', () async {
       final fakeService = FakeVoiceManagerService(
@@ -186,9 +190,7 @@ void main() {
       );
 
       final container = ProviderContainer(
-        overrides: [
-          voiceManagerServiceProvider.overrideWithValue(fakeService),
-        ],
+        overrides: [voiceManagerServiceProvider.overrideWithValue(fakeService)],
       );
       addTearDown(container.dispose);
 
@@ -196,7 +198,9 @@ void main() {
       expect(container.read(voiceManagerProvider).hasInstalledModels, isTrue);
 
       final modelToDelete = container.read(voiceManagerProvider).activeVoice!;
-      await container.read(voiceManagerProvider.notifier).deleteVoice(modelToDelete);
+      await container
+          .read(voiceManagerProvider.notifier)
+          .deleteVoice(modelToDelete);
 
       final stateAfterDelete = container.read(voiceManagerProvider);
       expect(fakeService.deleteCalled, isTrue);
@@ -206,174 +210,182 @@ void main() {
       expect(container.read(hasInstalledTtsModelsProvider), isFalse);
     });
 
-    test('downloadKokoroEngine downloads entire engine and selects it', () async {
-      final fakeService = FakeVoiceManagerService(
-        initialVoices: [
-          const TtsVoiceModel(
-            id: 'kokoro-default',
-            name: 'Kokoro - Default (af)',
-            engineType: TtsEngineType.kokoro,
-            isDefault: true,
-            sizeBytes: 86 * 1024 * 1024,
-          ),
-        ],
-      );
+    test(
+      'downloadKokoroEngine downloads entire engine and selects it',
+      () async {
+        final fakeService = FakeVoiceManagerService(
+          initialVoices: [
+            const TtsVoiceModel(
+              id: 'kokoro-default',
+              name: 'Kokoro - Default (af)',
+              engineType: TtsEngineType.kokoro,
+              isDefault: true,
+              sizeBytes: 86 * 1024 * 1024,
+            ),
+          ],
+        );
 
-      final container = ProviderContainer(
-        overrides: [
-          voiceManagerServiceProvider.overrideWithValue(fakeService),
-        ],
-      );
-      addTearDown(container.dispose);
-
-      await container.read(voiceManagerProvider.notifier).refresh();
-      expect(container.read(voiceManagerProvider).hasInstalledModels, isFalse);
-
-      await container.read(voiceManagerProvider.notifier).downloadKokoroEngine();
-      expect(fakeService.downloadKokoroCalled, isTrue);
-      expect(container.read(voiceManagerProvider).hasInstalledModels, isTrue);
-      expect(container.read(voiceManagerProvider).isKokoroInstalled, isTrue);
-    });
-
-    testWidgets('VoiceManagerScreen renders zero-model warning and single Kokoro download button', (tester) async {
-      final fakeService = FakeVoiceManagerService(
-        initialVoices: [
-          const TtsVoiceModel(
-            id: 'kokoro-default',
-            name: 'Kokoro - Default (af)',
-            engineType: TtsEngineType.kokoro,
-            sizeBytes: 86 * 1024 * 1024,
-          ),
-          const TtsVoiceModel(
-            id: 'piper-en_US-lessac-medium',
-            name: 'Piper - Lessac',
-            engineType: TtsEngineType.piper,
-            sizeBytes: 36 * 1024 * 1024,
-          ),
-        ],
-      );
-
-      await tester.pumpWidget(
-        ProviderScope(
+        final container = ProviderContainer(
           overrides: [
             voiceManagerServiceProvider.overrideWithValue(fakeService),
           ],
-          child: ReaderTheme(
-            data: ReaderThemeTokens.fromPreset(ReaderThemePreset.paper),
-            child: const MaterialApp(
-              home: Scaffold(
-                body: VoiceManagerScreen(),
-              ),
+        );
+        addTearDown(container.dispose);
+
+        await container.read(voiceManagerProvider.notifier).refresh();
+        expect(
+          container.read(voiceManagerProvider).hasInstalledModels,
+          isFalse,
+        );
+
+        await container
+            .read(voiceManagerProvider.notifier)
+            .downloadKokoroEngine();
+        expect(fakeService.downloadKokoroCalled, isTrue);
+        expect(container.read(voiceManagerProvider).hasInstalledModels, isTrue);
+        expect(container.read(voiceManagerProvider).isKokoroInstalled, isTrue);
+      },
+    );
+
+    testWidgets(
+      'VoiceManagerScreen renders zero-model warning and single Kokoro download button',
+      (tester) async {
+        final fakeService = FakeVoiceManagerService(
+          initialVoices: [
+            const TtsVoiceModel(
+              id: 'kokoro-default',
+              name: 'Kokoro - Default (af)',
+              engineType: TtsEngineType.kokoro,
+              sizeBytes: 86 * 1024 * 1024,
             ),
-          ),
-        ),
-      );
-
-      await tester.pumpAndSettle();
-
-      // Zero-model warning banner
-      expect(
-        find.textContaining('No TTS engine downloaded'),
-        findsOneWidget,
-      );
-
-      // Single Kokoro card header
-      expect(find.text('Kokoro 82M Neural TTS'), findsOneWidget);
-
-      // Only ONE download engine button for Kokoro
-      expect(find.text('Download Engine'), findsOneWidget);
-
-      // Piper model with separate download button
-      expect(find.text('Piper - Lessac'), findsOneWidget);
-      expect(find.text('Download'), findsOneWidget);
-    });
-
-    testWidgets('VoiceManagerScreen renders voice style dropdown when Kokoro is installed', (tester) async {
-      final fakeService = FakeVoiceManagerService(
-        initialVoices: [
-          const TtsVoiceModel(
-            id: 'kokoro-default',
-            name: 'Kokoro - Default (af)',
-            engineType: TtsEngineType.kokoro,
-            isInstalled: true,
-            isDefault: true,
-            sizeBytes: 86 * 1024 * 1024,
-          ),
-          const TtsVoiceModel(
-            id: 'kokoro-bella',
-            name: 'Kokoro - Bella (af_bella)',
-            engineType: TtsEngineType.kokoro,
-            isInstalled: true,
-            sizeBytes: 86 * 1024 * 1024,
-          ),
-        ],
-      );
-
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            voiceManagerServiceProvider.overrideWithValue(fakeService),
-          ],
-          child: ReaderTheme(
-            data: ReaderThemeTokens.fromPreset(ReaderThemePreset.paper),
-            child: const MaterialApp(
-              home: Scaffold(
-                body: VoiceManagerScreen(),
-              ),
-            ),
-          ),
-        ),
-      );
-
-      await tester.pumpAndSettle();
-
-      // Kokoro installed status
-      expect(find.text('Voice Style:'), findsOneWidget);
-      expect(find.text('Kokoro - Default (af)'), findsOneWidget);
-
-      // Delete engine button is available
-      expect(find.byTooltip('Delete Kokoro engine (~85 MB)'), findsOneWidget);
-    });
-
-    testWidgets('VoiceManagerScreen displays visible percentage during download', (tester) async {
-      const stateWithDownload = VoiceManagerState(
-        voices: [
-          TtsVoiceModel(
-            id: 'kokoro-default',
-            name: 'Kokoro - Default (af)',
-            engineType: TtsEngineType.kokoro,
-          ),
-        ],
-        downloadingModelId: 'kokoro-default',
-        downloadProgress: 0.65,
-        downloadStatus: 'Downloading 55.2 / 85.0 MB...',
-      );
-
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            voiceManagerProvider.overrideWith(
-              () => _StaticVoiceManagerNotifier(stateWithDownload),
+            const TtsVoiceModel(
+              id: 'piper-en_US-lessac-medium',
+              name: 'Piper - Lessac',
+              engineType: TtsEngineType.piper,
+              sizeBytes: 36 * 1024 * 1024,
             ),
           ],
-          child: ReaderTheme(
-            data: ReaderThemeTokens.fromPreset(ReaderThemePreset.paper),
-            child: const MaterialApp(
-              home: Scaffold(
-                body: VoiceManagerScreen(),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              voiceManagerServiceProvider.overrideWithValue(fakeService),
+            ],
+            child: ReaderTheme(
+              data: ReaderThemeTokens.fromPreset(ReaderThemePreset.paper),
+              child: const MaterialApp(
+                home: Scaffold(body: VoiceManagerScreen()),
               ),
             ),
           ),
-        ),
-      );
+        );
 
-      await tester.pump();
+        await tester.pumpAndSettle();
 
-      // Percentage visible
-      expect(find.text('65%'), findsWidgets);
-      expect(find.text('Downloading 55.2 / 85.0 MB...'), findsOneWidget);
-      expect(find.byType(LinearProgressIndicator), findsOneWidget);
-    });
+        // Zero-model warning banner
+        expect(find.textContaining('No TTS engine downloaded'), findsOneWidget);
+
+        // Single Kokoro card header
+        expect(find.text('Kokoro 82M Neural TTS'), findsOneWidget);
+
+        // Only ONE download engine button for Kokoro
+        expect(find.text('Download Engine'), findsOneWidget);
+
+        // Piper model with separate download button
+        expect(find.text('Piper - Lessac'), findsOneWidget);
+        expect(find.text('Download'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'VoiceManagerScreen renders voice style dropdown when Kokoro is installed',
+      (tester) async {
+        final fakeService = FakeVoiceManagerService(
+          initialVoices: [
+            const TtsVoiceModel(
+              id: 'kokoro-default',
+              name: 'Kokoro - Default (af)',
+              engineType: TtsEngineType.kokoro,
+              isInstalled: true,
+              isDefault: true,
+              sizeBytes: 86 * 1024 * 1024,
+            ),
+            const TtsVoiceModel(
+              id: 'kokoro-bella',
+              name: 'Kokoro - Bella (af_bella)',
+              engineType: TtsEngineType.kokoro,
+              isInstalled: true,
+              sizeBytes: 86 * 1024 * 1024,
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              voiceManagerServiceProvider.overrideWithValue(fakeService),
+            ],
+            child: ReaderTheme(
+              data: ReaderThemeTokens.fromPreset(ReaderThemePreset.paper),
+              child: const MaterialApp(
+                home: Scaffold(body: VoiceManagerScreen()),
+              ),
+            ),
+          ),
+        );
+
+        await tester.pumpAndSettle();
+
+        // Kokoro installed status
+        expect(find.text('Voice Style:'), findsOneWidget);
+        expect(find.text('Kokoro - Default (af)'), findsOneWidget);
+
+        // Delete engine button is available
+        expect(find.byTooltip('Delete Kokoro engine (~85 MB)'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'VoiceManagerScreen displays visible percentage during download',
+      (tester) async {
+        const stateWithDownload = VoiceManagerState(
+          voices: [
+            TtsVoiceModel(
+              id: 'kokoro-default',
+              name: 'Kokoro - Default (af)',
+              engineType: TtsEngineType.kokoro,
+            ),
+          ],
+          downloadingModelId: 'kokoro-default',
+          downloadProgress: 0.65,
+          downloadStatus: 'Downloading 55.2 / 85.0 MB...',
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              voiceManagerProvider.overrideWith(
+                () => _StaticVoiceManagerNotifier(stateWithDownload),
+              ),
+            ],
+            child: ReaderTheme(
+              data: ReaderThemeTokens.fromPreset(ReaderThemePreset.paper),
+              child: const MaterialApp(
+                home: Scaffold(body: VoiceManagerScreen()),
+              ),
+            ),
+          ),
+        );
+
+        await tester.pump();
+
+        // Percentage visible
+        expect(find.text('65%'), findsWidgets);
+        expect(find.text('Downloading 55.2 / 85.0 MB...'), findsOneWidget);
+        expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      },
+    );
   });
 }
 

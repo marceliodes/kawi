@@ -26,26 +26,25 @@ class VoiceManagerService {
       engineType: TtsEngineType.piper,
       isDefault: true,
       sizeBytes: 36 * 1024 * 1024,
-      downloadUrl:
-          'https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/lessac/medium/en_US-lessac-medium.onnx',
-      description: 'Clear, natural American English female voice (VITS, ~36 MB).',
+      downloadUrl: 'https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/lessac/medium/en_US-lessac-medium.onnx',
+      description:
+          'Clear, natural American English female voice (VITS, ~36 MB).',
     ),
     TtsVoiceModel(
       id: 'piper-en_US-amy-medium',
       name: 'Piper - Amy',
       engineType: TtsEngineType.piper,
       sizeBytes: 35 * 1024 * 1024,
-      downloadUrl:
-          'https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/amy/medium/en_US-amy-medium.onnx',
-      description: 'Warm, expressive American English female voice (VITS, ~35 MB).',
+      downloadUrl: 'https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/amy/medium/en_US-amy-medium.onnx',
+      description:
+          'Warm, expressive American English female voice (VITS, ~35 MB).',
     ),
     TtsVoiceModel(
       id: 'piper-en_US-ryan-medium',
       name: 'Piper - Ryan',
       engineType: TtsEngineType.piper,
       sizeBytes: 35 * 1024 * 1024,
-      downloadUrl:
-          'https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/ryan/medium/en_US-ryan-medium.onnx',
+      downloadUrl: 'https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/ryan/medium/en_US-ryan-medium.onnx',
       description: 'Articulate American English male voice (VITS, ~35 MB).',
     ),
     TtsVoiceModel(
@@ -54,8 +53,7 @@ class VoiceManagerService {
       engineType: TtsEngineType.piper,
       locale: 'en-GB',
       sizeBytes: 34 * 1024 * 1024,
-      downloadUrl:
-          'https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_GB/alba/medium/en_GB-alba-medium.onnx',
+      downloadUrl: 'https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_GB/alba/medium/en_GB-alba-medium.onnx',
       description: 'Crisp British English female voice (VITS, ~34 MB).',
     ),
   ];
@@ -67,7 +65,8 @@ class VoiceManagerService {
       engineType: TtsEngineType.kokoro,
       voiceStyle: 'Default',
       sizeBytes: 86 * 1024 * 1024,
-      description: 'Default Kokoro 82M quantized neural diffusion voice (~86 MB).',
+      description:
+          'Default Kokoro 82M quantized neural diffusion voice (~86 MB).',
     ),
     TtsVoiceModel(
       id: 'kokoro-bella',
@@ -139,7 +138,8 @@ class VoiceManagerService {
       try {
         final kokoroDir = await _getKokoroDirectoryPath();
         final modelFile = File(p.join(kokoroDir, 'model_quantized.onnx'));
-        if (modelFile.existsSync() && modelFile.lengthSync() > 10 * 1024 * 1024) {
+        if (modelFile.existsSync() &&
+            modelFile.lengthSync() > 10 * 1024 * 1024) {
           kokoroReady = true;
           resolvedKokoroPath = modelFile.path;
         }
@@ -153,9 +153,7 @@ class VoiceManagerService {
         kv.copyWith(
           isInstalled: kokoroReady,
           localPath: kokoroReady ? resolvedKokoroPath : null,
-          description: KokoroEngineBridge.isKokoroSupported
-              ? kv.description
-              : 'Kokoro engine unsupported on this runtime. Piper fallback active.',
+          description: KokoroEngineBridge.isKokoroSupported ? kv.description : 'Kokoro engine unsupported on this runtime. Piper fallback active.',
         ),
       );
     }
@@ -165,7 +163,8 @@ class VoiceManagerService {
     for (final pv in _catalogPiperVoices) {
       final modelFile = File(p.join(piperDir, '${pv.id}.onnx'));
       final configFile = File(p.join(piperDir, '${pv.id}.onnx.json'));
-      final isInstalled = modelFile.existsSync() &&
+      final isInstalled =
+          modelFile.existsSync() &&
           modelFile.lengthSync() > 0 &&
           configFile.existsSync() &&
           configFile.lengthSync() > 0;
@@ -249,21 +248,29 @@ class VoiceManagerService {
       final configResp = await http.get(Uri.parse(configUrl));
       if (configResp.statusCode == 200 && configResp.bodyBytes.isNotEmpty) {
         await configFile.writeAsBytes(configResp.bodyBytes, flush: true);
-        AppLogger.i('>>> [VOICE MANAGER] Saved Piper config: ${configFile.path} (${configResp.bodyBytes.length} bytes) <<<');
+        AppLogger.i(
+          '>>> [VOICE MANAGER] Saved Piper config: ${configFile.path} (${configResp.bodyBytes.length} bytes) <<<',
+        );
       } else {
-        throw StateError('Failed to download Piper phoneme config (.json): HTTP ${configResp.statusCode}');
+        throw StateError(
+          'Failed to download Piper phoneme config (.json): HTTP ${configResp.statusCode}',
+        );
       }
 
       if (targetFile.existsSync()) targetFile.deleteSync();
       partFile.renameSync(targetFile.path);
 
       // Verify BOTH files exist and are non-empty
-      if (!targetFile.existsSync() || targetFile.lengthSync() == 0 ||
-          !configFile.existsSync() || configFile.lengthSync() == 0) {
+      if (!targetFile.existsSync() ||
+          targetFile.lengthSync() == 0 ||
+          !configFile.existsSync() ||
+          configFile.lengthSync() == 0) {
         throw StateError('Piper voice files validation failed after download.');
       }
 
-      AppLogger.i('>>> [VOICE MANAGER] Piper model & config successfully verified: ${targetFile.path} (${targetFile.lengthSync()} bytes), ${configFile.path} (${configFile.lengthSync()} bytes) <<<');
+      AppLogger.i(
+        '>>> [VOICE MANAGER] Piper model & config successfully verified: ${targetFile.path} (${targetFile.lengthSync()} bytes), ${configFile.path} (${configFile.lengthSync()} bytes) <<<',
+      );
 
       onProgress?.call(1.0, 'Download complete');
     } catch (e) {

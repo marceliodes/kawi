@@ -1,3 +1,4 @@
+import '../../reader/models/reading_anchor.dart';
 import '../models/tts_models.dart';
 
 /// Preprocessing and sentence tokenization utility for TTS.
@@ -12,32 +13,149 @@ class TtsTextNormalizer {
   /// TTS phonemizers commonly misinterpret as acronyms (e.g. spelling out "I. T." or "U. S.").
   static const Set<String> commonWordsToNormalize = {
     // English pronouns, prepositions, articles:
-    'IT', 'US', 'IN', 'ON', 'AT', 'THE', 'A', 'AN', 'HE', 'SHE', 'WE', 'ME', 'MY',
+    'IT',
+    'US',
+    'IN',
+    'ON',
+    'AT',
+    'THE',
+    'A',
+    'AN',
+    'HE',
+    'SHE',
+    'WE',
+    'ME',
+    'MY',
     // Additional common pronouns, prepositions, articles, verbs:
-    'HIM', 'HER', 'HIS', 'THEY', 'THEM', 'THEIR', 'THEIRS', 'ITS', "IT'S", 'IT’S', 'OUR', 'OURS',
+    'HIM',
+    'HER',
+    'HIS',
+    'THEY',
+    'THEM',
+    'THEIR',
+    'THEIRS',
+    'ITS',
+    "IT'S",
+    'IT’S',
+    'OUR',
+    'OURS',
     'YOU', 'YOUR', 'YOURS', 'WHO', 'WHOM', 'WHOSE', 'WHICH', 'WHAT',
-    'OF', 'TO', 'FOR', 'WITH', 'FROM', 'BY', 'AS', 'INTO', 'ONTO', 'UPON', 'ABOUT',
+    'OF',
+    'TO',
+    'FOR',
+    'WITH',
+    'FROM',
+    'BY',
+    'AS',
+    'INTO',
+    'ONTO',
+    'UPON',
+    'ABOUT',
     'IS', 'AM', 'ARE', 'WAS', 'WERE', 'BE', 'BEEN', 'BEING',
-    'HAVE', 'HAS', 'HAD', 'DO', 'DOES', 'DID', 'WILL', 'WOULD', 'SHALL', 'SHOULD',
+    'HAVE',
+    'HAS',
+    'HAD',
+    'DO',
+    'DOES',
+    'DID',
+    'WILL',
+    'WOULD',
+    'SHALL',
+    'SHOULD',
     'CAN', 'COULD', 'MAY', 'MIGHT', 'MUST',
     'AND', 'BUT', 'OR', 'NOR', 'SO', 'YET', 'IF', 'THEN', 'THAN',
     'THIS', 'THAT', 'THESE', 'THOSE', 'THERE', 'HERE',
     'ONCE', 'NOW', 'ONE', 'TWO', 'ALL', 'ANY', 'SOME', 'EVERY',
     'WHEN', 'WHERE', 'WHY', 'HOW', 'NOT', 'NO', 'YES',
-    'CHAPTER', 'PROLOGUE', 'EPILOGUE', 'INTERLUDE', 'ACT', 'SCENE', 'PART', 'BOOK',
+    'CHAPTER',
+    'PROLOGUE',
+    'EPILOGUE',
+    'INTERLUDE',
+    'ACT',
+    'SCENE',
+    'PART',
+    'BOOK',
   };
 
   /// Well-known all-caps acronyms and initialisms that SHOULD be preserved as-is.
   static const Set<String> recognizedAbbreviations = {
-    'USA', 'USAF', 'UK', 'EU', 'UN', 'NATO', 'NASA', 'FBI', 'CIA', 'NSA', 'IRS',
-    'ID', 'AI', 'UI', 'UX', 'CPU', 'GPU', 'RAM', 'ROM', 'OS', 'PDF', 'HTML', 'XML',
-    'API', 'SDK', 'URL', 'URI', 'HTTP', 'HTTPS', 'FTP', 'SSH', 'SQL',
-    'VIP', 'TV', 'DVD', 'CD', 'PC', 'DJ', 'MC', 'OK', 'KO',
-    'CEO', 'CTO', 'CFO', 'COO', 'CIO', 'VP', 'PR', 'HR',
-    'AM', 'PM', 'BC', 'AD', 'BCE', 'CE',
-    'DNA', 'RNA', 'COVID', 'AIDS', 'HIV',
-    'RPG', 'NPC', 'XP', 'HP', 'MP',
-    'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII',
+    'USA',
+    'USAF',
+    'UK',
+    'EU',
+    'UN',
+    'NATO',
+    'NASA',
+    'FBI',
+    'CIA',
+    'NSA',
+    'IRS',
+    'ID',
+    'AI',
+    'UI',
+    'UX',
+    'CPU',
+    'GPU',
+    'RAM',
+    'ROM',
+    'OS',
+    'PDF',
+    'HTML',
+    'XML',
+    'API',
+    'SDK',
+    'URL',
+    'URI',
+    'HTTP',
+    'HTTPS',
+    'FTP',
+    'SSH',
+    'SQL',
+    'VIP',
+    'TV',
+    'DVD',
+    'CD',
+    'PC',
+    'DJ',
+    'MC',
+    'OK',
+    'KO',
+    'CEO',
+    'CTO',
+    'CFO',
+    'COO',
+    'CIO',
+    'VP',
+    'PR',
+    'HR',
+    'AM',
+    'PM',
+    'BC',
+    'AD',
+    'BCE',
+    'CE',
+    'DNA',
+    'RNA',
+    'COVID',
+    'AIDS',
+    'HIV',
+    'RPG',
+    'NPC',
+    'XP',
+    'HP',
+    'MP',
+    'I',
+    'II',
+    'III',
+    'IV',
+    'V',
+    'VI',
+    'VII',
+    'VIII',
+    'IX',
+    'X',
+    'XI',
+    'XII',
   };
 
   /// Filters out image placeholder tags and raw HTML tags:
@@ -86,7 +204,9 @@ class TtsTextNormalizer {
 
     // Reattach closing quotes/brackets wrapped onto a new line to preceding terminal punctuation
     cleaned = cleaned.replaceAllMapped(
-      RegExp(r"""([.!?…])[ \t]*(?:\r?\n(?!\r?\n)[ \t]*|[ \t]+)(["'”’»\)\]]+)"""),
+      RegExp(
+        r"""([.!?…])[ \t]*(?:\r?\n(?!\r?\n)[ \t]*|[ \t]+)(["'”’»\)\]]+)""",
+      ),
       (m) => '${m[1]}${m[2]}',
     );
 
@@ -97,12 +217,14 @@ class TtsTextNormalizer {
     final paragraphs = cleaned.split(RegExp(r'\n{2,}'));
 
     // D. In each paragraph, replace every single \n with a space and collapse whitespace
-    final flattenedParagraphs = paragraphs.map((p) {
-      return p
-          .replaceAll('\n', ' ')
-          .replaceAll(RegExp(r'[ \t]+'), ' ')
-          .trim();
-    }).where((p) => p.isNotEmpty);
+    final flattenedParagraphs = paragraphs
+        .map((p) {
+          return p
+              .replaceAll('\n', ' ')
+              .replaceAll(RegExp(r'[ \t]+'), ' ')
+              .trim();
+        })
+        .where((p) => p.isNotEmpty);
 
     // E. Rejoin paragraphs with double newlines
     return flattenedParagraphs.join('\n\n');
@@ -180,7 +302,9 @@ class TtsTextNormalizer {
       buffer.write(text.substring(lastIdx, t.start));
 
       String newCore = t.core;
-      if (!t.isDigit && t.core.isNotEmpty && !recognizedAbbreviations.contains(t.core)) {
+      if (!t.isDigit &&
+          t.core.isNotEmpty &&
+          !recognizedAbbreviations.contains(t.core)) {
         if (leadingRunEnd >= 2 && i < leadingRunEnd) {
           // Multi-token leading all-caps run (e.g. "IT WAS THE MORNING", "CHAPTER 1")
           if (i == 0) {
@@ -188,7 +312,9 @@ class TtsTextNormalizer {
           } else {
             newCore = t.core.toLowerCase();
           }
-        } else if (i == 0 && leadingRunEnd == 1 && commonWordsToNormalize.contains(t.core)) {
+        } else if (i == 0 &&
+            leadingRunEnd == 1 &&
+            commonWordsToNormalize.contains(t.core)) {
           // Single leading all-caps word from common set (e.g. "IT was cold", "SHE smiled")
           newCore = _toTitleCase(t.core);
         } else if (commonWordsToNormalize.contains(t.core)) {
@@ -249,8 +375,278 @@ class TtsTextNormalizer {
     return sentences;
   }
 
+  static final RegExp _sentenceBoundaryRegex = RegExp(
+    r'''(?<!\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|vs|etc|e\.g|i\.e)\.["'”’]?)(?<=[.!?]["'”’]?)\s+(?=[A-Z0-9“"‘'])|(?:\r?\n){2,}''',
+  );
+
+  static final RegExp _clauseBoundaryRegex = RegExp(r'(?<=[,;:—–])\s+');
+
+  /// Splits structured [paragraphs] into [SentenceChunk]s with exact [ReadingAnchor]s
+  /// and word-level [WordOffsetSpan]s mapped back to each paragraph's original `plainText`.
+  ///
+  /// Long sentences exceeding [maxClauseChars] are split at clause boundaries
+  /// (`,`, `;`, `:`, `—`) to keep time-to-first-audio low for neural synthesis.
+  static List<SentenceChunk> splitParagraphsWithAnchors(
+    List<TtsParagraphInput> paragraphs, {
+    int maxClauseChars = 180,
+  }) {
+    final chunks = <SentenceChunk>[];
+
+    for (final para in paragraphs) {
+      final raw = para.text;
+      if (raw.isEmpty || !hasAlphanumeric(raw)) continue;
+
+      final mapped = _flattenWithOrigOffsets(raw);
+      if (mapped.text.isEmpty || !hasAlphanumeric(mapped.text)) continue;
+
+      final sentenceSpans = _splitWithSpans(
+        mapped.text,
+        _sentenceBoundaryRegex,
+      );
+      for (final sSpan in sentenceSpans) {
+        var sStart = sSpan.start;
+        final sEnd = sSpan.end;
+        // Strip leading orphan closing quotes/brackets
+        final leadingOrphan = RegExp(r'''^[”’»\)\]]+\s*''')
+            .firstMatch(mapped.text.substring(sStart, sEnd));
+        if (leadingOrphan != null) {
+          sStart += leadingOrphan.end;
+        }
+        if (sStart >= sEnd) continue;
+
+        final subSpans = (sEnd - sStart) > maxClauseChars
+            ? _splitLongClauseWithSpans(
+                mapped.text,
+                sStart,
+                sEnd,
+                maxClauseChars: maxClauseChars,
+              )
+            : [(start: sStart, end: sEnd)];
+
+        for (final span in subSpans) {
+          final rawSlice = mapped.text.substring(span.start, span.end).trim();
+          if (rawSlice.isEmpty || !hasAlphanumeric(rawSlice)) continue;
+
+          // Adjust span.start / span.end for any trimmed whitespace
+          var trimStart = span.start;
+          while (trimStart < span.end &&
+              mapped.text[trimStart].trim().isEmpty) {
+            trimStart++;
+          }
+          var trimEnd = span.end;
+          while (trimEnd > trimStart &&
+              mapped.text[trimEnd - 1].trim().isEmpty) {
+            trimEnd--;
+          }
+          if (trimStart >= trimEnd) continue;
+
+          final origStart = mapped.origIndices[trimStart];
+          final origEnd = (mapped.origIndices[trimEnd - 1] + 1).clamp(
+            origStart,
+            raw.length,
+          );
+
+          final rawWords = RegExp(r'\S+')
+              .allMatches(mapped.text.substring(trimStart, trimEnd))
+              .toList();
+          final normalizedText = normalizeAllCaps(rawSlice);
+          final normWords = RegExp(r'\S+').allMatches(normalizedText).toList();
+
+          final wordSpans = <WordOffsetSpan>[];
+          final wordStrings = <String>[];
+          final pairCount = rawWords.length < normWords.length
+              ? rawWords.length
+              : normWords.length;
+
+          for (var i = 0; i < normWords.length; i++) {
+            final nw = normWords[i];
+            final wStr = nw.group(0)!;
+            if (hasAlphanumeric(wStr)) {
+              wordStrings.add(wStr);
+            }
+            if (i < pairCount) {
+              final rw = rawWords[i];
+              final wOrigStart = mapped.origIndices[trimStart + rw.start];
+              final wOrigEnd = (mapped.origIndices[trimStart + rw.end - 1] + 1)
+                  .clamp(wOrigStart, raw.length);
+              wordSpans.add(
+                WordOffsetSpan(
+                  origStart: wOrigStart,
+                  origEnd: wOrigEnd,
+                  normStart: nw.start,
+                  normEnd: nw.end,
+                ),
+              );
+            }
+          }
+
+          if (wordStrings.isEmpty) continue;
+
+          chunks.add(
+            SentenceChunk(
+              index: chunks.length,
+              text: normalizedText,
+              charStart: origStart,
+              charEnd: origEnd,
+              words: wordStrings,
+              startAnchor: ReadingAnchor(
+                chapterIndex: para.chapterIndex,
+                paragraphIndex: para.paragraphIndex,
+                charOffset: origStart,
+              ),
+              endAnchor: ReadingAnchor(
+                chapterIndex: para.chapterIndex,
+                paragraphIndex: para.paragraphIndex,
+                charOffset: origEnd,
+              ),
+              wordSpans: wordSpans,
+            ),
+          );
+        }
+      }
+    }
+
+    return chunks;
+  }
+
+  /// Finds the index of the [SentenceChunk] containing or immediately following [anchor].
+  static int findChunkIndexForAnchor(
+    List<SentenceChunk> chunks,
+    ReadingAnchor anchor,
+  ) {
+    if (chunks.isEmpty) return 0;
+    for (var i = 0; i < chunks.length; i++) {
+      final c = chunks[i];
+      final start = c.startAnchor;
+      final end = c.endAnchor;
+      if (start == null || end == null) continue;
+      if (anchor >= start && anchor < end) {
+        return i;
+      }
+      if (start > anchor) {
+        return i;
+      }
+    }
+    return 0;
+  }
+
+  static ({String text, List<int> origIndices}) _flattenWithOrigOffsets(
+    String raw,
+  ) {
+    final skipRanges = <({int start, int end})>[];
+    for (final re in [
+      RegExp(r'\[image[^\]]*\]', caseSensitive: false),
+      RegExp(r'<[^>]*>'),
+      RegExp(r'\[\s*\]'),
+    ]) {
+      for (final m in re.allMatches(raw)) {
+        skipRanges.add((start: m.start, end: m.end));
+      }
+    }
+    skipRanges.sort((a, b) => a.start.compareTo(b.start));
+
+    final buf = StringBuffer();
+    final origIndices = <int>[];
+    var skipIdx = 0;
+    var i = 0;
+    var pendingSpaceOrig = -1;
+
+    while (i < raw.length) {
+      while (skipIdx < skipRanges.length && skipRanges[skipIdx].end <= i) {
+        skipIdx++;
+      }
+      if (skipIdx < skipRanges.length &&
+          i >= skipRanges[skipIdx].start &&
+          i < skipRanges[skipIdx].end) {
+        i = skipRanges[skipIdx].end;
+        continue;
+      }
+
+      final ch = raw[i];
+      if (ch.trim().isEmpty) {
+        if (buf.isNotEmpty && pendingSpaceOrig == -1) {
+          pendingSpaceOrig = i;
+        }
+        i++;
+        continue;
+      }
+
+      if (pendingSpaceOrig != -1) {
+        buf.write(' ');
+        origIndices.add(pendingSpaceOrig);
+        pendingSpaceOrig = -1;
+      }
+
+      buf.write(ch);
+      origIndices.add(i);
+      i++;
+    }
+
+    return (text: buf.toString(), origIndices: origIndices);
+  }
+
+  static List<({int start, int end})> _splitWithSpans(
+    String text,
+    RegExp separator, {
+    int rangeStart = 0,
+    int? rangeEnd,
+  }) {
+    final end = rangeEnd ?? text.length;
+    final slice = text.substring(rangeStart, end);
+    final spans = <({int start, int end})>[];
+    var cursor = 0;
+    for (final m in separator.allMatches(slice)) {
+      if (m.start > cursor) {
+        spans.add((start: rangeStart + cursor, end: rangeStart + m.start));
+      }
+      cursor = m.end;
+    }
+    if (cursor < slice.length) {
+      spans.add((start: rangeStart + cursor, end: end));
+    }
+    return spans;
+  }
+
+  static List<({int start, int end})> _splitLongClauseWithSpans(
+    String text,
+    int start,
+    int end, {
+    required int maxClauseChars,
+  }) {
+    final clauseSpans = _splitWithSpans(
+      text,
+      _clauseBoundaryRegex,
+      rangeStart: start,
+      rangeEnd: end,
+    );
+    if (clauseSpans.length <= 1) {
+      return [(start: start, end: end)];
+    }
+
+    final merged = <({int start, int end})>[];
+    var curStart = clauseSpans.first.start;
+    var curEnd = clauseSpans.first.end;
+
+    for (var i = 1; i < clauseSpans.length; i++) {
+      final next = clauseSpans[i];
+      final combinedLen = next.end - curStart;
+      final currentLen = curEnd - curStart;
+      if (combinedLen <= maxClauseChars || currentLen < 25) {
+        curEnd = next.end;
+      } else {
+        merged.add((start: curStart, end: curEnd));
+        curStart = next.start;
+        curEnd = next.end;
+      }
+    }
+    merged.add((start: curStart, end: curEnd));
+    return merged;
+  }
+
   static _TokenMatch _parseToken(String token, int start, int end) {
-    final match = RegExp(r"^([^a-zA-Z0-9]*)([a-zA-Z0-9]+(?:['’][a-zA-Z0-9]+)*)([^a-zA-Z0-9]*)$").firstMatch(token);
+    final match = RegExp(
+      r"^([^a-zA-Z0-9]*)([a-zA-Z0-9]+(?:['’][a-zA-Z0-9]+)*)([^a-zA-Z0-9]*)$",
+    ).firstMatch(token);
     if (match == null) {
       return _TokenMatch(
         start: start,
@@ -268,7 +664,8 @@ class TtsTextNormalizer {
     final core = match.group(2)!;
     final suffix = match.group(3)!;
     final isDigit = RegExp(r'^\d+$').hasMatch(core);
-    final isAllCaps = !isDigit && core == core.toUpperCase() && core != core.toLowerCase();
+    final isAllCaps =
+        !isDigit && core == core.toUpperCase() && core != core.toLowerCase();
 
     return _TokenMatch(
       start: start,

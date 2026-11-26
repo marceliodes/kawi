@@ -56,7 +56,10 @@ class VoiceManagerScreen extends ConsumerWidget {
           // Drag handle
           Center(
             child: Container(
-              margin: const EdgeInsets.only(top: Spacing.sm, bottom: Spacing.xs),
+              margin: const EdgeInsets.only(
+                top: Spacing.sm,
+                bottom: Spacing.xs,
+              ),
               width: 36,
               height: 4,
               decoration: BoxDecoration(
@@ -222,11 +225,11 @@ class VoiceManagerScreen extends ConsumerWidget {
         voiceState.activeVoice?.engineType == TtsEngineType.kokoro;
 
     // The default or active Kokoro voice model
-    final activeKokoroVoice = voiceState.activeVoice?.engineType ==
-            TtsEngineType.kokoro
+    final activeKokoroVoice =
+        voiceState.activeVoice?.engineType == TtsEngineType.kokoro
         ? voiceState.activeVoice
         : voiceState.kokoroVoices.where((v) => v.isInstalled).firstOrNull ??
-            voiceState.kokoroVoices.firstOrNull;
+              voiceState.kokoroVoices.firstOrNull;
 
     return Container(
       margin: const EdgeInsets.only(bottom: Spacing.xs),
@@ -469,9 +472,7 @@ class VoiceManagerScreen extends ConsumerWidget {
     return Container(
       margin: const EdgeInsets.only(bottom: Spacing.xs),
       decoration: BoxDecoration(
-        color: isActive
-            ? theme.accent.withValues(alpha: 0.08)
-            : theme.bgCanvas,
+        color: isActive ? theme.accent.withValues(alpha: 0.08) : theme.bgCanvas,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
           color: isActive ? theme.accent : theme.borderSubtle,

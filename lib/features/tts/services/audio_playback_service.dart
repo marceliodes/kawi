@@ -7,45 +7,66 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
-import '../models/tts_models.dart';
 import '../../../core/utils/logger.dart';
+import '../../reader/models/reading_anchor.dart';
+import '../models/tts_models.dart';
 import 'tts_isolate_worker.dart';
 import 'tts_text_normalizer.dart';
 
-class _PrebufferedAudio {
+class _ReadyAudioChunk {
   final int sentenceIndex;
   final Uint8List wavBytes;
   final int durationMs;
-  final Future<String> filePathFuture;
+  final List<SentenceWord> words;
+  final String sentenceText;
+  final ReadingAnchor? startAnchor;
+  final ReadingAnchor? endAnchor;
+  final Future<String>? filePathFuture;
 
-  _PrebufferedAudio({
+  _ReadyAudioChunk({
     required this.sentenceIndex,
     required this.wavBytes,
     required this.durationMs,
-    required this.filePathFuture,
+    required this.words,
+    required this.sentenceText,
+    required this.startAnchor,
+    required this.endAnchor,
+    this.filePathFuture,
   });
 }
 
 /// Coordinator service managing the TTS isolate, voice configuration,
 /// playback state, word-boundary events, and main UI thread audio playback.
 ///
-/// Communicates with [TtsIsolateWorker] via two-way port messaging.
-/// Strictly enforces that [AudioPlayer] runs on the main UI thread,
-/// receiving raw WAV byte arrays synthesized in the background isolate.
-///
-/// Highlighting is sentence-level only: [stateNotifier] changes when the
-/// active sentence or playback state changes, never on per-word audio ticks.
+/// Acts as the single authoritative owner of sentence playback progression
+/// and active `TtsState` sentence/anchor fields during playback.
 class AudioPlaybackService {
-  AudioPlaybackService({AudioPlayer? audioPlayer})
-      : _audioPlayer = audioPlayer ?? AudioPlayer();
+  AudioPlaybackService({
+    AudioPlayer? audioPlayer,
+    @visibleForTesting void Function(SendPort)? workerEntryPoint,
+  }) : _audioPlayer = audioPlayer ?? AudioPlayer(),
+       _workerEntryPoint = workerEntryPoint ?? TtsIsolateWorker.entryPoint;
 
   final AudioPlayer _audioPlayer;
+  final void Function(SendPort) _workerEntryPoint;
   StreamSubscription<void>? _playerCompleteSubscription;
+  StreamSubscription<Duration>? _positionSubscription;
   bool _isAudioPlaying = false;
-  _PrebufferedAudio? _prebufferedAudio;
+  bool _isWaitingForAudio = false;
+  int? _activePlayingIndex;
+  int _awaitingSentenceIndex = 0;
+  int _activePlayToken = 0;
 
-  bool get hasPrebufferedAudio => _prebufferedAudio != null;
-  int? get prebufferedSentenceIndex => _prebufferedAudio?.sentenceIndex;
+  final Map<int, _ReadyAudioChunk> _prebufferedQueue = {};
+  List<SentenceWord> _activeWords = const [];
+  int _activeWordIndex = -1;
+  int _playbackGeneration = 1;
+  int _underrunCount = 0;
+
+  bool get hasPrebufferedAudio => _prebufferedQueue.isNotEmpty;
+  int? get prebufferedSentenceIndex => _prebufferedQueue.isEmpty
+      ? null
+      : _prebufferedQueue.keys.reduce((a, b) => a < b ? a : b);
 
   AudioPlayer get audioPlayer => _audioPlayer;
 
@@ -54,8 +75,17 @@ class AudioPlaybackService {
   final ReceivePort _fromIsolatePort = ReceivePort();
   final List<TtsCommand> _pendingCommands = [];
 
-  final ValueNotifier<TtsState> stateNotifier =
-      ValueNotifier<TtsState>(const TtsState());
+  final ValueNotifier<TtsState> stateNotifier = ValueNotifier<TtsState>(
+    const TtsState(),
+  );
+
+  /// Emits only when the active spoken word changes, avoiding full-screen rebuilds.
+  final ValueNotifier<ActiveWordHighlight?> activeWordNotifier =
+      ValueNotifier<ActiveWordHighlight?>(null);
+
+  /// Debug/profile telemetry snapshot.
+  final ValueNotifier<TtsTelemetrySnapshot> telemetryNotifier =
+      ValueNotifier<TtsTelemetrySnapshot>(const TtsTelemetrySnapshot());
 
   final StreamController<WordBoundaryEvent> _wordBoundaryController =
       StreamController<WordBoundaryEvent>.broadcast();
@@ -90,10 +120,12 @@ class AudioPlaybackService {
   }
 
   Future<void> _doInitialize() async {
-    // Listen for audio completion strictly on the main UI thread
     _playerCompleteSubscription = _audioPlayer.onPlayerComplete.listen((_) {
       _onAudioPlaybackComplete();
     });
+    _positionSubscription = _audioPlayer.onPositionChanged.listen(
+      _onPositionChanged,
+    );
 
     final completer = Completer<void>();
 
@@ -103,7 +135,10 @@ class AudioPlaybackService {
 
         final rootToken = RootIsolateToken.instance;
         _toIsolatePort?.send(
-          InitIsolateCommand(_fromIsolatePort.sendPort, rootIsolateToken: rootToken),
+          InitIsolateCommand(
+            _fromIsolatePort.sendPort,
+            rootIsolateToken: rootToken,
+          ),
         );
 
         if (_activeVoice != null) {
@@ -117,6 +152,7 @@ class AudioPlaybackService {
             ConfigureVoiceCommand(
               voice: _activeVoice,
               rootIsolateToken: rootToken,
+              generation: _playbackGeneration,
             ),
           );
         }
@@ -130,34 +166,98 @@ class AudioPlaybackService {
           completer.complete();
         }
       } else if (message is PlayAudioBytesEvent) {
-        playWavBytes(
-          message.wavBytes,
-          sentenceIndex: message.sentenceIndex,
-          durationMs: message.durationMs,
-          words: message.words,
+        if (message.generation != 0 &&
+            message.generation != _playbackGeneration) {
+          return;
+        }
+        _enqueueOrPlayChunk(
+          _ReadyAudioChunk(
+            sentenceIndex: message.sentenceIndex,
+            wavBytes: message.wavBytes,
+            durationMs: message.durationMs,
+            words: message.words,
+            sentenceText: message.sentenceText,
+            startAnchor: message.startAnchor,
+            endAnchor: message.endAnchor,
+          ),
         );
       } else if (message is PrebufferedAudioBytesEvent) {
-        _handlePrebufferedAudio(message);
+        if (message.generation != 0 &&
+            message.generation != _playbackGeneration) {
+          return;
+        }
+        _enqueueOrPlayChunk(
+          _ReadyAudioChunk(
+            sentenceIndex: message.sentenceIndex,
+            wavBytes: message.wavBytes,
+            durationMs: message.durationMs,
+            words: message.words,
+            sentenceText: message.sentenceText,
+            startAnchor: message.startAnchor,
+            endAnchor: message.endAnchor,
+          ),
+          isPrebuffer: true,
+        );
       } else if (message is StateUpdatedEvent) {
-        stateNotifier.value = message.state;
+        if (message.generation != 0 &&
+            message.generation != _playbackGeneration) {
+          return;
+        }
+        _handleWorkerStateUpdate(message.state);
       } else if (message is WordBoundaryEvent) {
-        // Forwarded for optional consumers only; never mutates TtsState so
-        // that word ticks cannot cause UI rebuilds.
+        if (message.generation != 0 &&
+            message.generation != _playbackGeneration) {
+          return;
+        }
         _wordBoundaryController.add(message);
       } else if (message is AudioBufferEvent) {
+        if (message.generation != 0 &&
+            message.generation != _playbackGeneration) {
+          return;
+        }
         _audioBufferController.add(message);
+      } else if (message is TtsTelemetryEvent) {
+        if (!kReleaseMode) {
+          telemetryNotifier.value = TtsTelemetrySnapshot(
+            ttfaMs: message.snapshot.ttfaMs,
+            lastSynthesisMs: message.snapshot.lastSynthesisMs,
+            lastAudioDurationMs: message.snapshot.lastAudioDurationMs,
+            rtf: message.snapshot.rtf,
+            underrunCount: _underrunCount,
+            ringBufferDepth: message.snapshot.ringBufferDepth,
+          );
+          AppLogger.d('[TTS Telemetry] ${telemetryNotifier.value}');
+        }
       } else if (message is PauseAudioEvent) {
+        if (message.generation != 0 &&
+            message.generation != _playbackGeneration) {
+          return;
+        }
         try {
           _audioPlayer.pause();
         } catch (_) {}
       } else if (message is StopAudioEvent) {
+        if (message.generation != 0 &&
+            message.generation != _playbackGeneration) {
+          return;
+        }
         _isAudioPlaying = false;
-        _prebufferedAudio = null;
+        _isWaitingForAudio = false;
+        _activePlayingIndex = null;
+        _activePlayToken++;
+        _clearWordTracking();
+        _prebufferedQueue.clear();
         try {
           _audioPlayer.stop();
         } catch (_) {}
       } else if (message is TtsErrorEvent) {
-        debugPrint('[AudioPlaybackService] TTS Isolate Error: ${message.errorMessage}');
+        debugPrint(
+          '[AudioPlaybackService] TTS Isolate Error: ${message.errorMessage}',
+        );
+        _isAudioPlaying = false;
+        _isWaitingForAudio = false;
+        _activePlayingIndex = null;
+        _clearWordTracking();
         stateNotifier.value = stateNotifier.value.copyWith(
           errorMessage: message.errorMessage,
           playbackState: TtsPlaybackState.stopped,
@@ -166,7 +266,7 @@ class AudioPlaybackService {
     });
 
     _isolate = await Isolate.spawn(
-      TtsIsolateWorker.entryPoint,
+      _workerEntryPoint,
       _fromIsolatePort.sendPort,
     );
 
@@ -174,126 +274,351 @@ class AudioPlaybackService {
     _isInitialized = true;
   }
 
-  Future<File> _getTempWavFile(int sentenceIndex) async {
-    Directory tempDir;
-    try {
-      tempDir = await getTemporaryDirectory();
-    } catch (_) {
-      tempDir = Directory.systemTemp;
+  void _handleWorkerStateUpdate(TtsState workerState) {
+    // During active playback or underrun recovery, AudioPlaybackService owns
+    // sentenceIndex / sentenceText / sentenceAnchors so stale worker state
+    // cannot overwrite or jump ahead of actual audio playback.
+    if (_isAudioPlaying || _isWaitingForAudio) {
+      stateNotifier.value = stateNotifier.value.copyWith(
+        totalSentences: workerState.totalSentences,
+        speechRate: workerState.speechRate,
+        pitch: workerState.pitch,
+        activeVoice: workerState.activeVoice,
+        clearActiveVoice: workerState.activeVoice == null,
+        hasInstalledModels: workerState.hasInstalledModels,
+        errorMessage: workerState.errorMessage,
+      );
+      return;
     }
-    return File('${tempDir.path}/kawi_tts_temp_${sentenceIndex % 2}.wav');
+    stateNotifier.value = workerState;
   }
 
-  void _handlePrebufferedAudio(PrebufferedAudioBytesEvent message) {
-    AppLogger.d('>>> [Kawi TTS] Received prebuffered audio for sentence index ${message.sentenceIndex} (${message.wavBytes.length} bytes) <<<');
-    final fileFuture = () async {
-      try {
-        final tempFile = await _getTempWavFile(message.sentenceIndex);
-        await tempFile.writeAsBytes(message.wavBytes, flush: true);
-        return tempFile.path;
-      } catch (e, st) {
-        AppLogger.e('[AudioPlaybackService] Error caching prebuffered audio: $e', e, st);
-        rethrow;
+  Future<Directory> _getTempRootDir() async {
+    try {
+      return await getTemporaryDirectory();
+    } catch (_) {
+      return Directory.systemTemp;
+    }
+  }
+
+  Future<File> _getTempWavFile(int sentenceIndex, int generation) async {
+    final tempDir = await _getTempRootDir();
+    final genDir = Directory('${tempDir.path}/kawi_tts_g$generation');
+    if (!genDir.existsSync()) {
+      genDir.createSync(recursive: true);
+    }
+    return File('${genDir.path}/kawi_tts_temp_${sentenceIndex % 4}.wav');
+  }
+
+  void _bumpGenerationAndCleanupTempFiles() {
+    _playbackGeneration++;
+    _activePlayToken++;
+    _isAudioPlaying = false;
+    _isWaitingForAudio = false;
+    _activePlayingIndex = null;
+    _prebufferedQueue.clear();
+    _clearWordTracking();
+    unawaited(_cleanupTempFiles(keepGeneration: _playbackGeneration));
+  }
+
+  Future<void> _cleanupTempFiles({int? keepGeneration}) async {
+    try {
+      final tempDir = await _getTempRootDir();
+      if (!tempDir.existsSync()) return;
+      await for (final entity in tempDir.list(followLinks: false)) {
+        final name = entity.path.split(Platform.pathSeparator).last;
+        if (entity is Directory && name.startsWith('kawi_tts_g')) {
+          final genStr = name.substring('kawi_tts_g'.length);
+          final gen = int.tryParse(genStr);
+          if (keepGeneration == null ||
+              (gen != null && gen != keepGeneration)) {
+            try {
+              await entity.delete(recursive: true);
+            } catch (_) {}
+          }
+        } else if (entity is File &&
+            name.startsWith('kawi_tts_temp_') &&
+            name.endsWith('.wav')) {
+          try {
+            await entity.delete();
+          } catch (_) {}
+        }
       }
+    } catch (_) {}
+  }
+
+  void _enqueueOrPlayChunk(_ReadyAudioChunk chunk, {bool isPrebuffer = false}) {
+    if (chunk.wavBytes.isEmpty) {
+      if (!isPrebuffer) {
+        stop();
+      }
+      return;
+    }
+
+    // Drop already-played chunks
+    if (chunk.sentenceIndex < _awaitingSentenceIndex && !_isWaitingForAudio) {
+      return;
+    }
+    if (_isWaitingForAudio && chunk.sentenceIndex < _awaitingSentenceIndex) {
+      return;
+    }
+
+    // If waiting for this exact sentence (startup or underrun recovery), play immediately
+    if (_isWaitingForAudio && chunk.sentenceIndex == _awaitingSentenceIndex) {
+      _prebufferedQueue.remove(chunk.sentenceIndex);
+      unawaited(_startPlayingChunk(chunk));
+      return;
+    }
+
+    // Direct PlayAudioBytesEvent when not currently playing or waiting
+    if (!isPrebuffer && !_isAudioPlaying) {
+      _prebufferedQueue.remove(chunk.sentenceIndex);
+      unawaited(_startPlayingChunk(chunk));
+      return;
+    }
+
+    // Otherwise cache into prebuffer queue (single writer for this sentenceIndex)
+    final gen = _playbackGeneration;
+    final fileFuture = () async {
+      final tempFile = await _getTempWavFile(chunk.sentenceIndex, gen);
+      await tempFile.writeAsBytes(chunk.wavBytes, flush: true);
+      return tempFile.path;
     }();
 
-    _prebufferedAudio = _PrebufferedAudio(
-      sentenceIndex: message.sentenceIndex,
-      wavBytes: message.wavBytes,
-      durationMs: message.durationMs,
+    _prebufferedQueue[chunk.sentenceIndex] = _ReadyAudioChunk(
+      sentenceIndex: chunk.sentenceIndex,
+      wavBytes: chunk.wavBytes,
+      durationMs: chunk.durationMs,
+      words: chunk.words,
+      sentenceText: chunk.sentenceText,
+      startAnchor: chunk.startAnchor,
+      endAnchor: chunk.endAnchor,
       filePathFuture: fileFuture,
     );
   }
 
+  Future<void> _startPlayingChunk(_ReadyAudioChunk chunk) async {
+    final token = ++_activePlayToken;
+    final gen = _playbackGeneration;
+
+    _isWaitingForAudio = false;
+    _activePlayingIndex = chunk.sentenceIndex;
+    _awaitingSentenceIndex = chunk.sentenceIndex + 1;
+
+    // Synchronously update TtsState and reset activeWordNotifier to match this exact chunk
+    _clearWordTracking();
+    final s = currentState;
+    stateNotifier.value = s.copyWith(
+      playbackState: TtsPlaybackState.playing,
+      currentSentenceIndex: chunk.sentenceIndex,
+      currentSentenceText: chunk.sentenceText.isNotEmpty
+          ? chunk.sentenceText
+          : s.currentSentenceText,
+      currentSentenceStartAnchor:
+          chunk.startAnchor ?? s.currentSentenceStartAnchor,
+      currentSentenceEndAnchor: chunk.endAnchor ?? s.currentSentenceEndAnchor,
+      currentWord: '',
+      activeWordStart: 0,
+      activeWordEnd: 0,
+    );
+    _startWordTracking(chunk.words);
+
+    try {
+      final String filePath;
+      if (chunk.filePathFuture != null) {
+        filePath = await chunk.filePathFuture!;
+      } else {
+        final tempFile = await _getTempWavFile(chunk.sentenceIndex, gen);
+        await tempFile.writeAsBytes(chunk.wavBytes, flush: true);
+        filePath = tempFile.path;
+      }
+
+      if (gen != _playbackGeneration || token != _activePlayToken) {
+        return;
+      }
+
+      _isAudioPlaying = true;
+      await _audioPlayer.play(DeviceFileSource(filePath));
+    } catch (e, st) {
+      AppLogger.e('[AudioPlaybackService] AudioPlayer.play: $e', e, st);
+      if (gen == _playbackGeneration && token == _activePlayToken) {
+        _isAudioPlaying = false;
+        stop();
+      }
+    }
+  }
+
   /// Plays synthesized WAV bytes on the main thread via AudioPlayer.
-  ///
-  /// [words] is accepted for API compatibility with the isolate protocol but
-  /// is not used: highlighting is sentence-level only.
   Future<void> playWavBytes(
     Uint8List wavBytes, {
     int sentenceIndex = 0,
     int durationMs = 0,
     List<SentenceWord> words = const [],
+    String sentenceText = '',
+    ReadingAnchor? startAnchor,
+    ReadingAnchor? endAnchor,
   }) async {
-    final currentIndex = sentenceIndex;
-    AppLogger.d('[Kawi TTS] Received ${wavBytes.length} bytes for sentence index $currentIndex');
-
+    AppLogger.d(
+      '[Kawi TTS] Received ${wavBytes.length} bytes for sentence index $sentenceIndex',
+    );
     if (wavBytes.isEmpty) {
-      AppLogger.e('[Kawi TTS] Error: audio bytes are empty for sentence index $currentIndex');
+      AppLogger.e(
+        '[Kawi TTS] Error: audio bytes are empty for sentence index $sentenceIndex',
+      );
       _isAudioPlaying = false;
       stop();
       return;
     }
 
-    if (_prebufferedAudio?.sentenceIndex == currentIndex) {
-      _prebufferedAudio = null;
-    }
+    _prebufferedQueue.remove(sentenceIndex);
+    await _startPlayingChunk(
+      _ReadyAudioChunk(
+        sentenceIndex: sentenceIndex,
+        wavBytes: wavBytes,
+        durationMs: durationMs,
+        words: words,
+        sentenceText: sentenceText,
+        startAnchor: startAnchor,
+        endAnchor: endAnchor,
+      ),
+    );
+  }
 
-    _setActiveSentence(currentIndex);
-
-    _isAudioPlaying = true;
-    try {
-      final tempFile = await _getTempWavFile(currentIndex);
-      await tempFile.writeAsBytes(wavBytes, flush: true);
-      await _audioPlayer.play(DeviceFileSource(tempFile.path));
-    } catch (e, st) {
-      AppLogger.e('[AudioPlaybackService] AudioPlayer.play: $e', e, st);
-      _isAudioPlaying = false;
-      stop();
+  void _startWordTracking(List<SentenceWord> words) {
+    _activeWords = words;
+    _activeWordIndex = -1;
+    if (words.isNotEmpty) {
+      _emitWordHighlight(0);
+    } else {
+      activeWordNotifier.value = null;
     }
   }
 
-  /// Emits a state update only when the active sentence actually changes.
-  void _setActiveSentence(int sentenceIndex) {
-    final s = currentState;
-    if (s.currentSentenceIndex == sentenceIndex &&
-        s.currentWord.isEmpty &&
-        s.activeWordStart == 0 &&
-        s.activeWordEnd == 0) {
-      return;
+  void _clearWordTracking() {
+    _activeWords = const [];
+    _activeWordIndex = -1;
+    activeWordNotifier.value = null;
+  }
+
+  void _onPositionChanged(Duration position) {
+    if (!_isAudioPlaying || _activeWords.isEmpty) return;
+    final posMs = position.inMilliseconds;
+
+    var low = 0;
+    var high = _activeWords.length - 1;
+    var found = -1;
+    while (low <= high) {
+      final mid = (low + high) >> 1;
+      final w = _activeWords[mid];
+      if (posMs < w.startMs) {
+        high = mid - 1;
+      } else if (posMs >= w.endMs) {
+        low = mid + 1;
+      } else {
+        found = mid;
+        break;
+      }
     }
-    stateNotifier.value = s.copyWith(
-      currentSentenceIndex: sentenceIndex,
-      currentWord: '',
-      activeWordStart: 0,
-      activeWordEnd: 0,
+    if (found != -1 && found != _activeWordIndex) {
+      _emitWordHighlight(found);
+    }
+  }
+
+  void _emitWordHighlight(int wordIndex) {
+    if (wordIndex < 0 || wordIndex >= _activeWords.length) return;
+    _activeWordIndex = wordIndex;
+    final w = _activeWords[wordIndex];
+    final anchor = currentState.currentSentenceStartAnchor;
+
+    if (anchor != null && w.origStart >= 0 && w.origEnd > w.origStart) {
+      activeWordNotifier.value = ActiveWordHighlight(
+        chapterIndex: anchor.chapterIndex,
+        paragraphIndex: anchor.paragraphIndex,
+        charStart: w.origStart,
+        charEnd: w.origEnd,
+        sentenceIndex: currentState.currentSentenceIndex,
+        word: w.word,
+      );
+    }
+    _wordBoundaryController.add(
+      WordBoundaryEvent(
+        sentenceIndex: currentState.currentSentenceIndex,
+        word: w.word,
+        start: w.start,
+        end: w.end,
+        generation: _playbackGeneration,
+      ),
     );
   }
 
   Future<void> _onAudioPlaybackComplete() async {
     if (!_isAudioPlaying) return;
+    _isAudioPlaying = false;
 
-    final nextIndex = currentState.currentSentenceIndex + 1;
-    if (_prebufferedAudio != null && _prebufferedAudio!.sentenceIndex == nextIndex) {
-      final pre = _prebufferedAudio!;
-      _prebufferedAudio = null;
-      AppLogger.d('>>> [Kawi TTS] Instant zero-gap transition to pre-buffered sentence index $nextIndex <<<');
+    final completedIndex =
+        _activePlayingIndex ?? currentState.currentSentenceIndex;
+    final nextIndex = completedIndex + 1;
 
-      _isAudioPlaying = true;
-      _setActiveSentence(pre.sentenceIndex);
+    if (currentState.totalSentences > 0 &&
+        nextIndex >= currentState.totalSentences) {
+      _activePlayingIndex = null;
+      _isWaitingForAudio = false;
+      _clearWordTracking();
+      stateNotifier.value = currentState.copyWith(
+        playbackState: TtsPlaybackState.completed,
+        currentWord: '',
+        activeWordStart: 0,
+        activeWordEnd: 0,
+      );
+      _sendCommand(
+        UtteranceCompletedCommand(
+          nextIndex: nextIndex,
+          generation: _playbackGeneration,
+        ),
+      );
+      return;
+    }
 
-      try {
-        final filePath = await pre.filePathFuture;
-        if (!_isAudioPlaying) return;
-        await _audioPlayer.play(DeviceFileSource(filePath));
-      } catch (e, st) {
-        AppLogger.e('[AudioPlaybackService] AudioPlayer.play prebuffered: $e', e, st);
-        _isAudioPlaying = false;
-        stop();
-        return;
-      }
-
-      _sendCommand(const UtteranceCompletedCommand(alreadyPlaying: true));
+    final pre = _prebufferedQueue.remove(nextIndex);
+    if (pre != null) {
+      AppLogger.d(
+        '>>> [Kawi TTS] Instant zero-gap transition to pre-buffered sentence index $nextIndex <<<',
+      );
+      _sendCommand(
+        UtteranceCompletedCommand(
+          alreadyPlaying: true,
+          nextIndex: nextIndex,
+          generation: _playbackGeneration,
+        ),
+      );
+      await _startPlayingChunk(pre);
     } else {
-      _isAudioPlaying = false;
-      _sendCommand(const UtteranceCompletedCommand());
+      if (!kReleaseMode && currentState.totalSentences > nextIndex) {
+        _underrunCount++;
+      }
+      _activePlayingIndex = null;
+      _isWaitingForAudio = true;
+      _awaitingSentenceIndex = nextIndex;
+      _clearWordTracking();
+      _sendCommand(
+        UtteranceCompletedCommand(
+          nextIndex: nextIndex,
+          generation: _playbackGeneration,
+        ),
+      );
     }
   }
 
   /// Sets the active voice model and informs the isolate.
-  void setActiveVoice(TtsVoiceModel? voice, {bool initializeImmediately = false}) {
-    AppLogger.d('>>> [Kawi TTS] setActiveVoice called (voice: ${voice?.name}, engine: ${voice?.engineType}, installed: ${voice?.isInstalled}, initImmediately: $initializeImmediately) <<<');
+  void setActiveVoice(
+    TtsVoiceModel? voice, {
+    bool initializeImmediately = false,
+  }) {
+    AppLogger.d(
+      '>>> [Kawi TTS] setActiveVoice called (voice: ${voice?.name}, engine: ${voice?.engineType}, installed: ${voice?.isInstalled}, initImmediately: $initializeImmediately) <<<',
+    );
     _activeVoice = voice;
+    _bumpGenerationAndCleanupTempFiles();
     stateNotifier.value = stateNotifier.value.copyWith(
       activeVoice: voice,
       hasInstalledModels: voice != null,
@@ -304,17 +629,41 @@ class AudioPlaybackService {
         voice: voice,
         rootIsolateToken: RootIsolateToken.instance,
         initializeImmediately: initializeImmediately,
+        generation: _playbackGeneration,
       ),
     );
   }
 
   /// Loads text into the worker queue, replacing soft line breaks within paragraphs.
   void loadText(String text, {int startSentenceIndex = 0}) {
-    _prebufferedAudio = null;
+    _bumpGenerationAndCleanupTempFiles();
+    _awaitingSentenceIndex = startSentenceIndex;
     final normalized = TtsTextNormalizer.normalizeParagraphWhitespace(text);
-    AppLogger.d('[Kawi TTS] loadText called with ${normalized.length} chars (startSentenceIndex: $startSentenceIndex)');
+    AppLogger.d(
+      '[Kawi TTS] loadText called with ${normalized.length} chars (startSentenceIndex: $startSentenceIndex)',
+    );
     _sendCommand(
-      LoadTextCommand(normalized, startSentenceIndex: startSentenceIndex),
+      LoadTextCommand(
+        normalized,
+        startSentenceIndex: startSentenceIndex,
+        generation: _playbackGeneration,
+      ),
+    );
+  }
+
+  /// Loads pre-segmented anchor-aware chunks into the worker queue.
+  void loadChunks(List<SentenceChunk> chunks, {int startSentenceIndex = 0}) {
+    _bumpGenerationAndCleanupTempFiles();
+    _awaitingSentenceIndex = startSentenceIndex;
+    AppLogger.d(
+      '[Kawi TTS] loadChunks called with ${chunks.length} chunks (startSentenceIndex: $startSentenceIndex)',
+    );
+    _sendCommand(
+      LoadChunksCommand(
+        chunks,
+        startSentenceIndex: startSentenceIndex,
+        generation: _playbackGeneration,
+      ),
     );
   }
 
@@ -324,15 +673,22 @@ class AudioPlaybackService {
     play();
   }
 
+  /// Loads anchor-aware chunks and immediately starts playback.
+  void speakChunks(List<SentenceChunk> chunks, {int startSentenceIndex = 0}) {
+    loadChunks(chunks, startSentenceIndex: startSentenceIndex);
+    play();
+  }
+
   /// Starts or resumes playback.
-  ///
-  /// Zero-Model state guarantee: If no voice is available,
-  /// this is a safe no-op that updates the error message without crashing.
   void play() {
     initialize();
-    AppLogger.d('[Kawi TTS] play called (hasVoice: ${_activeVoice != null}, isPaused: ${currentState.isPaused})');
+    AppLogger.d(
+      '[Kawi TTS] play called (hasVoice: ${_activeVoice != null}, isPaused: ${currentState.isPaused})',
+    );
     if (_activeVoice == null && !currentState.hasInstalledModels) {
-      AppLogger.w('[AudioPlaybackService] Play aborted: No TTS engine downloaded.');
+      AppLogger.w(
+        '[AudioPlaybackService] Play aborted: No TTS engine downloaded.',
+      );
       stateNotifier.value = stateNotifier.value.copyWith(
         errorMessage: 'No TTS engine downloaded.',
         playbackState: TtsPlaybackState.stopped,
@@ -341,72 +697,99 @@ class AudioPlaybackService {
     }
 
     if (currentState.isPaused) {
+      _isAudioPlaying = true;
       try {
         _audioPlayer.resume();
       } catch (_) {}
+    } else if (!_isAudioPlaying) {
+      _isWaitingForAudio = true;
+      _awaitingSentenceIndex = currentState.currentSentenceIndex;
     }
 
-    _sendCommand(const PlayCommand());
+    _sendCommand(PlayCommand(generation: _playbackGeneration));
   }
 
   /// Pauses playback on the main thread and instructs the isolate.
   void pause() {
+    _isAudioPlaying = false;
+    _isWaitingForAudio = false;
     try {
       _audioPlayer.pause();
     } catch (_) {}
-    _sendCommand(const PauseCommand());
+    _sendCommand(PauseCommand(generation: _playbackGeneration));
   }
 
   /// Stops playback on the main thread and instructs the isolate.
   void stop() {
-    _isAudioPlaying = false;
-    _prebufferedAudio = null;
+    _bumpGenerationAndCleanupTempFiles();
+    _awaitingSentenceIndex = 0;
     try {
       _audioPlayer.stop();
     } catch (_) {}
-    _sendCommand(const StopCommand());
+    _sendCommand(StopCommand(generation: _playbackGeneration));
   }
 
   /// Advances to the next sentence chunk.
   void nextSentence() {
-    _isAudioPlaying = false;
-    _prebufferedAudio = null;
+    _bumpGenerationAndCleanupTempFiles();
+    final target = (currentState.currentSentenceIndex + 1).clamp(
+      0,
+      currentState.totalSentences > 0 ? currentState.totalSentences - 1 : 0,
+    );
+    _awaitingSentenceIndex = target;
+    if (currentState.isPlaying) {
+      _isWaitingForAudio = true;
+    }
     try {
       _audioPlayer.stop();
     } catch (_) {}
-    _sendCommand(const NextSentenceCommand());
+    _sendCommand(NextSentenceCommand(generation: _playbackGeneration));
   }
 
   /// Rewinds to the previous sentence chunk.
   void previousSentence() {
-    _isAudioPlaying = false;
-    _prebufferedAudio = null;
+    _bumpGenerationAndCleanupTempFiles();
+    final target = (currentState.currentSentenceIndex - 1).clamp(
+      0,
+      currentState.totalSentences > 0 ? currentState.totalSentences - 1 : 0,
+    );
+    _awaitingSentenceIndex = target;
+    if (currentState.isPlaying) {
+      _isWaitingForAudio = true;
+    }
     try {
       _audioPlayer.stop();
     } catch (_) {}
-    _sendCommand(const PreviousSentenceCommand());
+    _sendCommand(PreviousSentenceCommand(generation: _playbackGeneration));
   }
 
   /// Seeks to a specific sentence chunk by index.
   void seekSentence(int sentenceIndex) {
-    _isAudioPlaying = false;
-    _prebufferedAudio = null;
+    _bumpGenerationAndCleanupTempFiles();
+    _awaitingSentenceIndex = sentenceIndex;
+    if (currentState.isPlaying) {
+      _isWaitingForAudio = true;
+    }
     try {
       _audioPlayer.stop();
     } catch (_) {}
-    _sendCommand(SeekSentenceCommand(sentenceIndex));
+    _sendCommand(
+      SeekSentenceCommand(sentenceIndex, generation: _playbackGeneration),
+    );
   }
 
   /// Adjusts speech rate (0.5 to 2.0).
   void setSpeechRate(double rate) {
-    _prebufferedAudio = null;
-    _sendCommand(SetRateCommand(rate));
+    _bumpGenerationAndCleanupTempFiles();
+    _awaitingSentenceIndex = currentState.currentSentenceIndex;
+    _sendCommand(SetRateCommand(rate, generation: _playbackGeneration));
   }
 
   /// Adjusts pitch (0.5 to 2.0).
   void setPitch(double pitch) {
-    _prebufferedAudio = null;
-    _sendCommand(SetPitchCommand(pitch));
+    _bumpGenerationAndCleanupTempFiles();
+    _awaitingSentenceIndex = currentState.currentSentenceIndex;
+    _sendCommand(SetPitchCommand(pitch, generation: _playbackGeneration));
   }
 
   /// Cleans up player resources and isolates.
@@ -414,19 +797,27 @@ class AudioPlaybackService {
     _initFuture = null;
     _isInitialized = false;
     _isAudioPlaying = false;
-    _prebufferedAudio = null;
+    _isWaitingForAudio = false;
+    _activePlayingIndex = null;
+    _prebufferedQueue.clear();
+    _clearWordTracking();
     _playerCompleteSubscription?.cancel();
     _playerCompleteSubscription = null;
+    _positionSubscription?.cancel();
+    _positionSubscription = null;
     try {
       _audioPlayer.stop();
       _audioPlayer.dispose();
     } catch (_) {}
+    unawaited(_cleanupTempFiles());
     _sendCommand(const DisposeCommand());
     _fromIsolatePort.close();
     _isolate?.kill(priority: Isolate.immediate);
     _isolate = null;
     _wordBoundaryController.close();
     _audioBufferController.close();
+    activeWordNotifier.dispose();
+    telemetryNotifier.dispose();
     stateNotifier.dispose();
   }
 }

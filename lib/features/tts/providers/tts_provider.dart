@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/utils/logger.dart';
@@ -35,7 +36,16 @@ class TtsStateNotifier extends Notifier<TtsState> {
 
   void loadText(String text, {int startSentenceIndex = 0}) {
     AppLogger.d('>>> [TTS NOTIFIER] loadText (${text.length} chars) <<<');
-    ref.read(ttsServiceProvider).loadText(text, startSentenceIndex: startSentenceIndex);
+    ref
+        .read(ttsServiceProvider)
+        .loadText(text, startSentenceIndex: startSentenceIndex);
+  }
+
+  void loadChunks(List<SentenceChunk> chunks, {int startSentenceIndex = 0}) {
+    AppLogger.d('>>> [TTS NOTIFIER] loadChunks (${chunks.length} chunks) <<<');
+    ref
+        .read(ttsServiceProvider)
+        .loadChunks(chunks, startSentenceIndex: startSentenceIndex);
   }
 
   void speak(String text, {int startSentenceIndex = 0}) {
@@ -44,7 +54,22 @@ class TtsStateNotifier extends Notifier<TtsState> {
     if (activeVoice != null) {
       ref.read(ttsServiceProvider).setActiveVoice(activeVoice);
     }
-    ref.read(ttsServiceProvider).speak(text, startSentenceIndex: startSentenceIndex);
+    ref
+        .read(ttsServiceProvider)
+        .speak(text, startSentenceIndex: startSentenceIndex);
+  }
+
+  void speakChunks(List<SentenceChunk> chunks, {int startSentenceIndex = 0}) {
+    AppLogger.d(
+      '>>> [TTS NOTIFIER] speakChunks (${chunks.length} chunks, start: $startSentenceIndex) <<<',
+    );
+    final activeVoice = ref.read(voiceManagerProvider).activeVoice;
+    if (activeVoice != null) {
+      ref.read(ttsServiceProvider).setActiveVoice(activeVoice);
+    }
+    ref
+        .read(ttsServiceProvider)
+        .speakChunks(chunks, startSentenceIndex: startSentenceIndex);
   }
 
   void play() {
@@ -98,7 +123,15 @@ final ttsNotifierProvider = ttsStateProvider;
 final ttsProvider = ttsStateProvider;
 
 /// Stream provider for word boundary events for fine-grained highlighting.
-final ttsWordBoundaryProvider = StreamProvider.autoDispose<WordBoundaryEvent>((ref) {
+final ttsWordBoundaryProvider = StreamProvider.autoDispose<WordBoundaryEvent>((
+  ref,
+) {
   final service = ref.watch(ttsServiceProvider);
   return service.wordBoundaryStream;
 });
+
+/// Listenable exposing the active spoken word anchor without rebuilding unrelated widgets.
+final ttsActiveWordListenableProvider =
+    Provider<ValueListenable<ActiveWordHighlight?>>((ref) {
+      return ref.watch(ttsServiceProvider).activeWordNotifier;
+    });

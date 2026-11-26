@@ -7,7 +7,9 @@ import 'package:kawi/features/tts/services/voice_manager_service.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
 class MockPathProviderPlatform extends PathProviderPlatform {
-  final Directory _tempDir = Directory.systemTemp.createTempSync('kawi_tts_test_');
+  final Directory _tempDir = Directory.systemTemp.createTempSync(
+    'kawi_tts_test_',
+  );
 
   @override
   Future<String?> getApplicationDocumentsPath() async => _tempDir.path;
@@ -91,26 +93,29 @@ void main() {
       expect(bridge.isInitialized, isFalse);
     });
 
-    test('speak with empty text delegates and invokes onDone immediately', () async {
-      final bridge = KokoroEngineBridge();
-      const voice = TtsVoiceModel(
-        id: 'kokoro-default',
-        name: 'Kokoro - Default (af)',
-        engineType: TtsEngineType.kokoro,
-      );
-      await bridge.initialize(voice: voice);
+    test(
+      'speak with empty text delegates and invokes onDone immediately',
+      () async {
+        final bridge = KokoroEngineBridge();
+        const voice = TtsVoiceModel(
+          id: 'kokoro-default',
+          name: 'Kokoro - Default (af)',
+          engineType: TtsEngineType.kokoro,
+        );
+        await bridge.initialize(voice: voice);
 
-      var doneCalled = false;
-      await bridge.speak(
-        '   ',
-        onWordBoundary: (_, _, _) {},
-        onDone: () {
-          doneCalled = true;
-        },
-      );
+        var doneCalled = false;
+        await bridge.speak(
+          '   ',
+          onWordBoundary: (_, _, _) {},
+          onDone: () {
+            doneCalled = true;
+          },
+        );
 
-      expect(doneCalled, isTrue);
-    });
+        expect(doneCalled, isTrue);
+      },
+    );
 
     test('when Kokoro is unsupported, VoiceManagerService marks Kokoro voices as not installed', () async {
       KokoroEngineBridge.isKokoroSupported = false;
@@ -118,11 +123,48 @@ void main() {
       final service = VoiceManagerService();
       final voices = await service.loadAllVoices();
 
-      final kokoroVoices = voices.where((v) => v.engineType == TtsEngineType.kokoro);
+      final kokoroVoices = voices.where(
+        (v) => v.engineType == TtsEngineType.kokoro,
+      );
       for (final kv in kokoroVoices) {
         expect(kv.isInstalled, isFalse);
         expect(kv.description, contains('Piper fallback active'));
       }
+    });
+
+    test('phonemizePreservingPunctuation keeps comma attached to "self," and preserves abbreviations', () {
+      const sentence =
+          'It was the morning after my encounter with the man who claimed to be my future self, and I hadn\'t slept a wink.';
+
+      final segmentsSeen = <String>[];
+      final ipa = KokoroEngineBridge.phonemizePreservingPunctuation(sentence, (
+        seg,
+      ) {
+        segmentsSeen.add(seg);
+        return seg
+            .toLowerCase()
+            .replaceAll('future', 'fjˈuːtʃɚ')
+            .replaceAll('self', 'sˈɛlf')
+            .replaceAll('wink', 'wˈɪŋk');
+      });
+
+      expect(segmentsSeen.length, equals(2));
+      expect(segmentsSeen[0], endsWith('future self'));
+      expect(segmentsSeen[1], startsWith('and'));
+      expect(ipa, contains('fjˈuːtʃɚ sˈɛlf, and'));
+      expect(ipa, isNot(contains('fjˈuːtʃɚ,')));
+      expect(ipa, endsWith('wˈɪŋk.'));
+
+      final abbrevSegments = <String>[];
+      final abbrevIpa = KokoroEngineBridge.phonemizePreservingPunctuation(
+        'Dr. Smith arrived, and left.',
+        (seg) {
+          abbrevSegments.add(seg);
+          return seg.toLowerCase();
+        },
+      );
+      expect(abbrevSegments, equals(['Dr. Smith arrived', 'and left']));
+      expect(abbrevIpa, equals('dr. smith arrived, and left.'));
     });
   });
 }
