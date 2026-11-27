@@ -65,7 +65,9 @@ class MockTtsNotifier extends TtsStateNotifier {
   void nextSentence() {
     nextCalled = true;
     if (state.currentSentenceIndex + 1 < state.totalSentences) {
-      state = state.copyWith(currentSentenceIndex: state.currentSentenceIndex + 1);
+      state = state.copyWith(
+        currentSentenceIndex: state.currentSentenceIndex + 1,
+      );
     }
   }
 
@@ -73,7 +75,9 @@ class MockTtsNotifier extends TtsStateNotifier {
   void previousSentence() {
     prevCalled = true;
     if (state.currentSentenceIndex > 0) {
-      state = state.copyWith(currentSentenceIndex: state.currentSentenceIndex - 1);
+      state = state.copyWith(
+        currentSentenceIndex: state.currentSentenceIndex - 1,
+      );
     }
   }
 
@@ -82,7 +86,10 @@ class MockTtsNotifier extends TtsStateNotifier {
     seekCalled = true;
     seekSentenceIndex = index;
     state = state.copyWith(
-      currentSentenceIndex: index.clamp(0, state.totalSentences > 0 ? state.totalSentences - 1 : 0),
+      currentSentenceIndex: index.clamp(
+        0,
+        state.totalSentences > 0 ? state.totalSentences - 1 : 0,
+      ),
       activeWordStart: 0,
       activeWordEnd: 0,
     );
@@ -174,12 +181,10 @@ void main() {
   }
 
   group('TTS Desktop Keyboard Shortcuts', () {
-    testWidgets('Ctrl + Space and media keys toggle TTS playback state', (tester) async {
-      final mockNotifier = MockTtsNotifier(
-        const TtsState(
-          totalSentences: 3,
-        ),
-      );
+    testWidgets('Ctrl + Space and media keys toggle TTS playback state', (
+      tester,
+    ) async {
+      final mockNotifier = MockTtsNotifier(const TtsState(totalSentences: 3));
 
       final container = ProviderContainer(
         overrides: [
@@ -251,7 +256,9 @@ void main() {
       expect(mockNotifier.playCalled, isTrue);
     });
 
-    testWidgets('Alt + Arrow keys skip forward and backward in TTS segments', (tester) async {
+    testWidgets('Alt + Arrow keys skip forward and backward in TTS segments', (
+      tester,
+    ) async {
       final mockNotifier = MockTtsNotifier(
         const TtsState(
           playbackState: TtsPlaybackState.playing,
@@ -317,7 +324,10 @@ void main() {
       expect(mockNotifier.state.currentSentenceIndex, 1);
 
       // Simulate sentence 1 underway (active word offset > 0)
-      mockNotifier.state = mockNotifier.state.copyWith(activeWordStart: 5, activeWordEnd: 10);
+      mockNotifier.state = mockNotifier.state.copyWith(
+        activeWordStart: 5,
+        activeWordEnd: 10,
+      );
       mockNotifier.prevCalled = false;
       mockNotifier.seekCalled = false;
 
@@ -343,227 +353,237 @@ void main() {
       expect(mockNotifier.state.currentSentenceIndex, 0);
     });
 
-    testWidgets('Space navigates forward and Shift + Space navigates backward with page turn animation', (tester) async {
-      final container = ProviderContainer(
-        overrides: [
-          databaseProvider.overrideWithValue(db),
-          hasInstalledTtsModelsProvider.overrideWithValue(true),
-          chapterPagesProvider.overrideWith((ref, arg) async => epubChunks),
-          documentChapterNodesProvider.overrideWith(
-            (ref, arg) async => epubChunks.map((p) => p.nodes.first).toList(),
-          ),
-          readerSettingsProvider.overrideWith(
-            () => _TestReaderSettingsNotifier(
-              const ReaderSettings(
-                mode: ReadingMode.paginated,
-                fontSize: 16.0,
-                lineHeight: 1.5,
+    testWidgets(
+      'Space navigates forward and Shift + Space navigates backward with page turn animation',
+      (tester) async {
+        final container = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            hasInstalledTtsModelsProvider.overrideWithValue(true),
+            chapterPagesProvider.overrideWith((ref, arg) async => epubChunks),
+            documentChapterNodesProvider.overrideWith(
+              (ref, arg) async => epubChunks.map((p) => p.nodes.first).toList(),
+            ),
+            readerSettingsProvider.overrideWith(
+              () => _TestReaderSettingsNotifier(
+                const ReaderSettings(
+                  mode: ReadingMode.paginated,
+                  fontSize: 16.0,
+                  lineHeight: 1.5,
+                ),
               ),
             ),
-          ),
-        ],
-      );
-      addTearDown(container.dispose);
+          ],
+        );
+        addTearDown(container.dispose);
 
-      await tester.pumpWidget(
-        _createTestApp(container: container, document: testEpubDoc),
-      );
-      await tester.pumpAndSettle();
+        await tester.pumpWidget(
+          _createTestApp(container: container, document: testEpubDoc),
+        );
+        await tester.pumpAndSettle();
 
-      expect(find.text('Page 1 of 3'), findsOneWidget);
+        expect(find.text('Page 1 of 3'), findsOneWidget);
 
-      // Press plain Space: animates to Page 2
-      await tester.sendKeyEvent(LogicalKeyboardKey.space);
-      await tester.pumpAndSettle();
+        // Press plain Space: animates to Page 2
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.pumpAndSettle();
 
-      expect(find.text('Page 2 of 3'), findsOneWidget);
+        expect(find.text('Page 2 of 3'), findsOneWidget);
 
-      // Press Shift + Space: animates back to Page 1
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
-      await tester.sendKeyEvent(LogicalKeyboardKey.space);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
-      await tester.pumpAndSettle();
+        // Press Shift + Space: animates back to Page 1
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.pumpAndSettle();
 
-      expect(find.text('Page 1 of 3'), findsOneWidget);
-    });
+        expect(find.text('Page 1 of 3'), findsOneWidget);
+      },
+    );
 
-    testWidgets('Standard Left and Right arrow keys without Alt turn pages without TTS interference', (tester) async {
-      final container = ProviderContainer(
-        overrides: [
-          databaseProvider.overrideWithValue(db),
-          hasInstalledTtsModelsProvider.overrideWithValue(true),
-          chapterPagesProvider.overrideWith((ref, arg) async => epubChunks),
-          documentChapterNodesProvider.overrideWith(
-            (ref, arg) async => epubChunks.map((p) => p.nodes.first).toList(),
-          ),
-          readerSettingsProvider.overrideWith(
-            () => _TestReaderSettingsNotifier(
-              const ReaderSettings(
-                mode: ReadingMode.paginated,
-                fontSize: 16.0,
-                lineHeight: 1.5,
+    testWidgets(
+      'Standard Left and Right arrow keys without Alt turn pages without TTS interference',
+      (tester) async {
+        final container = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            hasInstalledTtsModelsProvider.overrideWithValue(true),
+            chapterPagesProvider.overrideWith((ref, arg) async => epubChunks),
+            documentChapterNodesProvider.overrideWith(
+              (ref, arg) async => epubChunks.map((p) => p.nodes.first).toList(),
+            ),
+            readerSettingsProvider.overrideWith(
+              () => _TestReaderSettingsNotifier(
+                const ReaderSettings(
+                  mode: ReadingMode.paginated,
+                  fontSize: 16.0,
+                  lineHeight: 1.5,
+                ),
               ),
             ),
-          ),
-        ],
-      );
-      addTearDown(container.dispose);
+          ],
+        );
+        addTearDown(container.dispose);
 
-      await tester.pumpWidget(
-        _createTestApp(container: container, document: testEpubDoc),
-      );
-      await tester.pumpAndSettle();
+        await tester.pumpWidget(
+          _createTestApp(container: container, document: testEpubDoc),
+        );
+        await tester.pumpAndSettle();
 
-      expect(find.text('Page 1 of 3'), findsOneWidget);
+        expect(find.text('Page 1 of 3'), findsOneWidget);
 
-      // Press Right Arrow without Alt: turns page forward to Page 2
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
-      await tester.pumpAndSettle();
+        // Press Right Arrow without Alt: turns page forward to Page 2
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pumpAndSettle();
 
-      expect(find.text('Page 2 of 3'), findsOneWidget);
+        expect(find.text('Page 2 of 3'), findsOneWidget);
 
-      // Press Left Arrow without Alt: turns page back to Page 1
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
-      await tester.pumpAndSettle();
+        // Press Left Arrow without Alt: turns page back to Page 1
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pumpAndSettle();
 
-      expect(find.text('Page 1 of 3'), findsOneWidget);
-    });
+        expect(find.text('Page 1 of 3'), findsOneWidget);
+      },
+    );
 
-    testWidgets('Shortcuts work reliably regardless of which child widget holds focus', (tester) async {
-      final mockNotifier = MockTtsNotifier(
-        const TtsState(
-          totalSentences: 3,
-        ),
-      );
+    testWidgets(
+      'Shortcuts work reliably regardless of which child widget holds focus',
+      (tester) async {
+        final mockNotifier = MockTtsNotifier(const TtsState(totalSentences: 3));
 
-      final container = ProviderContainer(
-        overrides: [
-          databaseProvider.overrideWithValue(db),
-          hasInstalledTtsModelsProvider.overrideWithValue(true),
-          ttsStateProvider.overrideWith(() => mockNotifier),
-          chapterPagesProvider.overrideWith((ref, arg) async => epubChunks),
-          documentChapterNodesProvider.overrideWith(
-            (ref, arg) async => epubChunks.map((p) => p.nodes.first).toList(),
-          ),
-          readerSettingsProvider.overrideWith(
-            () => _TestReaderSettingsNotifier(
-              const ReaderSettings(
-                mode: ReadingMode.paginated,
-                fontSize: 16.0,
-                lineHeight: 1.5,
+        final container = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            hasInstalledTtsModelsProvider.overrideWithValue(true),
+            ttsStateProvider.overrideWith(() => mockNotifier),
+            chapterPagesProvider.overrideWith((ref, arg) async => epubChunks),
+            documentChapterNodesProvider.overrideWith(
+              (ref, arg) async => epubChunks.map((p) => p.nodes.first).toList(),
+            ),
+            readerSettingsProvider.overrideWith(
+              () => _TestReaderSettingsNotifier(
+                const ReaderSettings(
+                  mode: ReadingMode.paginated,
+                  fontSize: 16.0,
+                  lineHeight: 1.5,
+                ),
               ),
             ),
-          ),
-        ],
-      );
-      addTearDown(container.dispose);
+          ],
+        );
+        addTearDown(container.dispose);
 
-      await tester.pumpWidget(
-        _createTestApp(container: container, document: testEpubDoc),
-      );
-      await tester.pumpAndSettle();
+        await tester.pumpWidget(
+          _createTestApp(container: container, document: testEpubDoc),
+        );
+        await tester.pumpAndSettle();
 
-      // Explicitly focus a different child widget (e.g. top bar button)
-      final settingsButton = find.byTooltip('Reader Settings');
-      expect(settingsButton, findsOneWidget);
-      Focus.of(tester.element(settingsButton)).requestFocus();
-      await tester.pump();
+        // Explicitly focus a different child widget (e.g. top bar button)
+        final settingsButton = find.byTooltip('Settings');
+        expect(settingsButton, findsOneWidget);
+        Focus.of(tester.element(settingsButton)).requestFocus();
+        await tester.pump();
 
-      // Press Right Arrow: Should turn page forward to Page 2 via reader shortcuts
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
-      await tester.pumpAndSettle();
+        // Press Right Arrow: Should turn page forward to Page 2 via reader shortcuts
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pumpAndSettle();
 
-      expect(find.text('Page 2 of 3'), findsOneWidget);
+        expect(find.text('Page 2 of 3'), findsOneWidget);
 
-      // Press Ctrl + Space: Should toggle TTS playback even while that focus node is active
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-      await tester.sendKeyEvent(LogicalKeyboardKey.space);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
-      await tester.pumpAndSettle();
+        // Press Ctrl + Space: Should toggle TTS playback even while that focus node is active
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await tester.pumpAndSettle();
 
-      expect(mockNotifier.playCalled, isTrue);
-    });
+        expect(mockNotifier.playCalled, isTrue);
+      },
+    );
   });
 
   group('Trackpad / Touchpad Horizontal Swipe Navigation', () {
-    testWidgets('Swipe left (dx > 0) navigates to next page and swipe right (dx < 0) navigates to previous page in EPUB', (tester) async {
-      final container = ProviderContainer(
-        overrides: [
-          databaseProvider.overrideWithValue(db),
-          hasInstalledTtsModelsProvider.overrideWithValue(true),
-          chapterPagesProvider.overrideWith((ref, arg) async => epubChunks),
-          documentChapterNodesProvider.overrideWith(
-            (ref, arg) async => epubChunks.map((p) => p.nodes.first).toList(),
-          ),
-          readerSettingsProvider.overrideWith(
-            () => _TestReaderSettingsNotifier(
-              const ReaderSettings(
-                mode: ReadingMode.paginated,
-                fontSize: 16.0,
-                lineHeight: 1.5,
+    testWidgets(
+      'Swipe left (dx > 0) navigates to next page and swipe right (dx < 0) navigates to previous page in EPUB',
+      (tester) async {
+        final container = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            hasInstalledTtsModelsProvider.overrideWithValue(true),
+            chapterPagesProvider.overrideWith((ref, arg) async => epubChunks),
+            documentChapterNodesProvider.overrideWith(
+              (ref, arg) async => epubChunks.map((p) => p.nodes.first).toList(),
+            ),
+            readerSettingsProvider.overrideWith(
+              () => _TestReaderSettingsNotifier(
+                const ReaderSettings(
+                  mode: ReadingMode.paginated,
+                  fontSize: 16.0,
+                  lineHeight: 1.5,
+                ),
               ),
             ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          _createTestApp(container: container, document: testEpubDoc),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Page 1 of 3'), findsOneWidget);
+
+        final canvasCenter = tester.getCenter(find.byType(ReaderCanvas));
+
+        // Small swipe (< 50px threshold): should NOT trigger page turn
+        await tester.sendEventToBinding(
+          PointerScrollEvent(
+            position: canvasCenter,
+            scrollDelta: const Offset(30.0, 0.0),
           ),
-        ],
-      );
-      addTearDown(container.dispose);
+        );
+        await tester.pump();
+        expect(find.text('Page 1 of 3'), findsOneWidget);
 
-      await tester.pumpWidget(
-        _createTestApp(container: container, document: testEpubDoc),
-      );
-      await tester.pumpAndSettle();
+        // Accumulate remaining delta to reach threshold (30 + 25 = 55 >= 50)
+        await tester.sendEventToBinding(
+          PointerScrollEvent(
+            position: canvasCenter,
+            scrollDelta: const Offset(25.0, 0.0),
+          ),
+        );
+        // Allow the 200ms smooth page turn animation to reach completion and settle (total 250ms < 380ms)
+        await tester.pumpAndSettle(const Duration(milliseconds: 50));
+        expect(find.text('Page 2 of 3'), findsOneWidget);
 
-      expect(find.text('Page 1 of 3'), findsOneWidget);
+        // Immediately send inertial fling events within cooldown (at t~250ms < 380ms cooldown)
+        // Must absorb them and NOT turn another page!
+        await tester.sendEventToBinding(
+          PointerScrollEvent(
+            position: canvasCenter,
+            scrollDelta: const Offset(60.0, 0.0),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('Page 2 of 3'), findsOneWidget);
 
-      final canvasCenter = tester.getCenter(find.byType(ReaderCanvas));
+        // Wait remaining time for cooldown (380ms) to elapse (total > 400ms)
+        await tester.pump(const Duration(milliseconds: 200));
 
-      // Small swipe (< 50px threshold): should NOT trigger page turn
-      await tester.sendEventToBinding(
-        PointerScrollEvent(
-          position: canvasCenter,
-          scrollDelta: const Offset(30.0, 0.0),
-        ),
-      );
-      await tester.pump();
-      expect(find.text('Page 1 of 3'), findsOneWidget);
+        // Now swipe right (dx < 0) exceeding 50px threshold to navigate back to Page 1
+        await tester.sendEventToBinding(
+          PointerScrollEvent(
+            position: canvasCenter,
+            scrollDelta: const Offset(-55.0, 0.0),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Page 1 of 3'), findsOneWidget);
+      },
+    );
 
-      // Accumulate remaining delta to reach threshold (30 + 25 = 55 >= 50)
-      await tester.sendEventToBinding(
-        PointerScrollEvent(
-          position: canvasCenter,
-          scrollDelta: const Offset(25.0, 0.0),
-        ),
-      );
-      // Allow the 200ms smooth page turn animation to reach completion and settle (total 250ms < 380ms)
-      await tester.pumpAndSettle(const Duration(milliseconds: 50));
-      expect(find.text('Page 2 of 3'), findsOneWidget);
-
-      // Immediately send inertial fling events within cooldown (at t~250ms < 380ms cooldown)
-      // Must absorb them and NOT turn another page!
-      await tester.sendEventToBinding(
-        PointerScrollEvent(
-          position: canvasCenter,
-          scrollDelta: const Offset(60.0, 0.0),
-        ),
-      );
-      await tester.pump();
-      expect(find.text('Page 2 of 3'), findsOneWidget);
-
-      // Wait remaining time for cooldown (380ms) to elapse (total > 400ms)
-      await tester.pump(const Duration(milliseconds: 200));
-
-      // Now swipe right (dx < 0) exceeding 50px threshold to navigate back to Page 1
-      await tester.sendEventToBinding(
-        PointerScrollEvent(
-          position: canvasCenter,
-          scrollDelta: const Offset(-55.0, 0.0),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('Page 1 of 3'), findsOneWidget);
-    });
-
-    testWidgets('Swipe direction change clears accumulated delta', (tester) async {
+    testWidgets('Swipe direction change clears accumulated delta', (
+      tester,
+    ) async {
       final container = ProviderContainer(
         overrides: [
           databaseProvider.overrideWithValue(db),
@@ -626,7 +646,9 @@ void main() {
       expect(find.text('Page 1 of 3'), findsOneWidget);
     });
 
-    testWidgets('Pointer lift (PointerUpEvent) clears accumulated delta', (tester) async {
+    testWidgets('Pointer lift (PointerUpEvent) clears accumulated delta', (
+      tester,
+    ) async {
       final container = ProviderContainer(
         overrides: [
           databaseProvider.overrideWithValue(db),
@@ -665,12 +687,8 @@ void main() {
       await tester.pump();
 
       // Lift pointer (pointer down then up to simulate pointer tap/release)
-      await tester.sendEventToBinding(
-        PointerDownEvent(position: canvasCenter),
-      );
-      await tester.sendEventToBinding(
-        PointerUpEvent(position: canvasCenter),
-      );
+      await tester.sendEventToBinding(PointerDownEvent(position: canvasCenter));
+      await tester.sendEventToBinding(PointerUpEvent(position: canvasCenter));
       await tester.pump();
 
       // Now send +20px: should NOT reach 50px since previous 40px was cleared
@@ -685,108 +703,114 @@ void main() {
       expect(find.text('Page 1 of 3'), findsOneWidget);
     });
 
-    testWidgets('PointerPanZoomUpdateEvent navigates pages with momentum latch', (tester) async {
-      final container = ProviderContainer(
-        overrides: [
-          databaseProvider.overrideWithValue(db),
-          hasInstalledTtsModelsProvider.overrideWithValue(true),
-          chapterPagesProvider.overrideWith((ref, arg) async => epubChunks),
-          documentChapterNodesProvider.overrideWith(
-            (ref, arg) async => epubChunks.map((p) => p.nodes.first).toList(),
-          ),
-          readerSettingsProvider.overrideWith(
-            () => _TestReaderSettingsNotifier(
-              const ReaderSettings(
-                mode: ReadingMode.paginated,
-                fontSize: 16.0,
-                lineHeight: 1.5,
+    testWidgets(
+      'PointerPanZoomUpdateEvent navigates pages with momentum latch',
+      (tester) async {
+        final container = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            hasInstalledTtsModelsProvider.overrideWithValue(true),
+            chapterPagesProvider.overrideWith((ref, arg) async => epubChunks),
+            documentChapterNodesProvider.overrideWith(
+              (ref, arg) async => epubChunks.map((p) => p.nodes.first).toList(),
+            ),
+            readerSettingsProvider.overrideWith(
+              () => _TestReaderSettingsNotifier(
+                const ReaderSettings(
+                  mode: ReadingMode.paginated,
+                  fontSize: 16.0,
+                  lineHeight: 1.5,
+                ),
               ),
             ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          _createTestApp(container: container, document: testEpubDoc),
+        );
+        await tester.pumpAndSettle();
+
+        final canvasCenter = tester.getCenter(find.byType(ReaderCanvas));
+
+        // Pan left (panDelta.dx < 0, equivalent to scrollDelta.dx > 0)
+        await tester.sendEventToBinding(
+          PointerPanZoomStartEvent(position: canvasCenter),
+        );
+        await tester.sendEventToBinding(
+          PointerPanZoomUpdateEvent(
+            position: canvasCenter,
+            panDelta: const Offset(-55.0, 0.0),
           ),
-        ],
-      );
-      addTearDown(container.dispose);
+        );
+        await tester.pumpAndSettle();
 
-      await tester.pumpWidget(
-        _createTestApp(container: container, document: testEpubDoc),
-      );
-      await tester.pumpAndSettle();
+        expect(find.text('Page 2 of 3'), findsOneWidget);
 
-      final canvasCenter = tester.getCenter(find.byType(ReaderCanvas));
+        await tester.sendEventToBinding(
+          PointerPanZoomEndEvent(position: canvasCenter),
+        );
+        await tester.pumpAndSettle();
+      },
+    );
 
-      // Pan left (panDelta.dx < 0, equivalent to scrollDelta.dx > 0)
-      await tester.sendEventToBinding(
-        PointerPanZoomStartEvent(position: canvasCenter),
-      );
-      await tester.sendEventToBinding(
-        PointerPanZoomUpdateEvent(
-          position: canvasCenter,
-          panDelta: const Offset(-55.0, 0.0),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.text('Page 2 of 3'), findsOneWidget);
-
-      await tester.sendEventToBinding(
-        PointerPanZoomEndEvent(position: canvasCenter),
-      );
-      await tester.pumpAndSettle();
-    });
-
-    testWidgets('Touchpad horizontal swipe works in paginated PDF reader mode', (tester) async {
-      final container = ProviderContainer(
-        overrides: [
-          databaseProvider.overrideWithValue(db),
-          hasInstalledTtsModelsProvider.overrideWithValue(true),
-          documentPageContentProvider.overrideWith(
-            (ref, arg) => Future.value(mockPdfPageContent(arg.pageIndex)),
-          ),
-          readerSettingsProvider.overrideWith(
-            () => _TestReaderSettingsNotifier(
-              const ReaderSettings(
-                mode: ReadingMode.paginated,
-                fontSize: 16.0,
-                lineHeight: 1.5,
+    testWidgets(
+      'Touchpad horizontal swipe works in paginated PDF reader mode',
+      (tester) async {
+        final container = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            hasInstalledTtsModelsProvider.overrideWithValue(true),
+            documentPageContentProvider.overrideWith(
+              (ref, arg) => Future.value(mockPdfPageContent(arg.pageIndex)),
+            ),
+            readerSettingsProvider.overrideWith(
+              () => _TestReaderSettingsNotifier(
+                const ReaderSettings(
+                  mode: ReadingMode.paginated,
+                  fontSize: 16.0,
+                  lineHeight: 1.5,
+                ),
               ),
             ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          _createTestApp(container: container, document: testPdfDoc),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.textContaining('PDF Page 1 content line.'), findsOneWidget);
+        final canvasCenter = tester.getCenter(find.byType(ReaderCanvas));
+
+        // Swipe left (dx > 0) with >= 50px threshold
+        await tester.sendEventToBinding(
+          PointerScrollEvent(
+            position: canvasCenter,
+            scrollDelta: const Offset(60.0, 0.0),
           ),
-        ],
-      );
-      addTearDown(container.dispose);
+        );
+        await tester.pumpAndSettle();
 
-      await tester.pumpWidget(
-        _createTestApp(container: container, document: testPdfDoc),
-      );
-      await tester.pumpAndSettle();
+        expect(find.textContaining('PDF Page 2 content line.'), findsOneWidget);
 
-      expect(find.textContaining('PDF Page 1 content line.'), findsOneWidget);
-      final canvasCenter = tester.getCenter(find.byType(ReaderCanvas));
+        // Wait for cooldown (380ms)
+        await tester.pump(const Duration(milliseconds: 400));
 
-      // Swipe left (dx > 0) with >= 50px threshold
-      await tester.sendEventToBinding(
-        PointerScrollEvent(
-          position: canvasCenter,
-          scrollDelta: const Offset(60.0, 0.0),
-        ),
-      );
-      await tester.pumpAndSettle();
+        // Swipe right (dx < 0) with <= -50px threshold
+        await tester.sendEventToBinding(
+          PointerScrollEvent(
+            position: canvasCenter,
+            scrollDelta: const Offset(-60.0, 0.0),
+          ),
+        );
+        await tester.pumpAndSettle();
 
-      expect(find.textContaining('PDF Page 2 content line.'), findsOneWidget);
-
-      // Wait for cooldown (380ms)
-      await tester.pump(const Duration(milliseconds: 400));
-
-      // Swipe right (dx < 0) with <= -50px threshold
-      await tester.sendEventToBinding(
-        PointerScrollEvent(
-          position: canvasCenter,
-          scrollDelta: const Offset(-60.0, 0.0),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.textContaining('PDF Page 1 content line.'), findsOneWidget);
-    });
+        expect(find.textContaining('PDF Page 1 content line.'), findsOneWidget);
+      },
+    );
   });
 }

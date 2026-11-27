@@ -109,7 +109,7 @@ void main() {
       expect(find.byTooltip('Back to Library'), findsOneWidget);
       expect(find.byTooltip('Table of Contents'), findsOneWidget);
       expect(find.byTooltip('Read aloud'), findsOneWidget);
-      expect(find.byTooltip('Reader Settings'), findsOneWidget);
+      expect(find.byTooltip('Settings'), findsOneWidget);
 
       // Verify Reading Canvas with loaded text
       expect(find.byType(ReaderCanvas), findsOneWidget);
@@ -143,14 +143,15 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 500));
 
-      // Tap Reader Settings button
-      await tester.tap(find.byTooltip('Reader Settings'));
+      // Tap Settings button
+      await tester.tap(find.byTooltip('Settings'));
       await tester.pump(const Duration(milliseconds: 500));
 
       expect(find.byType(ReaderSettingsModal), findsOneWidget);
-      expect(find.text('Reader Settings'), findsOneWidget);
+      expect(find.text('Settings'), findsOneWidget);
       expect(find.text('Display'), findsOneWidget);
       expect(find.text('Audio'), findsOneWidget);
+      expect(find.text('About'), findsOneWidget);
       expect(find.text('TYPEFACE'), findsOneWidget);
       expect(find.text('LAYOUT MODE'), findsOneWidget);
 

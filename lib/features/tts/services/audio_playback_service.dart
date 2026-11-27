@@ -782,6 +782,10 @@ class AudioPlaybackService {
   void setSpeechRate(double rate) {
     _bumpGenerationAndCleanupTempFiles();
     _awaitingSentenceIndex = currentState.currentSentenceIndex;
+    stateNotifier.value = stateNotifier.value.copyWith(speechRate: rate);
+    if (_toIsolatePort == null) {
+      _pendingCommands.removeWhere((cmd) => cmd is SetRateCommand);
+    }
     _sendCommand(SetRateCommand(rate, generation: _playbackGeneration));
   }
 
@@ -789,6 +793,10 @@ class AudioPlaybackService {
   void setPitch(double pitch) {
     _bumpGenerationAndCleanupTempFiles();
     _awaitingSentenceIndex = currentState.currentSentenceIndex;
+    stateNotifier.value = stateNotifier.value.copyWith(pitch: pitch);
+    if (_toIsolatePort == null) {
+      _pendingCommands.removeWhere((cmd) => cmd is SetPitchCommand);
+    }
     _sendCommand(SetPitchCommand(pitch, generation: _playbackGeneration));
   }
 

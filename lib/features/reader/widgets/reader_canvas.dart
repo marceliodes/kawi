@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:clock/clock.dart';
 import 'package:flutter/gestures.dart';
@@ -14,6 +13,7 @@ import '../../../core/theme/reader_theme.dart';
 import '../../../core/theme/spacing.dart';
 import '../../../core/theme/typography.dart';
 import '../../../core/utils/logger.dart';
+import '../../../core/utils/url_launcher_helper.dart';
 import '../constants/reader_layout_constants.dart';
 import '../models/document_models.dart';
 import '../models/highlight.dart';
@@ -3082,17 +3082,9 @@ Widget _buildReaderContextMenu(
 }
 
 void _searchWeb(String query) {
-  try {
-    final encoded = Uri.encodeComponent(query.trim());
-    final url = 'https://duckduckgo.com/?q=$encoded';
-    if (Platform.isLinux) {
-      Process.run('xdg-open', [url]);
-    } else if (Platform.isMacOS) {
-      Process.run('open', [url]);
-    } else if (Platform.isWindows) {
-      Process.run('cmd', ['/c', 'start', url]);
-    }
-  } catch (_) {}
+  final encoded = Uri.encodeComponent(query.trim());
+  final url = 'https://duckduckgo.com/?q=$encoded';
+  UrlLauncherHelper.openExternalUrl(url);
 }
 
 class _ContinuousChapterSectionWidget extends ConsumerWidget {

@@ -34,6 +34,7 @@ dependencies:
   piper_tts: ^0.0.1
   scrollable_positioned_list: ^0.3.8
   sqlite3_flutter_libs: ^0.6.0+eol
+  url_launcher: ^6.3.3
   xml: ^6.5.0
 
 dev_dependencies:
@@ -55,6 +56,9 @@ dependency_overrides:
 
 flutter:
   uses-material-design: true
+
+  assets:
+    - assets/images/
 
   fonts:
     - family: Literata

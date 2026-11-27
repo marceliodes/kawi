@@ -1896,9 +1896,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
             onPressed: _toggleTtsPlayback,
           ),
 
-          // Unified Reader Settings (Display & Audio)
+          // Unified Settings (Display, Audio, About)
           IconButton(
-            tooltip: 'Reader Settings',
+            tooltip: 'Settings',
             icon: PhosphorIcon(
               PhosphorIconsLight.faders,
               size: 20,
