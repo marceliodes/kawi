@@ -293,6 +293,7 @@ class EpubService implements DocumentService {
     final spineItems = bookRef.Schema?.Package?.Spine?.Items ?? const [];
     final maxCount = chapters.isNotEmpty ? chapters.length : spineItems.length;
     final imageRefs = bookRef.Content?.Images;
+    final cssRefs = bookRef.Content?.Css;
     final result = <int, List<DocumentNode>>{};
 
     for (final requestedIndex in requestedIndices) {
@@ -340,17 +341,47 @@ class EpubService implements DocumentService {
       if (html == null || html.trim().isEmpty) {
         result[requestedIndex] = const <DocumentNode>[];
       } else {
-        result[requestedIndex] = await _parseChapterContent(html, imageRefs);
+        result[requestedIndex] = await _parseChapterContent(
+          html,
+          imageRefs,
+          cssRefs: cssRefs,
+        );
       }
     }
 
     return result;
   }
 
+  static dynamic _resolveContentRef(Map<String, dynamic> refs, String rawPath) {
+    final clean = rawPath.split('?').first.split('#').first.trim();
+    final decoded = Uri.decodeFull(clean);
+    final base = p.basename(decoded);
+    final lowerBase = base.toLowerCase();
+    final lowerClean = clean.toLowerCase();
+    final lowerDecoded = decoded.toLowerCase();
+
+    final direct = refs[rawPath] ?? refs[clean] ?? refs[decoded];
+    if (direct != null) return direct;
+
+    for (final entry in refs.entries) {
+      final key = entry.key;
+      final lowerKey = key.toLowerCase();
+      if (lowerKey == lowerClean ||
+          lowerKey == lowerDecoded ||
+          lowerKey.endsWith('/$lowerClean') ||
+          lowerKey.endsWith('/$lowerDecoded') ||
+          p.basename(key).toLowerCase() == lowerBase) {
+        return entry.value;
+      }
+    }
+    return null;
+  }
+
   static Future<List<DocumentNode>> _parseChapterContent(
     String html,
-    Map<String, dynamic>? imageRefs,
-  ) async {
+    Map<String, dynamic>? imageRefs, {
+    Map<String, dynamic>? cssRefs,
+  }) async {
     // Lazy-decompress ONLY images directly referenced inside this single chapter's HTML
     final imageBytesMap = <String, List<int>>{};
     if (imageRefs != null && imageRefs.isNotEmpty) {
@@ -374,26 +405,7 @@ class EpubService implements DocumentService {
           final decoded = Uri.decodeFull(clean);
           final base = p.basename(decoded);
           final lowerBase = base.toLowerCase();
-          final lowerClean = clean.toLowerCase();
-          final lowerDecoded = decoded.toLowerCase();
-
-          dynamic matchedRef =
-              imageRefs[src] ?? imageRefs[clean] ?? imageRefs[decoded];
-
-          if (matchedRef == null) {
-            for (final entry in imageRefs.entries) {
-              final key = entry.key;
-              final lowerKey = key.toLowerCase();
-              if (lowerKey == lowerClean ||
-                  lowerKey == lowerDecoded ||
-                  lowerKey.endsWith('/$lowerClean') ||
-                  lowerKey.endsWith('/$lowerDecoded') ||
-                  p.basename(key).toLowerCase() == lowerBase) {
-                matchedRef = entry.value;
-                break;
-              }
-            }
-          }
+          final matchedRef = _resolveContentRef(imageRefs, src);
 
           if (matchedRef != null) {
             try {
@@ -409,7 +421,35 @@ class EpubService implements DocumentService {
       }
     }
 
-    return EpubParser.parseChapterHtml(html, null, imageBytes: imageBytesMap);
+    // Read stylesheets referenced by <link href="...css"> for drop-cap CSS detection
+    final cssTexts = <String>[];
+    if (cssRefs != null && cssRefs.isNotEmpty) {
+      final cssRegex = RegExp(
+        r'''<link\b[^>]*href\s*=\s*["']([^"']+\.css(?:\?[^"']*)?)["'][^>]*>''',
+        caseSensitive: false,
+      );
+      final seenRefs = <dynamic>{};
+      for (final m in cssRegex.allMatches(html)) {
+        final href = m.group(1)?.trim();
+        if (href == null || href.isEmpty) continue;
+        final matchedRef = _resolveContentRef(cssRefs, href);
+        if (matchedRef != null && seenRefs.add(matchedRef)) {
+          try {
+            final cssText = await matchedRef.readContentAsText();
+            if (cssText is String && cssText.isNotEmpty) {
+              cssTexts.add(cssText);
+            }
+          } catch (_) {}
+        }
+      }
+    }
+
+    return EpubParser.parseChapterHtml(
+      html,
+      null,
+      imageBytes: imageBytesMap,
+      cssTexts: cssTexts,
+    );
   }
 
   @override

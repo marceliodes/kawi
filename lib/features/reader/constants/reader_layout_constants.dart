@@ -22,14 +22,32 @@ abstract final class EpubPaginationMetrics {
   static const double verticalChromeHeight =
       topPadding + bottomPadding + pageHeaderHeight;
 
+  /// Proportional scale factor for chapter opening raised initial caps.
+  static const double dropCapScale = 2.4;
+
   /// Uniform strut style ensuring exact mathematical line-height parity
   /// between TextPainter measurement and widget rendering.
-  static StrutStyle strutStyleFor(TextStyle style) => StrutStyle(
+  ///
+  /// When [hasDropCap] is true, [forceStrutHeight] is disabled so line 1
+  /// expands upward naturally to fit the enlarged initial without clipping.
+  static StrutStyle strutStyleFor(TextStyle style, {bool hasDropCap = false}) =>
+      StrutStyle(
         fontFamily: style.fontFamily,
         fontSize: style.fontSize,
         height: style.height,
-        forceStrutHeight: true,
+        forceStrutHeight: !hasDropCap,
       );
+
+  /// TextStyle applied to a drop-cap segment relative to [baseStyle].
+  static TextStyle dropCapStyleFor(
+    TextStyle baseStyle, {
+    bool isItalic = false,
+  }) => TextStyle(
+    fontSize: (baseStyle.fontSize ?? 16.0) * dropCapScale,
+    fontWeight: FontWeight.w700,
+    fontStyle: isItalic ? FontStyle.italic : null,
+    height: 1.0,
+  );
 
   /// Calculates the exact content column width for pagination and canvas constraints.
   static double computeColumnWidth({
@@ -37,13 +55,14 @@ abstract final class EpubPaginationMetrics {
     required double horizontalPadding,
     required double maxContentWidth,
   }) {
-    return (viewportWidth - (horizontalPadding * 2))
-        .clamp(100.0, maxContentWidth);
+    return (viewportWidth - (horizontalPadding * 2)).clamp(
+      100.0,
+      maxContentWidth,
+    );
   }
 
   /// Calculates the exact content column height for pagination and canvas constraints.
   static double computeColumnHeight(double viewportHeight) {
-    return (viewportHeight - verticalChromeHeight)
-        .clamp(100.0, viewportHeight);
+    return (viewportHeight - verticalChromeHeight).clamp(100.0, viewportHeight);
   }
 }

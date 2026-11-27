@@ -3670,7 +3670,14 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
       );
     }
 
-    final strutStyle = EpubPaginationMetrics.strutStyleFor(effectiveStyle);
+    final hasDropCap =
+        widget.node is ParagraphNode &&
+        sliceOffset == 0 &&
+        (widget.node as ParagraphNode).hasDropCap;
+    final strutStyle = EpubPaginationMetrics.strutStyleFor(
+      effectiveStyle,
+      hasDropCap: hasDropCap,
+    );
 
     final List<Highlight> highlights =
         widget.chapterHighlights ??

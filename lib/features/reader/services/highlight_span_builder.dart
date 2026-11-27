@@ -2,6 +2,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../../../core/theme/reader_theme_data.dart';
+import '../constants/reader_layout_constants.dart';
 import '../models/document_models.dart';
 import '../models/highlight.dart';
 import '../models/reader_settings.dart';
@@ -163,10 +164,15 @@ class HighlightSpanBuilder {
           for (final s in segments)
             TextSpan(
               text: s.text,
-              style: TextStyle(
-                fontWeight: s.isBold ? FontWeight.bold : null,
-                fontStyle: s.isItalic ? FontStyle.italic : null,
-              ),
+              style: (s.isDropCap && sliceCharOffset == 0)
+                  ? EpubPaginationMetrics.dropCapStyleFor(
+                      baseStyle,
+                      isItalic: s.isItalic,
+                    )
+                  : TextStyle(
+                      fontWeight: s.isBold ? FontWeight.bold : null,
+                      fontStyle: s.isItalic ? FontStyle.italic : null,
+                    ),
             ),
         ],
       );
@@ -288,14 +294,25 @@ class HighlightSpanBuilder {
         decorationThickness = 2.0;
       }
 
-      final spanStyle = TextStyle(
-        fontWeight: segmentProps.isBold ? FontWeight.bold : null,
-        fontStyle: segmentProps.isItalic ? FontStyle.italic : null,
-        backgroundColor: background,
-        decoration: decoration,
-        decorationColor: decorationColor,
-        decorationThickness: decorationThickness,
-      );
+      final TextStyle spanStyle =
+          (segmentProps.isDropCap && sliceCharOffset == 0)
+          ? EpubPaginationMetrics.dropCapStyleFor(
+              baseStyle,
+              isItalic: segmentProps.isItalic,
+            ).copyWith(
+              backgroundColor: background,
+              decoration: decoration,
+              decorationColor: decorationColor,
+              decorationThickness: decorationThickness,
+            )
+          : TextStyle(
+              fontWeight: segmentProps.isBold ? FontWeight.bold : null,
+              fontStyle: segmentProps.isItalic ? FontStyle.italic : null,
+              backgroundColor: background,
+              decoration: decoration,
+              decorationColor: decorationColor,
+              decorationThickness: decorationThickness,
+            );
 
       final recognizer = (matchedSlice != null && onHighlightTapped != null)
           ? (TapGestureRecognizer()
@@ -315,18 +332,21 @@ class HighlightSpanBuilder {
     return TextSpan(style: baseStyle, children: spans);
   }
 
-  static ({bool isBold, bool isItalic, String? href}) _resolveSegmentProperties(
-    List<TextSegment> segments,
-    int offset,
-  ) {
+  static ({bool isBold, bool isItalic, bool isDropCap, String? href})
+  _resolveSegmentProperties(List<TextSegment> segments, int offset) {
     var accumulated = 0;
     for (final seg in segments) {
       final segLen = seg.text.length;
       if (offset >= accumulated && offset < accumulated + segLen) {
-        return (isBold: seg.isBold, isItalic: seg.isItalic, href: seg.href);
+        return (
+          isBold: seg.isBold,
+          isItalic: seg.isItalic,
+          isDropCap: seg.isDropCap,
+          href: seg.href,
+        );
       }
       accumulated += segLen;
     }
-    return (isBold: false, isItalic: false, href: null);
+    return (isBold: false, isItalic: false, isDropCap: false, href: null);
   }
 }

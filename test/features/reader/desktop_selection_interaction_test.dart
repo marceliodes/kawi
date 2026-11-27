@@ -307,5 +307,89 @@ void main() {
         expect(highlightsInDb.first.colorHex, '#81C784');
       },
     );
+
+    testWidgets(
+      'renders drop-cap paragraph with scaled fontSize and supports drag selection',
+      (tester) async {
+        const sampleNodes = [
+          ParagraphNode([
+            TextSegment('T', isDropCap: true, isBold: true),
+            TextSegment(
+              'he quick brown fox jumps over the lazy dog near the riverbank.',
+            ),
+          ]),
+        ];
+
+        final container = ProviderContainer(
+          overrides: [databaseProvider.overrideWithValue(db)],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          _wrapCanvas(
+            container: container,
+            child: ReaderCanvas(
+              documentId: 'doc-selection-test',
+              filePath: '/test/selection.epub',
+              pageCount: 1,
+              isEpub: true,
+              epubNodes: sampleNodes,
+              settings: const ReaderSettings(
+                fontSize: 20.0,
+                lineHeight: 1.5,
+                contentMaxWidth: 600.0,
+              ),
+              initialPageIndex: 0,
+              initialChapterIndex: 0,
+              chapterIndex: 0,
+              initialScrollOffset: 0.0,
+              pageController: PageController(),
+              onPageChanged: (_, _) {},
+              onToggleChrome: () {},
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pump(const Duration(milliseconds: 300));
+
+        final paragraphFinder = find.textContaining('The quick brown fox');
+        final textTopLeft = tester.getTopLeft(paragraphFinder);
+        final textCenter = tester.getCenter(paragraphFinder);
+
+        final hoverGesture = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+        );
+        await hoverGesture.addPointer(location: Offset.zero);
+        addTearDown(hoverGesture.removePointer);
+        await hoverGesture.moveTo(textTopLeft + const Offset(2, 5));
+        await tester.pump();
+
+        final selectable = tester.widget<SelectableText>(
+          find.byType(SelectableText).first,
+        );
+        final rootSpan = selectable.textSpan!;
+        final dropCapSpan = rootSpan.children!.first as TextSpan;
+        expect(dropCapSpan.text, 'T');
+        expect(dropCapSpan.style?.fontSize, 20.0 * 2.4);
+        expect(dropCapSpan.style?.fontWeight, FontWeight.w700);
+        expect(
+          rootSpan.style?.color,
+          ReaderThemeTokens.fromPreset(ReaderThemePreset.paper).textPrimary,
+        );
+
+        final gesture = await tester.startGesture(
+          textTopLeft + const Offset(2, 5),
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pump();
+        await gesture.moveTo(textCenter);
+        await tester.pump();
+        await gesture.up();
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(find.byType(ReaderSelectionToolbar), findsOneWidget);
+      },
+    );
   });
 }

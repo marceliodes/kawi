@@ -13,17 +13,19 @@ class TextSegment {
     this.text, {
     this.isBold = false,
     this.isItalic = false,
+    this.isDropCap = false,
     this.href,
   });
 
   final String text;
   final bool isBold;
   final bool isItalic;
+  final bool isDropCap;
   final String? href;
 
   @override
   String toString() =>
-      'TextSegment(text: $text, isBold: $isBold, isItalic: $isItalic, href: $href)';
+      'TextSegment(text: $text, isBold: $isBold, isItalic: $isItalic, isDropCap: $isDropCap, href: $href)';
 
   @override
   bool operator ==(Object other) =>
@@ -33,10 +35,11 @@ class TextSegment {
           text == other.text &&
           isBold == other.isBold &&
           isItalic == other.isItalic &&
+          isDropCap == other.isDropCap &&
           href == other.href;
 
   @override
-  int get hashCode => Object.hash(text, isBold, isItalic, href);
+  int get hashCode => Object.hash(text, isBold, isItalic, isDropCap, href);
 }
 
 /// Represents a standard paragraph block containing one or more [TextSegment]s.
@@ -47,6 +50,9 @@ class ParagraphNode extends DocumentNode {
 
   /// Returns the flattened plain text string of all segments.
   String get plainText => segments.map((s) => s.text).join();
+
+  /// Returns true if this paragraph begins with a drop-cap segment.
+  bool get hasDropCap => segments.any((s) => s.isDropCap);
 
   @override
   String toString() => 'ParagraphNode(segments: ${segments.length})';
@@ -75,8 +81,7 @@ class ImageNode extends DocumentNode {
   final String altText;
 
   @override
-  String toString() =>
-      'ImageNode(${bytes.length} bytes, altText: "$altText")';
+  String toString() => 'ImageNode(${bytes.length} bytes, altText: "$altText")';
 }
 
 /// Represents a paginated slice (a single screen/page) of a chapter.
@@ -106,10 +111,7 @@ class PageChunk {
   final List<({int paragraphIndex, int startCharOffset})> nodeMetadata;
 
   /// Returns true if this page contains the specified paragraph and character anchor.
-  bool containsAnchor({
-    required int paragraphIndex,
-    required int charOffset,
-  }) {
+  bool containsAnchor({required int paragraphIndex, required int charOffset}) {
     if (paragraphIndex < startParagraphIndex ||
         paragraphIndex > endParagraphIndex) {
       return false;
@@ -153,4 +155,3 @@ extension DocumentEntryX on DocumentEntry {
       format.toLowerCase() == 'epub' ||
       filePath.toLowerCase().endsWith('.epub');
 }
-

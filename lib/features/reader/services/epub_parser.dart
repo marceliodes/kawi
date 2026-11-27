@@ -63,8 +63,10 @@ class EpubParser {
     String opfPath = '';
     if (containerFile != null) {
       try {
-        final containerContent =
-            utf8.decode(containerFile.content as List<int>, allowMalformed: true);
+        final containerContent = utf8.decode(
+          containerFile.content as List<int>,
+          allowMalformed: true,
+        );
         final doc = xml.XmlDocument.parse(containerContent);
         final rootfile = doc.findAllElements('rootfile').firstOrNull;
         opfPath = rootfile?.getAttribute('full-path') ?? '';
@@ -76,13 +78,16 @@ class EpubParser {
       opfArchiveFile = archive.findFile(opfPath);
     }
     // Fallback: look for any .opf file in archive
-    opfArchiveFile ??=
-        archive.files.firstWhereOrNull((f) => f.name.toLowerCase().endsWith('.opf'));
+    opfArchiveFile ??= archive.files.firstWhereOrNull(
+      (f) => f.name.toLowerCase().endsWith('.opf'),
+    );
     if (opfArchiveFile == null) return null;
 
     final opfDir = p.dirname(opfArchiveFile.name);
-    final opfContent =
-        utf8.decode(opfArchiveFile.content as List<int>, allowMalformed: true);
+    final opfContent = utf8.decode(
+      opfArchiveFile.content as List<int>,
+      allowMalformed: true,
+    );
     xml.XmlDocument opfDoc;
     try {
       opfDoc = xml.XmlDocument.parse(opfContent);
@@ -149,15 +154,19 @@ class EpubParser {
               : p.normalize(p.join(opfDir, spineHref)).replaceAll(r'\', '/');
           final spineFile = _findFileInArchive(archive, resolvedSpinePath);
           if (spineFile != null) {
-            final htmlContent =
-                utf8.decode(spineFile.content as List<int>, allowMalformed: true);
+            final htmlContent = utf8.decode(
+              spineFile.content as List<int>,
+              allowMalformed: true,
+            );
             final htmlDoc = html_parser.parse(htmlContent);
-            String? src = htmlDoc.querySelector('img')?.attributes['src'] ??
+            String? src =
+                htmlDoc.querySelector('img')?.attributes['src'] ??
                 htmlDoc.querySelector('image')?.attributes['xlink:href'] ??
                 htmlDoc.querySelector('image')?.attributes['href'];
             if (src == null || src.isEmpty) {
               for (final el in htmlDoc.querySelectorAll('image')) {
-                src = el.attributes['xlink:href'] ??
+                src =
+                    el.attributes['xlink:href'] ??
                     el.attributes['href'] ??
                     el.attributes['src'];
                 if (src != null && src.isNotEmpty) break;
@@ -177,7 +186,9 @@ class EpubParser {
               final decodedSrc = Uri.decodeComponent(src);
               final resolvedSrc = spineFileDir.isEmpty || spineFileDir == '.'
                   ? decodedSrc
-                  : p.normalize(p.join(spineFileDir, decodedSrc)).replaceAll(r'\', '/');
+                  : p
+                        .normalize(p.join(spineFileDir, decodedSrc))
+                        .replaceAll(r'\', '/');
               final found = _findFileInArchive(archive, resolvedSrc);
               if (found != null) {
                 return Uint8List.fromList(found.content as List<int>);
@@ -192,7 +203,8 @@ class EpubParser {
         final id = item.getAttribute('id')?.toLowerCase() ?? '';
         final href = item.getAttribute('href')?.toLowerCase() ?? '';
         final mediaType = item.getAttribute('media-type')?.toLowerCase() ?? '';
-        if (mediaType.contains('html') && (id.contains('cover') || href.contains('cover'))) {
+        if (mediaType.contains('html') &&
+            (id.contains('cover') || href.contains('cover'))) {
           final htmlHref = item.getAttribute('href');
           if (htmlHref != null) {
             final resolvedHtmlPath = opfDir.isEmpty || opfDir == '.'
@@ -200,15 +212,19 @@ class EpubParser {
                 : p.normalize(p.join(opfDir, htmlHref)).replaceAll(r'\', '/');
             final htmlFile = _findFileInArchive(archive, resolvedHtmlPath);
             if (htmlFile != null) {
-              final content =
-                  utf8.decode(htmlFile.content as List<int>, allowMalformed: true);
+              final content = utf8.decode(
+                htmlFile.content as List<int>,
+                allowMalformed: true,
+              );
               final doc = html_parser.parse(content);
-              String? candidateSrc = doc.querySelector('img')?.attributes['src'] ??
+              String? candidateSrc =
+                  doc.querySelector('img')?.attributes['src'] ??
                   doc.querySelector('image')?.attributes['xlink:href'] ??
                   doc.querySelector('image')?.attributes['href'];
               if (candidateSrc == null || candidateSrc.isEmpty) {
                 for (final el in doc.querySelectorAll('image')) {
-                  candidateSrc = el.attributes['xlink:href'] ??
+                  candidateSrc =
+                      el.attributes['xlink:href'] ??
                       el.attributes['href'] ??
                       el.attributes['src'];
                   if (candidateSrc != null && candidateSrc.isNotEmpty) break;
@@ -226,7 +242,9 @@ class EpubParser {
                 final decoded = Uri.decodeComponent(candidateSrc);
                 final resolvedSrc = candidateDir.isEmpty || candidateDir == '.'
                     ? decoded
-                    : p.normalize(p.join(candidateDir, decoded)).replaceAll(r'\', '/');
+                    : p
+                          .normalize(p.join(candidateDir, decoded))
+                          .replaceAll(r'\', '/');
                 final found = _findFileInArchive(archive, resolvedSrc);
                 if (found != null) {
                   return Uint8List.fromList(found.content as List<int>);
@@ -263,8 +281,9 @@ class EpubParser {
   }
 
   static ArchiveFile? _findFileInArchive(Archive archive, String targetPath) {
-    var cleanTarget =
-        targetPath.replaceAll(r'\', '/').replaceFirst(RegExp(r'^\/+'), '');
+    var cleanTarget = targetPath
+        .replaceAll(r'\', '/')
+        .replaceFirst(RegExp(r'^\/+'), '');
     while (cleanTarget.startsWith('../') || cleanTarget.startsWith('./')) {
       cleanTarget = cleanTarget.replaceFirst(RegExp(r'^\.\.?\/'), '');
     }
@@ -277,13 +296,17 @@ class EpubParser {
 
     // 2. Case-insensitive full path
     for (final file in archive.files) {
-      final name = file.name.replaceAll(r'\', '/').replaceFirst(RegExp(r'^\/+'), '');
+      final name = file.name
+          .replaceAll(r'\', '/')
+          .replaceFirst(RegExp(r'^\/+'), '');
       if (name.toLowerCase() == lowerTarget) return file;
     }
 
     // 3. Suffix match
     for (final file in archive.files) {
-      final name = file.name.replaceAll(r'\', '/').replaceFirst(RegExp(r'^\/+'), '');
+      final name = file.name
+          .replaceAll(r'\', '/')
+          .replaceFirst(RegExp(r'^\/+'), '');
       if (name.toLowerCase().endsWith('/$lowerTarget') ||
           name.toLowerCase().endsWith(lowerTarget)) {
         return file;
@@ -389,7 +412,9 @@ class EpubParser {
   }
 
   /// Extracts the hierarchical Table of Contents ([TocEntry] list) from an [EpubBookRef].
-  static Future<List<TocEntry>> extractTableOfContentsFromRef(EpubBookRef bookRef) async {
+  static Future<List<TocEntry>> extractTableOfContentsFromRef(
+    EpubBookRef bookRef,
+  ) async {
     final chapters = await bookRef.getChapters();
     final entries = <TocEntry>[];
 
@@ -400,7 +425,10 @@ class EpubParser {
     return entries;
   }
 
-  static TocEntry _mapChapterRefToToc(EpubChapterRef chapter, int chapterIndex) {
+  static TocEntry _mapChapterRefToToc(
+    EpubChapterRef chapter,
+    int chapterIndex,
+  ) {
     final children = <TocEntry>[];
     if (chapter.SubChapters != null) {
       for (final sub in chapter.SubChapters!) {
@@ -409,8 +437,9 @@ class EpubParser {
     }
 
     final rawTitle = chapter.Title?.trim() ?? '';
-    final String title =
-        rawTitle.isNotEmpty ? rawTitle : 'Chapter ${chapterIndex + 1}';
+    final String title = rawTitle.isNotEmpty
+        ? rawTitle
+        : 'Chapter ${chapterIndex + 1}';
 
     return TocEntry(
       title: title,
@@ -441,8 +470,9 @@ class EpubParser {
     }
 
     final rawTitle = chapter.Title?.trim() ?? '';
-    final String title =
-        rawTitle.isNotEmpty ? rawTitle : 'Chapter ${chapterIndex + 1}';
+    final String title = rawTitle.isNotEmpty
+        ? rawTitle
+        : 'Chapter ${chapterIndex + 1}';
 
     return TocEntry(
       title: title,
@@ -455,10 +485,12 @@ class EpubParser {
   /// Parses the raw [html] of an EPUB chapter into a semantic [DocumentNode] list.
   ///
   /// Embedded images are looked up in [images] or [imageBytes] and decoded directly into [ImageNode]s.
+  /// Optional [cssTexts] (alongside inline `<style>` blocks) are scanned for drop-cap rules.
   static List<DocumentNode> parseChapterHtml(
     String html,
     Map<String, EpubByteContentFile>? images, {
     Map<String, List<int>>? imageBytes,
+    List<String>? cssTexts,
   }) {
     if (html.trim().isEmpty) return const [];
 
@@ -466,8 +498,16 @@ class EpubParser {
     final body = document.body ?? document.documentElement;
     if (body == null) return const [];
 
+    final allCss = <String>[
+      for (final styleEl in document.querySelectorAll('style'))
+        if (styleEl.text.trim().isNotEmpty) styleEl.text,
+      ...?cssTexts,
+    ];
+    final cssRules = _DropCapCssRules.parse(allCss);
+
     final nodes = <DocumentNode>[];
-    _walkNodes(body, nodes, images, imageBytes: imageBytes);
+    _walkNodes(body, nodes, images, imageBytes: imageBytes, cssRules: cssRules);
+    _applyOpeningBoldDropCapFallback(nodes);
     return nodes;
   }
 
@@ -491,7 +531,8 @@ class EpubParser {
         return ImageNode(bytes, alt);
       }
     } else if (tag == 'image' || tag == 'svg') {
-      final src = element.attributes['href'] ??
+      final src =
+          element.attributes['href'] ??
           element.attributes['xlink:href'] ??
           element.querySelector('image')?.attributes['xlink:href'] ??
           element.querySelector('image')?.attributes['href'];
@@ -509,6 +550,7 @@ class EpubParser {
     List<DocumentNode> out,
     Map<String, EpubByteContentFile>? images, {
     Map<String, List<int>>? imageBytes,
+    _DropCapCssRules cssRules = _DropCapCssRules.empty,
     bool isLi = false,
   }) {
     final currentSegments = <TextSegment>[];
@@ -532,17 +574,21 @@ class EpubParser {
       dom.Node current, {
       bool isBold = false,
       bool isItalic = false,
+      bool isDropCap = false,
       String? href,
     }) {
       if (current is dom.Text) {
         final normalized = current.text.replaceAll(RegExp(r'\s+'), ' ');
         if (normalized.isNotEmpty) {
-          currentSegments.add(TextSegment(
-            normalized,
-            isBold: isBold,
-            isItalic: isItalic,
-            href: href,
-          ));
+          currentSegments.add(
+            TextSegment(
+              normalized,
+              isBold: isBold,
+              isItalic: isItalic,
+              isDropCap: isDropCap,
+              href: href,
+            ),
+          );
         }
         return;
       }
@@ -553,7 +599,11 @@ class EpubParser {
 
       // Direct image element
       if (tag == 'img' || tag == 'image' || tag == 'svg') {
-        final img = _tryExtractImageNode(current, images, imageBytes: imageBytes);
+        final img = _tryExtractImageNode(
+          current,
+          images,
+          imageBytes: imageBytes,
+        );
         if (img != null) {
           flushSegments();
           out.add(img);
@@ -562,13 +612,16 @@ class EpubParser {
       }
 
       if (tag == 'br') {
-        currentSegments.add(TextSegment('\n', isBold: isBold, isItalic: isItalic, href: href));
+        currentSegments.add(
+          TextSegment('\n', isBold: isBold, isItalic: isItalic, href: href),
+        );
         return;
       }
 
       // Check styling on current element
       final style = current.attributes['style']?.toLowerCase() ?? '';
-      final childBold = isBold ||
+      final childBold =
+          isBold ||
           tag == 'b' ||
           tag == 'strong' ||
           style.contains('font-weight: bold') ||
@@ -576,7 +629,8 @@ class EpubParser {
           style.contains('font-weight: 700') ||
           style.contains('font-weight:700');
 
-      final childItalic = isItalic ||
+      final childItalic =
+          isItalic ||
           tag == 'i' ||
           tag == 'em' ||
           tag == 'cite' ||
@@ -584,7 +638,11 @@ class EpubParser {
           style.contains('font-style: italic') ||
           style.contains('font-style:italic');
 
-      final childHref = href ?? (tag == 'a' ? current.attributes['href'] : null);
+      final childDropCap =
+          isDropCap || _isDropCapInlineElement(current, cssRules);
+
+      final childHref =
+          href ?? (tag == 'a' ? current.attributes['href'] : null);
 
       final hasImg = _hasImage(current);
 
@@ -592,14 +650,22 @@ class EpubParser {
         // If this child is a block-level element (e.g. nested <p>, <h1-6>, <div>, <figcaption>)
         if (_blockTags.contains(tag) && tag != 'span' && tag != 'a') {
           flushSegments();
-          _walkNodes(current, out, images, imageBytes: imageBytes);
+          _walkNodes(
+            current,
+            out,
+            images,
+            imageBytes: imageBytes,
+            cssRules: cssRules,
+          );
         } else {
           // Inline element without images (e.g. <span>, <b>, <i>, <a>)
           final segs = _extractSegments(
             current,
             isBold: childBold,
             isItalic: childItalic,
+            isDropCap: childDropCap,
             href: childHref,
+            cssRules: cssRules,
           );
           currentSegments.addAll(segs);
         }
@@ -615,6 +681,7 @@ class EpubParser {
             child,
             isBold: childBold,
             isItalic: childItalic,
+            isDropCap: childDropCap,
             href: childHref,
           );
         }
@@ -633,6 +700,7 @@ class EpubParser {
     List<DocumentNode> out,
     Map<String, EpubByteContentFile>? images, {
     Map<String, List<int>>? imageBytes,
+    _DropCapCssRules cssRules = _DropCapCssRules.empty,
   }) {
     if (node is dom.Text) {
       final text = node.text.trim();
@@ -649,7 +717,13 @@ class EpubParser {
     // Document root containers
     if (tag == 'body' || tag == 'html') {
       for (final child in node.nodes) {
-        _walkNodes(child, out, images, imageBytes: imageBytes);
+        _walkNodes(
+          child,
+          out,
+          images,
+          imageBytes: imageBytes,
+          cssRules: cssRules,
+        );
       }
       return;
     }
@@ -675,10 +749,16 @@ class EpubParser {
     // Headings (h1 - h6)
     if (RegExp(r'^h[1-6]$').hasMatch(tag)) {
       if (_hasImage(node)) {
-        _walkMixedContainer(node, out, images, imageBytes: imageBytes);
+        _walkMixedContainer(
+          node,
+          out,
+          images,
+          imageBytes: imageBytes,
+          cssRules: cssRules,
+        );
       } else {
         final level = int.tryParse(tag[1]) ?? 1;
-        final segments = _extractSegments(node);
+        final segments = _extractSegments(node, cssRules: cssRules);
         if (segments.isNotEmpty) {
           out.add(HeadingNode(level, segments));
         }
@@ -688,22 +768,35 @@ class EpubParser {
 
     // Check if element contains any image tags (e.g. <p>, <blockquote>, <li>, <figure>, <div>)
     if (_hasImage(node)) {
-      _walkMixedContainer(node, out, images, imageBytes: imageBytes, isLi: tag == 'li');
+      _walkMixedContainer(
+        node,
+        out,
+        images,
+        imageBytes: imageBytes,
+        cssRules: cssRules,
+        isLi: tag == 'li',
+      );
       return;
     }
 
     // Paragraph or Blockquote (without images)
     if (tag == 'p' || tag == 'blockquote') {
-      final segments = _extractSegments(node);
+      final segments = _extractSegments(node, cssRules: cssRules);
       if (segments.isNotEmpty) {
-        out.add(ParagraphNode(segments));
+        final finalSegments = _maybeApplyParagraphDropCap(
+          node,
+          segments,
+          out: out,
+          cssRules: cssRules,
+        );
+        out.add(ParagraphNode(finalSegments));
       }
       return;
     }
 
     // List item (li) (without images)
     if (tag == 'li') {
-      final segments = _extractSegments(node);
+      final segments = _extractSegments(node, cssRules: cssRules);
       if (segments.isNotEmpty) {
         out.add(ParagraphNode([const TextSegment('• '), ...segments]));
       }
@@ -717,19 +810,33 @@ class EpubParser {
 
     if (hasBlockChildren) {
       for (final child in node.nodes) {
-        _walkNodes(child, out, images, imageBytes: imageBytes);
+        _walkNodes(
+          child,
+          out,
+          images,
+          imageBytes: imageBytes,
+          cssRules: cssRules,
+        );
       }
     } else {
       // Leaf container without block children (e.g. <div>text</div>)
-      final segments = _extractSegments(node);
+      final segments = _extractSegments(node, cssRules: cssRules);
       if (segments.isNotEmpty) {
-        out.add(ParagraphNode(segments));
+        final finalSegments = _maybeApplyParagraphDropCap(
+          node,
+          segments,
+          out: out,
+          cssRules: cssRules,
+        );
+        out.add(ParagraphNode(finalSegments));
       }
     }
   }
 
   /// Cleans whitespace and merges consecutive identical segments.
-  static List<TextSegment> _cleanAndMergeSegments(List<TextSegment> rawSegments) {
+  static List<TextSegment> _cleanAndMergeSegments(
+    List<TextSegment> rawSegments,
+  ) {
     if (rawSegments.isEmpty) return const [];
 
     final list = List<TextSegment>.from(rawSegments);
@@ -750,6 +857,7 @@ class EpubParser {
             trimmed,
             isBold: first.isBold,
             isItalic: first.isItalic,
+            isDropCap: first.isDropCap,
             href: first.href,
           );
         }
@@ -771,6 +879,7 @@ class EpubParser {
             trimmed,
             isBold: last.isBold,
             isItalic: last.isItalic,
+            isDropCap: last.isDropCap,
             href: last.href,
           );
         }
@@ -785,14 +894,18 @@ class EpubParser {
       if (merged.isNotEmpty &&
           merged.last.isBold == seg.isBold &&
           merged.last.isItalic == seg.isItalic &&
+          merged.last.isDropCap == seg.isDropCap &&
           merged.last.href == seg.href) {
         final prev = merged.removeLast();
-        merged.add(TextSegment(
-          '${prev.text}${seg.text}',
-          isBold: seg.isBold,
-          isItalic: seg.isItalic,
-          href: seg.href,
-        ));
+        merged.add(
+          TextSegment(
+            '${prev.text}${seg.text}',
+            isBold: seg.isBold,
+            isItalic: seg.isItalic,
+            isDropCap: seg.isDropCap,
+            href: seg.href,
+          ),
+        );
       } else {
         merged.add(seg);
       }
@@ -806,7 +919,9 @@ class EpubParser {
     dom.Node node, {
     bool isBold = false,
     bool isItalic = false,
+    bool isDropCap = false,
     String? href,
+    _DropCapCssRules cssRules = _DropCapCssRules.empty,
   }) {
     final rawSegments = <TextSegment>[];
 
@@ -814,18 +929,22 @@ class EpubParser {
       dom.Node current, {
       required bool b,
       required bool i,
+      required bool dc,
       required String? h,
     }) {
       for (final child in current.nodes) {
         if (child is dom.Text) {
           final normalized = child.text.replaceAll(RegExp(r'\s+'), ' ');
           if (normalized.isNotEmpty) {
-            rawSegments.add(TextSegment(
-              normalized,
-              isBold: b,
-              isItalic: i,
-              href: h,
-            ));
+            rawSegments.add(
+              TextSegment(
+                normalized,
+                isBold: b,
+                isItalic: i,
+                isDropCap: dc,
+                href: h,
+              ),
+            );
           }
         } else if (child is dom.Element) {
           final tag = child.localName?.toLowerCase() ?? '';
@@ -835,7 +954,8 @@ class EpubParser {
           }
 
           final style = child.attributes['style']?.toLowerCase() ?? '';
-          final childBold = b ||
+          final childBold =
+              b ||
               tag == 'b' ||
               tag == 'strong' ||
               style.contains('font-weight: bold') ||
@@ -843,7 +963,8 @@ class EpubParser {
               style.contains('font-weight: 700') ||
               style.contains('font-weight:700');
 
-          final childItalic = i ||
+          final childItalic =
+              i ||
               tag == 'i' ||
               tag == 'em' ||
               tag == 'cite' ||
@@ -851,21 +972,151 @@ class EpubParser {
               style.contains('font-style: italic') ||
               style.contains('font-style:italic');
 
+          final childDropCap = dc || _isDropCapInlineElement(child, cssRules);
+
           final childHref = h ?? (tag == 'a' ? child.attributes['href'] : null);
 
           collect(
             child,
             b: childBold,
             i: childItalic,
+            dc: childDropCap,
             h: childHref,
           );
         }
       }
     }
 
-    collect(node, b: isBold, i: isItalic, h: href);
+    collect(node, b: isBold, i: isItalic, dc: isDropCap, h: href);
 
     return _cleanAndMergeSegments(rawSegments);
+  }
+
+  static final RegExp _semanticDropCapClassRegex = RegExp(
+    r'^(?:drop[-_]?caps?|initial[-_]?caps?|first[-_]?letter|lettrine|big[-_]?cap|cap[-_]?drop)$',
+    caseSensitive: false,
+  );
+
+  static bool _hasSemanticDropCapClass(dom.Element element) {
+    for (final cls in element.classes) {
+      if (_semanticDropCapClassRegex.hasMatch(cls.trim())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static bool _isDropCapInlineElement(
+    dom.Element element,
+    _DropCapCssRules cssRules,
+  ) {
+    final trimmed = element.text.trim();
+    if (trimmed.isEmpty ||
+        trimmed.length > 3 ||
+        !RegExp(r'\p{L}', unicode: true).hasMatch(trimmed)) {
+      return false;
+    }
+
+    if (_hasSemanticDropCapClass(element)) return true;
+
+    for (final cls in element.classes) {
+      if (cssRules.dropCapClasses.contains(cls.trim())) {
+        return true;
+      }
+    }
+
+    final inlineStyle = element.attributes['style']?.toLowerCase() ?? '';
+    return _DropCapCssRules.hasDropCapDeclarations(inlineStyle);
+  }
+
+  static List<TextSegment> _maybeApplyParagraphDropCap(
+    dom.Element element,
+    List<TextSegment> segments, {
+    required List<DocumentNode> out,
+    required _DropCapCssRules cssRules,
+  }) {
+    if (segments.isEmpty || segments.any((s) => s.isDropCap)) {
+      return segments;
+    }
+
+    final isFirstParagraph = !out.any((n) => n is ParagraphNode);
+    final isAfterHeading = out.isNotEmpty && out.last is HeadingNode;
+
+    final matchesBlockDropCap =
+        _hasSemanticDropCapClass(element) ||
+        cssRules.matchesFirstLetter(
+          element,
+          isFirstParagraph: isFirstParagraph,
+          isAfterHeading: isAfterHeading,
+        );
+
+    if (!matchesBlockDropCap) return segments;
+
+    return _promoteLeadingGlyphToDropCap(segments);
+  }
+
+  static List<TextSegment> _promoteLeadingGlyphToDropCap(
+    List<TextSegment> segments,
+  ) {
+    if (segments.isEmpty) return segments;
+    final first = segments.first;
+    final match = RegExp(
+      r'''^(["“‘'(\[«]?\p{L})''',
+      unicode: true,
+    ).firstMatch(first.text);
+    if (match == null) return segments;
+
+    final glyph = match.group(1)!;
+    final rest = first.text.substring(glyph.length);
+
+    return [
+      TextSegment(
+        glyph,
+        isBold: first.isBold,
+        isItalic: first.isItalic,
+        isDropCap: true,
+        href: first.href,
+      ),
+      if (rest.isNotEmpty)
+        TextSegment(
+          rest,
+          isBold: first.isBold,
+          isItalic: first.isItalic,
+          href: first.href,
+        ),
+      ...segments.skip(1),
+    ];
+  }
+
+  static void _applyOpeningBoldDropCapFallback(List<DocumentNode> nodes) {
+    for (var i = 0; i < nodes.length; i++) {
+      final node = nodes[i];
+      if (node is! ParagraphNode) continue;
+
+      // Only inspect the chapter's first text-bearing paragraph.
+      if (!node.hasDropCap && node.segments.length >= 2) {
+        final first = node.segments[0];
+        final second = node.segments[1];
+        if (first.isBold &&
+            RegExp(
+              r'''^["“‘'(\[«]?\p{L}$''',
+              unicode: true,
+            ).hasMatch(first.text) &&
+            RegExp(r'^\p{L}', unicode: true).hasMatch(second.text)) {
+          nodes[i] = ParagraphNode([
+            TextSegment(
+              first.text,
+              isBold: first.isBold,
+              isItalic: first.isItalic,
+              isDropCap: true,
+              href: first.href,
+            ),
+            ...node.segments.skip(1),
+          ]);
+        }
+      }
+      break;
+    }
   }
 
   /// Resolves image binary bytes for a given [src] reference from [images] or [imageBytes].
@@ -958,5 +1209,159 @@ class EpubParser {
     }
 
     return null;
+  }
+}
+
+class _DropCapCssRules {
+  const _DropCapCssRules({
+    required this.dropCapClasses,
+    required this.firstLetterSelectors,
+  });
+
+  static const _DropCapCssRules empty = _DropCapCssRules(
+    dropCapClasses: <String>{},
+    firstLetterSelectors: <String>[],
+  );
+
+  final Set<String> dropCapClasses;
+  final List<String> firstLetterSelectors;
+
+  static final RegExp _commentRegex = RegExp(r'/\*[\s\S]*?\*/');
+  static final RegExp _ruleRegex = RegExp(r'([^{}@]+)\{([^{}]+)\}');
+  static final RegExp _floatLeftRegex = RegExp(
+    r'\bfloat\s*:\s*left\b',
+    caseSensitive: false,
+  );
+  static final RegExp _initialLetterRegex = RegExp(
+    r'\binitial-letter\s*:',
+    caseSensitive: false,
+  );
+  static final RegExp _fontSizeRegex = RegExp(
+    r'\bfont-size\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*(em|rem|%|pt|px)\b',
+    caseSensitive: false,
+  );
+
+  static bool hasDropCapDeclarations(String declarations) {
+    if (declarations.isEmpty) return false;
+    if (_floatLeftRegex.hasMatch(declarations) ||
+        _initialLetterRegex.hasMatch(declarations)) {
+      return true;
+    }
+    for (final m in _fontSizeRegex.allMatches(declarations)) {
+      final value = double.tryParse(m.group(1) ?? '');
+      final unit = m.group(2)?.toLowerCase();
+      if (value == null || unit == null) continue;
+      if ((unit == 'em' || unit == 'rem') && value >= 1.5) return true;
+      if (unit == '%' && value >= 150.0) return true;
+      if (unit == 'pt' && value >= 22.0) return true;
+      if (unit == 'px' && value >= 26.0) return true;
+    }
+    return false;
+  }
+
+  static _DropCapCssRules parse(List<String> cssTexts) {
+    if (cssTexts.isEmpty) return empty;
+    final classes = <String>{};
+    final firstLetters = <String>[];
+
+    for (final rawCss in cssTexts) {
+      if (rawCss.trim().isEmpty) continue;
+      final stripped = rawCss.replaceAll(_commentRegex, ' ');
+      for (final m in _ruleRegex.allMatches(stripped)) {
+        final selectorGroup = m.group(1)?.trim() ?? '';
+        final declarations = m.group(2)?.toLowerCase() ?? '';
+        if (selectorGroup.isEmpty || !hasDropCapDeclarations(declarations)) {
+          continue;
+        }
+
+        for (final rawSel in selectorGroup.split(',')) {
+          final sel = rawSel.trim();
+          if (sel.isEmpty) continue;
+          final firstLetterMatch = RegExp(
+            r'^(.+?)::?first-letter$',
+            caseSensitive: false,
+          ).firstMatch(sel);
+          if (firstLetterMatch != null) {
+            final baseSel = firstLetterMatch.group(1)?.trim();
+            if (baseSel != null && baseSel.isNotEmpty) {
+              firstLetters.add(baseSel);
+            }
+            continue;
+          }
+
+          final rightmost = sel.split(RegExp(r'[\s>+~]+')).last;
+          for (final cm in RegExp(
+            r'\.([A-Za-z0-9_-]+)',
+          ).allMatches(rightmost)) {
+            final cls = cm.group(1);
+            if (cls != null && cls.isNotEmpty) {
+              classes.add(cls);
+            }
+          }
+        }
+      }
+    }
+
+    if (classes.isEmpty && firstLetters.isEmpty) return empty;
+    return _DropCapCssRules(
+      dropCapClasses: classes,
+      firstLetterSelectors: firstLetters,
+    );
+  }
+
+  bool matchesFirstLetter(
+    dom.Element element, {
+    required bool isFirstParagraph,
+    required bool isAfterHeading,
+  }) {
+    if (firstLetterSelectors.isEmpty) return false;
+    final elTag = element.localName?.toLowerCase() ?? '';
+    final elId = element.attributes['id']?.trim() ?? '';
+    final elClasses = element.classes;
+
+    for (final rawSel in firstLetterSelectors) {
+      var sel = rawSel.trim();
+      var requiresAfterHeading = false;
+      if (sel.contains('+')) {
+        final parts = sel.split('+');
+        final prevPart = parts[parts.length - 2].trim().toLowerCase();
+        if (RegExp(r'^h[1-6]\b').hasMatch(prevPart)) {
+          requiresAfterHeading = true;
+        }
+        sel = parts.last.trim();
+      } else if (sel.contains('>') || sel.contains(' ')) {
+        sel = sel.split(RegExp(r'[\s>]+')).last.trim();
+      }
+
+      if (requiresAfterHeading && !isAfterHeading) continue;
+
+      final requiresFirst =
+          sel.contains(':first-of-type') || sel.contains(':first-child');
+      if (requiresFirst && !isFirstParagraph) continue;
+
+      sel = sel.replaceAll(RegExp(r':[A-Za-z-]+(?:\([^)]*\))?'), '').trim();
+      if (sel.isEmpty) continue;
+
+      final tagMatch = RegExp(r'^([A-Za-z0-9*]+)').firstMatch(sel);
+      if (tagMatch != null) {
+        final targetTag = tagMatch.group(1)!.toLowerCase();
+        if (targetTag != '*' && targetTag != elTag) continue;
+      }
+
+      final idMatch = RegExp(r'#([A-Za-z0-9_-]+)').firstMatch(sel);
+      if (idMatch != null && idMatch.group(1) != elId) continue;
+
+      var allClassesMatch = true;
+      for (final cm in RegExp(r'\.([A-Za-z0-9_-]+)').allMatches(sel)) {
+        final reqCls = cm.group(1)!;
+        if (!elClasses.contains(reqCls)) {
+          allClassesMatch = false;
+          break;
+        }
+      }
+      if (allClassesMatch) return true;
+    }
+
+    return false;
   }
 }

@@ -41,9 +41,9 @@ class ChapterPaginator {
 
     final pages = <PageChunk>[];
     var currentPageNodes = <DocumentNode>[];
-    var currentPageNodeMetadata = <({int paragraphIndex, int startCharOffset})>[];
-    final lineHeight =
-        (textStyle.fontSize ?? 16.0) * (textStyle.height ?? 1.5);
+    var currentPageNodeMetadata =
+        <({int paragraphIndex, int startCharOffset})>[];
+    final lineHeight = (textStyle.fontSize ?? 16.0) * (textStyle.height ?? 1.5);
     final nodeHeadroomSlack = (lineHeight * 0.85).clamp(18.0, 26.0);
     final effectiveBottomHeadroom =
         (maxHeight >= bottomHeadroom + (lineHeight * 2)) ? bottomHeadroom : 0.0;
@@ -58,16 +58,18 @@ class ChapterPaginator {
     var pageEndCharOffset = 0;
 
     void finalizePage() {
-      pages.add(PageChunk(
-        pageIndexInChapter: pages.length,
-        chapterIndex: chapterIndex,
-        nodes: List.unmodifiable(currentPageNodes),
-        startParagraphIndex: pageStartNodeIndex,
-        endParagraphIndex: pageEndNodeIndex,
-        startCharOffset: pageStartCharOffset,
-        endCharOffset: pageEndCharOffset,
-        nodeMetadata: List.unmodifiable(currentPageNodeMetadata),
-      ));
+      pages.add(
+        PageChunk(
+          pageIndexInChapter: pages.length,
+          chapterIndex: chapterIndex,
+          nodes: List.unmodifiable(currentPageNodes),
+          startParagraphIndex: pageStartNodeIndex,
+          endParagraphIndex: pageEndNodeIndex,
+          startCharOffset: pageStartCharOffset,
+          endCharOffset: pageEndCharOffset,
+          nodeMetadata: List.unmodifiable(currentPageNodeMetadata),
+        ),
+      );
       currentPageNodes = [];
       currentPageNodeMetadata = [];
       remainingHeight = usableHeight;
@@ -90,31 +92,35 @@ class ChapterPaginator {
       if (currentNode is ImageNode) {
         // Finalize any accumulated text nodes before the image
         if (currentPageNodes.isNotEmpty) {
-          pages.add(PageChunk(
-            pageIndexInChapter: pages.length,
-            chapterIndex: chapterIndex,
-            nodes: List.unmodifiable(currentPageNodes),
-            startParagraphIndex: pageStartNodeIndex,
-            endParagraphIndex: pageEndNodeIndex,
-            startCharOffset: pageStartCharOffset,
-            endCharOffset: pageEndCharOffset,
-          ));
+          pages.add(
+            PageChunk(
+              pageIndexInChapter: pages.length,
+              chapterIndex: chapterIndex,
+              nodes: List.unmodifiable(currentPageNodes),
+              startParagraphIndex: pageStartNodeIndex,
+              endParagraphIndex: pageEndNodeIndex,
+              startCharOffset: pageStartCharOffset,
+              endCharOffset: pageEndCharOffset,
+            ),
+          );
           currentPageNodes.clear();
         }
 
         // Place the ImageNode strictly on its own standalone PageChunk
-        pages.add(PageChunk(
-          pageIndexInChapter: pages.length,
-          chapterIndex: chapterIndex,
-          nodes: [currentNode],
-          startParagraphIndex: originalNodeIndex,
-          endParagraphIndex: originalNodeIndex,
-          startCharOffset: 0,
-          endCharOffset: 0,
-          nodeMetadata: [
-            (paragraphIndex: originalNodeIndex, startCharOffset: 0),
-          ],
-        ));
+        pages.add(
+          PageChunk(
+            pageIndexInChapter: pages.length,
+            chapterIndex: chapterIndex,
+            nodes: [currentNode],
+            startParagraphIndex: originalNodeIndex,
+            endParagraphIndex: originalNodeIndex,
+            startCharOffset: 0,
+            endCharOffset: 0,
+            nodeMetadata: [
+              (paragraphIndex: originalNodeIndex, startCharOffset: 0),
+            ],
+          ),
+        );
 
         // Reset pagination height for subsequent nodes
         remainingHeight = usableHeight;
@@ -139,12 +145,19 @@ class ChapterPaginator {
       final List<TextSegment> segments = currentNode is ParagraphNode
           ? currentNode.segments
           : (currentNode as HeadingNode).segments;
+      final hasDropCap =
+          currentNode is ParagraphNode &&
+          startOffsetInThisNode == 0 &&
+          currentNode.hasDropCap;
 
       final span = _buildTextSpan(segments, nodeStyle);
       final painter = TextPainter(
         text: span,
         textDirection: TextDirection.ltr,
-        strutStyle: EpubPaginationMetrics.strutStyleFor(nodeStyle),
+        strutStyle: EpubPaginationMetrics.strutStyleFor(
+          nodeStyle,
+          hasDropCap: hasDropCap,
+        ),
       );
       painter.layout(maxWidth: maxWidth);
 
@@ -196,12 +209,15 @@ class ChapterPaginator {
         // If the page is empty, force at least 1 line so forward progress is guaranteed
         if (fittingLinesCount == 0) {
           fittingLinesCount = 1;
-          accumulatedHeight =
-              lineMetrics.isNotEmpty ? lineMetrics.first.height : remainingHeight;
+          accumulatedHeight = lineMetrics.isNotEmpty
+              ? lineMetrics.first.height
+              : remainingHeight;
         }
 
-        final lastLineIdx =
-            (fittingLinesCount - 1).clamp(0, lineMetrics.length - 1);
+        final lastLineIdx = (fittingLinesCount - 1).clamp(
+          0,
+          lineMetrics.length - 1,
+        );
         final targetLine = lineMetrics[lastLineIdx];
         final targetX = targetLine.left + targetLine.width;
         final targetY = targetLine.baseline - (targetLine.ascent * 0.5);
@@ -214,8 +230,8 @@ class ChapterPaginator {
             : (currentNode as HeadingNode).plainText;
 
         // Walk backward to nearest whitespace boundary to avoid cutting words
-        while (
-            splitOffset > 0 && !RegExp(r'\s').hasMatch(plainText[splitOffset - 1])) {
+        while (splitOffset > 0 &&
+            !RegExp(r'\s').hasMatch(plainText[splitOffset - 1])) {
           splitOffset--;
         }
 
@@ -231,13 +247,16 @@ class ChapterPaginator {
         var testPainter = TextPainter(
           text: _buildTextSpan(split.top, nodeStyle),
           textDirection: TextDirection.ltr,
-          strutStyle: EpubPaginationMetrics.strutStyleFor(nodeStyle),
+          strutStyle: EpubPaginationMetrics.strutStyleFor(
+            nodeStyle,
+            hasDropCap: hasDropCap,
+          ),
         )..layout(maxWidth: maxWidth);
 
         final verificationSlack =
             (currentPageNodes.isEmpty && fittingLinesCount == 1)
-                ? 0.0
-                : nodeHeadroomSlack;
+            ? 0.0
+            : nodeHeadroomSlack;
         while ((testPainter.height + paragraphSpacing >
                     remainingHeight - verificationSlack ||
                 testPainter.computeLineMetrics().length > fittingLinesCount) &&
@@ -260,7 +279,10 @@ class ChapterPaginator {
           testPainter = TextPainter(
             text: _buildTextSpan(split.top, nodeStyle),
             textDirection: TextDirection.ltr,
-            strutStyle: EpubPaginationMetrics.strutStyleFor(nodeStyle),
+            strutStyle: EpubPaginationMetrics.strutStyleFor(
+              nodeStyle,
+              hasDropCap: hasDropCap,
+            ),
           )..layout(maxWidth: maxWidth);
         }
 
@@ -281,8 +303,7 @@ class ChapterPaginator {
 
         finalizePage();
 
-        final isBottomEmpty =
-            split.bottom.every((s) => s.text.trim().isEmpty);
+        final isBottomEmpty = split.bottom.every((s) => s.text.trim().isEmpty);
         if (isBottomEmpty) {
           inFlightNode = null;
           inFlightCharOffset = 0;
@@ -361,10 +382,15 @@ class ChapterPaginator {
         for (final s in segments)
           TextSpan(
             text: s.text,
-            style: TextStyle(
-              fontWeight: s.isBold ? FontWeight.bold : null,
-              fontStyle: s.isItalic ? FontStyle.italic : null,
-            ),
+            style: s.isDropCap
+                ? EpubPaginationMetrics.dropCapStyleFor(
+                    baseStyle,
+                    isItalic: s.isItalic,
+                  )
+                : TextStyle(
+                    fontWeight: s.isBold ? FontWeight.bold : null,
+                    fontStyle: s.isItalic ? FontStyle.italic : null,
+                  ),
           ),
       ],
     );
@@ -386,7 +412,16 @@ class ChapterPaginator {
       if (segEnd <= splitCharOffset) {
         top.add(seg);
       } else if (segStart >= splitCharOffset) {
-        bottom.add(seg);
+        bottom.add(
+          seg.isDropCap
+              ? TextSegment(
+                  seg.text,
+                  isBold: seg.isBold,
+                  isItalic: seg.isItalic,
+                  href: seg.href,
+                )
+              : seg,
+        );
       } else {
         // Split point falls inside this segment
         final cut = splitCharOffset - segStart;
@@ -394,20 +429,25 @@ class ChapterPaginator {
         final bottomStr = seg.text.substring(cut);
 
         if (topStr.isNotEmpty) {
-          top.add(TextSegment(
-            topStr,
-            isBold: seg.isBold,
-            isItalic: seg.isItalic,
-            href: seg.href,
-          ));
+          top.add(
+            TextSegment(
+              topStr,
+              isBold: seg.isBold,
+              isItalic: seg.isItalic,
+              isDropCap: seg.isDropCap && segStart == 0,
+              href: seg.href,
+            ),
+          );
         }
         if (bottomStr.isNotEmpty) {
-          bottom.add(TextSegment(
-            bottomStr,
-            isBold: seg.isBold,
-            isItalic: seg.isItalic,
-            href: seg.href,
-          ));
+          bottom.add(
+            TextSegment(
+              bottomStr,
+              isBold: seg.isBold,
+              isItalic: seg.isItalic,
+              href: seg.href,
+            ),
+          );
         }
       }
     }
@@ -430,6 +470,7 @@ class ChapterPaginator {
             trimmed,
             isBold: last.isBold,
             isItalic: last.isItalic,
+            isDropCap: last.isDropCap,
             href: last.href,
           );
         }
@@ -450,6 +491,7 @@ class ChapterPaginator {
             trimmed,
             isBold: first.isBold,
             isItalic: first.isItalic,
+            isDropCap: first.isDropCap,
             href: first.href,
           );
         }

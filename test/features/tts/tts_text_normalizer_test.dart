@@ -470,5 +470,22 @@ void main() {
       );
       expect(chunks[idx].text, contains('travelers'));
     });
+
+    test('keeps drop-cap opening word intact with aligned WordOffsetSpan', () {
+      const dropCapPlainText = 'The morning mist settled over the valley.';
+      final chunks = TtsTextNormalizer.splitParagraphsWithAnchors([
+        const TtsParagraphInput(
+          chapterIndex: 0,
+          paragraphIndex: 0,
+          text: dropCapPlainText,
+        ),
+      ]);
+
+      expect(chunks.length, 1);
+      expect(chunks.first.text, dropCapPlainText);
+      expect(chunks.first.words.first, 'The');
+      expect(chunks.first.wordSpans.first.origStart, 0);
+      expect(chunks.first.wordSpans.first.origEnd, 3);
+    });
   });
 }

@@ -536,5 +536,67 @@ void main() {
       expect(activeWord.style?.decorationColor, theme.accent);
       expect(activeWord.style?.fontSize, isNull);
     });
+
+    test('styles drop-cap segment at 2.4x fontSize and preserves alignment with highlights and TTS word range', () {
+      const node = ParagraphNode([
+        TextSegment('T', isDropCap: true, isBold: true),
+        TextSegment('he quick brown fox.'),
+      ]);
+
+      // Fast path (no highlights or TTS)
+      final fastSpan = HighlightSpanBuilder.buildSpans(
+        node: node,
+        baseStyle: baseStyle,
+        chapterIndex: 0,
+        paragraphIndex: 0,
+        highlights: const [],
+        theme: theme,
+      );
+      final fastChildren = fastSpan.children!.cast<TextSpan>();
+      expect(fastChildren.map((c) => c.text).join(), 'The quick brown fox.');
+      expect(fastChildren[0].text, 'T');
+      expect(fastChildren[0].style?.fontSize, baseStyle.fontSize! * 2.4);
+      expect(fastChildren[0].style?.fontWeight, FontWeight.w700);
+      expect(fastChildren[1].style?.fontSize, isNull);
+
+      // Active highlight + TTS word range covering "The" (0..3)
+      final highlight = Highlight(
+        id: 'hl-drop',
+        documentId: 'doc-1',
+        startAnchor: const ReadingAnchor(
+          chapterIndex: 0,
+          paragraphIndex: 0,
+          charOffset: 0,
+        ),
+        endAnchor: const ReadingAnchor(
+          chapterIndex: 0,
+          paragraphIndex: 0,
+          charOffset: 9,
+        ),
+        highlightedText: 'The quick',
+        colorHex: '#FFD54F',
+        createdAt: DateTime.now(),
+      );
+
+      final activeSpan = HighlightSpanBuilder.buildSpans(
+        node: node,
+        baseStyle: baseStyle,
+        chapterIndex: 0,
+        paragraphIndex: 0,
+        highlights: [highlight],
+        theme: theme,
+        ttsSentenceRange: (start: 0, end: 20),
+        ttsWordRange: (start: 0, end: 3),
+      );
+
+      final activeChildren = activeSpan.children!.cast<TextSpan>();
+      expect(activeChildren.map((c) => c.text).join(), 'The quick brown fox.');
+      expect(activeChildren[0].text, 'T');
+      expect(activeChildren[0].style?.fontSize, baseStyle.fontSize! * 2.4);
+      expect(activeChildren[0].style?.decoration, TextDecoration.underline);
+      expect(activeChildren[1].text, 'he');
+      expect(activeChildren[1].style?.fontSize, isNull);
+      expect(activeChildren[1].style?.decoration, TextDecoration.underline);
+    });
   });
 }
