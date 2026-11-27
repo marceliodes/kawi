@@ -10,7 +10,7 @@ project(runner LANGUAGES CXX)
 set(BINARY_NAME "kawi")
 # The unique GTK application identifier for this application. See:
 # https://wiki.gnome.org/HowDoI/ChooseApplicationID
-set(APPLICATION_ID "com.kawi.kawi")
+set(APPLICATION_ID "id.web.marcelio.kawi")
 
 # Explicitly opt in to modern CMake behaviors to avoid warnings with recent
 # versions of CMake.

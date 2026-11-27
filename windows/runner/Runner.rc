@@ -89,11 +89,11 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "com.kawi" "\0"
+            VALUE "CompanyName", "id.web.marcelio" "\0"
             VALUE "FileDescription", "kawi" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "kawi" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 com.kawi. All rights reserved." "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 id.web.marcelio. All rights reserved." "\0"
             VALUE "OriginalFilename", "kawi.exe" "\0"
             VALUE "ProductName", "kawi" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
