@@ -347,7 +347,7 @@ void main() {
 
       // Verify that speak() received text from page 0 AND page 1
       expect(mockNotifier.lastSpokenText, isNotNull);
-      expect(mockNotifier.lastSpokenText, contains('CHAPTER 1'));
+      expect(mockNotifier.lastSpokenText, contains('Chapter 1'));
       expect(mockNotifier.lastSpokenText, contains('It was the best of times'));
       expect(
         mockNotifier.lastSpokenText,
@@ -620,6 +620,24 @@ class _MockReaderTtsNotifier extends TtsStateNotifier {
       currentSentenceText: sentences.isNotEmpty
           ? sentences[startSentenceIndex].text
           : '',
+    );
+  }
+
+  @override
+  void speakChunks(List<SentenceChunk> chunks, {int startSentenceIndex = 0}) {
+    final clampedIndex = chunks.isNotEmpty
+        ? startSentenceIndex.clamp(0, chunks.length - 1)
+        : 0;
+    final currentChunk = chunks.isNotEmpty ? chunks[clampedIndex] : null;
+    lastSpokenText = chunks.sublist(clampedIndex).map((c) => c.text).join(' ');
+    state = state.copyWith(
+      playbackState: TtsPlaybackState.playing,
+      currentSentenceIndex: clampedIndex,
+      totalSentences: chunks.length,
+      currentSentenceText: currentChunk?.text ?? '',
+      currentSentenceStartAnchor: currentChunk?.startAnchor,
+      currentSentenceEndAnchor: currentChunk?.endAnchor,
+      clearSentenceAnchors: currentChunk?.startAnchor == null,
     );
   }
 

@@ -1,0 +1,71 @@
+// AUTO GENERATED STYLE BINDINGS FOR piper.h
+// ignore_for_file: type=lint
+import 'dart:ffi' as ffi;
+
+/// piper.cpp binding
+class piper_tts {
+  /// Holds the symbol lookup function.
+  final ffi.Pointer<T> Function<T extends ffi.NativeType>(String symbolName)
+      _lookup;
+
+  /// The symbols are looked up in [dynamicLibrary].
+  piper_tts(ffi.DynamicLibrary dynamicLibrary)
+      : _lookup = dynamicLibrary.lookup;
+
+  /// The symbols are looked up with [lookup].
+  piper_tts.fromLookup(
+      ffi.Pointer<T> Function<T extends ffi.NativeType>(String symbolName)
+          lookup)
+      : _lookup = lookup;
+
+  int piper_init_model(
+    ffi.Pointer<ffi.Char> modelPath,
+  ) {
+    return _piper_init_model(modelPath);
+  }
+
+  late final _piper_init_modelPtr =
+      _lookup<ffi.NativeFunction<ffi.Int Function(ffi.Pointer<ffi.Char>)>>(
+          'piper_init_model');
+  late final _piper_init_model =
+      _piper_init_modelPtr.asFunction<int Function(ffi.Pointer<ffi.Char>)>();
+
+  void piper_clear_model() {
+    _piper_clear_model();
+  }
+
+  late final _piper_clear_modelPtr =
+      _lookup<ffi.NativeFunction<ffi.Void Function()>>('piper_clear_model');
+  late final _piper_clear_model =
+      _piper_clear_modelPtr.asFunction<void Function()>();
+
+  ffi.Pointer<ffi.Char> piper_generate_speech(
+    ffi.Pointer<ffi.Char> modelPath,
+    ffi.Pointer<ffi.Char> prompt,
+  ) {
+    return _piper_generate_speech(
+      modelPath,
+      prompt,
+    );
+  }
+
+  late final _piper_generate_speechPtr = _lookup<
+      ffi.NativeFunction<
+          ffi.Pointer<ffi.Char> Function(ffi.Pointer<ffi.Char>,
+              ffi.Pointer<ffi.Char>)>>('piper_generate_speech');
+  late final _piper_generate_speech = _piper_generate_speechPtr.asFunction<
+      ffi.Pointer<ffi.Char> Function(
+          ffi.Pointer<ffi.Char>, ffi.Pointer<ffi.Char>)>();
+
+  void piper_free_string(
+    ffi.Pointer<ffi.Char> str,
+  ) {
+    _piper_free_string(str);
+  }
+
+  late final _piper_free_stringPtr =
+      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Char>)>>(
+          'piper_free_string');
+  late final _piper_free_string =
+      _piper_free_stringPtr.asFunction<void Function(ffi.Pointer<ffi.Char>)>();
+}

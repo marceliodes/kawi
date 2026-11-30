@@ -1,0 +1,666 @@
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
+#include <onnxruntime_cxx_api.h>
+
+#include "json.hpp"
+#include "piper.h"
+#include "piper.hpp"
+#include "utf8.h"
+#include "wavfile.hpp"
+
+using json = nlohmann::json;
+using namespace std;
+
+namespace {
+
+std::mutex g_session_mutex;
+std::unique_ptr<piper::Voice> g_voice;
+std::string g_loaded_model_path;
+std::atomic<uint64_t> g_wav_counter{0};
+
+std::string resolve_model_path(const char* modelPath) {
+  if (modelPath != nullptr && modelPath[0] != '\0') {
+    return std::string(modelPath);
+  }
+  if (!g_loaded_model_path.empty()) {
+    return g_loaded_model_path;
+  }
+  return (piper::get_share_path() / "piper" / "en_US-curie-medium-V1.4.onnx")
+      .string();
+}
+
+void ensure_voice_loaded_locked(const std::string& model_path) {
+  if (g_voice && g_loaded_model_path == model_path) {
+    return;
+  }
+
+  g_voice.reset();
+  g_loaded_model_path.clear();
+
+  if (!std::filesystem::exists(model_path)) {
+    throw std::runtime_error("Model file does not exist: " + model_path);
+  }
+
+  const std::string config_path = model_path + ".json";
+  if (!std::filesystem::exists(config_path)) {
+    throw std::runtime_error("Model config does not exist: " + config_path);
+  }
+
+  auto voice = std::make_unique<piper::Voice>();
+  std::optional<piper::SpeakerId> speakerId;
+  piper::loadVoice(model_path, config_path, *voice, speakerId, false);
+
+  g_voice = std::move(voice);
+  g_loaded_model_path = model_path;
+}
+
+char* dup_c_string(const std::string& s) {
+#ifdef _WIN32
+  return _strdup(s.c_str());
+#else
+  return strdup(s.c_str());
+#endif
+}
+
+} // namespace
+
+extern "C" {
+
+EXPORT int piper_init_model(const char* modelPath) {
+  if (modelPath == nullptr || modelPath[0] == '\0') {
+    return -1;
+  }
+  try {
+    std::lock_guard<std::mutex> lock(g_session_mutex);
+    ensure_voice_loaded_locked(std::string(modelPath));
+    return 0;
+  } catch (const std::exception& e) {
+    fprintf(stderr, "piper_init_model failed: %s\n", e.what());
+    return -1;
+  } catch (...) {
+    fprintf(stderr, "piper_init_model failed with unknown error\n");
+    return -1;
+  }
+}
+
+EXPORT void piper_clear_model(void) {
+  try {
+    std::lock_guard<std::mutex> lock(g_session_mutex);
+    g_voice.reset();
+    g_loaded_model_path.clear();
+  } catch (...) {
+  }
+}
+
+EXPORT char* piper_generate_speech(const char* modelPath, const char* prompt) {
+  if (prompt == nullptr) {
+    return nullptr;
+  }
+
+  try {
+    std::lock_guard<std::mutex> lock(g_session_mutex);
+    const std::string model_path = resolve_model_path(modelPath);
+    ensure_voice_loaded_locked(model_path);
+
+    const std::string text_prompt(prompt);
+
+    const auto now = std::chrono::system_clock::now();
+    const auto millis = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            now.time_since_epoch())
+                            .count();
+    const uint64_t seq =
+        g_wav_counter.fetch_add(1, std::memory_order_relaxed);
+
+    const std::filesystem::path output_path =
+        std::filesystem::temp_directory_path() /
+        ("piper_output_" + std::to_string(millis) + "_" + std::to_string(seq) +
+         ".wav");
+
+    std::ofstream audio_file(output_path, std::ios::binary);
+    if (!audio_file.is_open()) {
+      throw std::runtime_error("Failed to open WAV output file: " +
+                               output_path.string());
+    }
+
+    piper::SynthesisResult result;
+    piper::textToWavFile(*g_voice, text_prompt, audio_file, result);
+    audio_file.flush();
+    audio_file.close();
+
+    return dup_c_string(output_path.string());
+  } catch (const std::exception& e) {
+    fprintf(stderr, "piper_generate_speech failed: %s\n", e.what());
+    return nullptr;
+  } catch (...) {
+    fprintf(stderr, "piper_generate_speech failed with unknown error\n");
+    return nullptr;
+  }
+}
+
+EXPORT void piper_free_string(char* str) {
+  std::free(str);
+}
+
+} // extern "C"
+
+namespace piper {
+
+#ifdef _PIPER_VERSION
+#define _STR(x) #x
+#define STR(x) _STR(x)
+const std::string VERSION = STR(_PIPER_VERSION);
+#else
+const std::string VERSION = "";
+#endif
+
+const float MAX_WAV_VALUE = 32767.0f;
+const std::string instanceName{"piper"};
+
+std::string getVersion() { return VERSION; }
+
+std::filesystem::path get_share_path() {
+  std::vector<std::filesystem::path> candidates;
+
+#ifdef _WIN32
+  wchar_t exeBuf[MAX_PATH] = {0};
+  DWORD len = GetModuleFileNameW(nullptr, exeBuf, MAX_PATH);
+  if (len > 0) {
+    auto exeDir = std::filesystem::path(exeBuf).parent_path();
+    candidates.push_back(exeDir / "share");
+    candidates.push_back(exeDir.parent_path() / "share");
+    candidates.push_back(exeDir / "data" / "share");
+  }
+#else
+  Dl_info dl_info{};
+  if (dladdr(reinterpret_cast<const void*>(&piper_init_model), &dl_info) != 0 &&
+      dl_info.dli_fname != nullptr) {
+    std::error_code ec;
+    auto libDir =
+        std::filesystem::weakly_canonical(dl_info.dli_fname, ec).parent_path();
+    if (!ec) {
+      candidates.push_back(libDir / "share");
+      candidates.push_back(libDir.parent_path() / "share");
+    }
+  }
+
+  std::error_code exe_ec;
+  auto exePath = std::filesystem::canonical("/proc/self/exe", exe_ec);
+  if (!exe_ec) {
+    auto exeDir = exePath.parent_path();
+    candidates.push_back(exeDir / "share");
+    candidates.push_back(exeDir.parent_path() / "share");
+    candidates.push_back(exeDir / "data" / "share");
+  }
+
+  candidates.emplace_back("/usr/share");
+  candidates.emplace_back("/usr/local/share");
+#endif
+
+  for (const auto& candidate : candidates) {
+    std::error_code ec;
+    if (std::filesystem::exists(candidate / "espeak-ng-data", ec)) {
+      return candidate;
+    }
+  }
+
+  throw std::runtime_error("Failed to find espeak-ng-data directory");
+}
+
+char* get_c_str_path(std::filesystem::path datapath) {
+  return dup_c_string(datapath.string());
+}
+
+bool isSingleCodepoint(std::string s) {
+  return utf8::distance(s.begin(), s.end()) == 1;
+}
+
+Phoneme getCodepoint(std::string s) {
+  utf8::iterator character_iter(s.begin(), s.begin(), s.end());
+  return *character_iter;
+}
+
+void parsePhonemizeConfig(json &configRoot, PhonemizeConfig &phonemizeConfig) {
+  if (configRoot.contains("espeak")) {
+    auto espeakValue = configRoot["espeak"];
+    if (espeakValue.contains("voice")) {
+      phonemizeConfig.locale = espeakValue["voice"].get<std::string>();
+    }
+  }
+
+  if (configRoot.contains("phoneme_type")) {
+    auto phonemeTypeStr = configRoot["phoneme_type"].get<std::string>();
+    if (phonemeTypeStr == "text") {
+      phonemizeConfig.phonemeType = TextPhonemes;
+    }
+  }
+
+  if (configRoot.contains("phoneme_id_map")) {
+    auto phonemeIdMapValue = configRoot["phoneme_id_map"];
+    for (auto &fromPhonemeItem : phonemeIdMapValue.items()) {
+      std::string fromPhoneme = fromPhonemeItem.key();
+      if (!isSingleCodepoint(fromPhoneme)) {
+        std::stringstream idsStr;
+        for (auto &toIdValue : fromPhonemeItem.value()) {
+          PhonemeId toId = toIdValue.get<PhonemeId>();
+          idsStr << toId << ",";
+        }
+
+        fprintf(stderr, "\"%s\" is not a single codepoint (ids=%s)\n",
+                fromPhoneme.c_str(), idsStr.str().c_str());
+        throw std::runtime_error(
+            "Phonemes must be one codepoint (phoneme id map)");
+      }
+
+      auto fromCodepoint = getCodepoint(fromPhoneme);
+      for (auto &toIdValue : fromPhonemeItem.value()) {
+        PhonemeId toId = toIdValue.get<PhonemeId>();
+        phonemizeConfig.phonemeIdMap[fromCodepoint].push_back(toId);
+      }
+    }
+  }
+
+  if (configRoot.contains("phoneme_map")) {
+    if (!phonemizeConfig.phonemeMap) {
+      phonemizeConfig.phonemeMap.emplace();
+    }
+
+    auto phonemeMapValue = configRoot["phoneme_map"];
+    for (auto &fromPhonemeItem : phonemeMapValue.items()) {
+      std::string fromPhoneme = fromPhonemeItem.key();
+      if (!isSingleCodepoint(fromPhoneme)) {
+        fprintf(stderr, "\"%s\" is not a single codepoint\n",
+                fromPhoneme.c_str());
+        throw std::runtime_error(
+            "Phonemes must be one codepoint (phoneme map)");
+      }
+
+      auto fromCodepoint = getCodepoint(fromPhoneme);
+      for (auto &toPhonemeValue : fromPhonemeItem.value()) {
+        std::string toPhoneme = toPhonemeValue.get<std::string>();
+        if (!isSingleCodepoint(toPhoneme)) {
+          throw std::runtime_error(
+              "Phonemes must be one codepoint (phoneme map)");
+        }
+
+        auto toCodepoint = getCodepoint(toPhoneme);
+        (*phonemizeConfig.phonemeMap)[fromCodepoint].push_back(toCodepoint);
+      }
+    }
+  }
+}
+
+void parseSynthesisConfig(json &configRoot, SynthesisConfig &synthesisConfig) {
+  if (configRoot.contains("audio")) {
+    auto audioValue = configRoot["audio"];
+    if (audioValue.contains("sample_rate")) {
+      synthesisConfig.sampleRate = audioValue.value("sample_rate", 22050);
+    }
+  }
+
+  if (configRoot.contains("inference")) {
+    auto inferenceValue = configRoot["inference"];
+    if (inferenceValue.contains("noise_scale")) {
+      synthesisConfig.noiseScale = inferenceValue.value("noise_scale", 0.667f);
+    }
+
+    if (inferenceValue.contains("length_scale")) {
+      synthesisConfig.lengthScale = inferenceValue.value("length_scale", 1.0f);
+    }
+
+    if (inferenceValue.contains("noise_w")) {
+      synthesisConfig.noiseW = inferenceValue.value("noise_w", 0.8f);
+    }
+
+    if (inferenceValue.contains("phoneme_silence")) {
+      synthesisConfig.phonemeSilenceSeconds.emplace();
+      auto phonemeSilenceValue = inferenceValue["phoneme_silence"];
+      for (auto &phonemeItem : phonemeSilenceValue.items()) {
+        std::string phonemeStr = phonemeItem.key();
+        if (!isSingleCodepoint(phonemeStr)) {
+          fprintf(stderr, "\"%s\" is not a single codepoint\n",
+                  phonemeStr.c_str());
+          throw std::runtime_error(
+              "Phonemes must be one codepoint (phoneme silence)");
+        }
+
+        auto phoneme = getCodepoint(phonemeStr);
+        (*synthesisConfig.phonemeSilenceSeconds)[phoneme] =
+            phonemeItem.value().get<float>();
+      }
+    }
+  }
+}
+
+void parseModelConfig(json &configRoot, ModelConfig &modelConfig) {
+  modelConfig.numSpeakers = configRoot["num_speakers"].get<SpeakerId>();
+
+  if (configRoot.contains("speaker_id_map")) {
+    if (!modelConfig.speakerIdMap) {
+      modelConfig.speakerIdMap.emplace();
+    }
+
+    auto speakerIdMapValue = configRoot["speaker_id_map"];
+    for (auto &speakerItem : speakerIdMapValue.items()) {
+      std::string speakerName = speakerItem.key();
+      (*modelConfig.speakerIdMap)[speakerName] =
+          speakerItem.value().get<SpeakerId>();
+    }
+  }
+}
+
+void loadModel(std::string modelPath, ModelSession &session, bool useCuda) {
+  printf("Loading onnx model from %s\n", modelPath.c_str());
+  session.env = Ort::Env(OrtLoggingLevel::ORT_LOGGING_LEVEL_WARNING,
+                         instanceName.c_str());
+  session.env.DisableTelemetryEvents();
+
+  if (useCuda) {
+    OrtCUDAProviderOptions cuda_options{};
+    cuda_options.cudnn_conv_algo_search = OrtCudnnConvAlgoSearchHeuristic;
+    session.options.AppendExecutionProvider_CUDA(cuda_options);
+  }
+
+  session.options.SetGraphOptimizationLevel(
+      GraphOptimizationLevel::ORT_DISABLE_ALL);
+
+  session.options.DisableCpuMemArena();
+  session.options.DisableMemPattern();
+  session.options.DisableProfiling();
+
+  auto startTime = std::chrono::steady_clock::now();
+
+#ifdef _WIN32
+  auto modelPathW = std::wstring(modelPath.begin(), modelPath.end());
+  auto modelPathStr = modelPathW.c_str();
+#else
+  auto modelPathStr = modelPath.c_str();
+#endif
+
+  session.onnx = Ort::Session(session.env, modelPathStr, session.options);
+
+  auto endTime = std::chrono::steady_clock::now();
+  printf("Loaded onnx model in %f second(s)\n",
+         std::chrono::duration<double>(endTime - startTime).count());
+}
+
+void loadVoice(std::string modelPath,
+               std::string modelConfigPath, Voice &voice,
+               std::optional<SpeakerId> &speakerId, bool useCuda) {
+  printf("Parsing voice config at %s\n", modelConfigPath.c_str());
+  std::ifstream modelConfigFile(modelConfigPath);
+  voice.configRoot = json::parse(modelConfigFile);
+
+  parsePhonemizeConfig(voice.configRoot, voice.phonemizeConfig);
+  parseSynthesisConfig(voice.configRoot, voice.synthesisConfig);
+  parseModelConfig(voice.configRoot, voice.modelConfig);
+
+  if (voice.modelConfig.numSpeakers > 1) {
+    if (speakerId) {
+      voice.synthesisConfig.speakerId = speakerId;
+    } else {
+      voice.synthesisConfig.speakerId = 0;
+    }
+  }
+
+  printf("Voice contains %d speaker(s)\n", voice.modelConfig.numSpeakers);
+
+  loadModel(modelPath, voice.session, useCuda);
+}
+
+void synthesize(std::vector<PhonemeId> &phonemeIds,
+                SynthesisConfig &synthesisConfig, ModelSession &session,
+                std::vector<int16_t> &audioBuffer, SynthesisResult &result) {
+  printf("Synthesizing audio for %d phoneme id(s)\n", (int)phonemeIds.size());
+
+  auto memoryInfo = Ort::MemoryInfo::CreateCpu(
+      OrtAllocatorType::OrtArenaAllocator, OrtMemType::OrtMemTypeDefault);
+
+  std::vector<int64_t> phonemeIdLengths{(int64_t)phonemeIds.size()};
+  std::vector<float> scales{synthesisConfig.noiseScale,
+                            synthesisConfig.lengthScale,
+                            synthesisConfig.noiseW};
+
+  std::vector<Ort::Value> inputTensors;
+  std::vector<int64_t> phonemeIdsShape{1, (int64_t)phonemeIds.size()};
+  inputTensors.push_back(Ort::Value::CreateTensor<int64_t>(
+      memoryInfo, phonemeIds.data(), phonemeIds.size(), phonemeIdsShape.data(),
+      phonemeIdsShape.size()));
+
+  std::vector<int64_t> phomemeIdLengthsShape{(int64_t)phonemeIdLengths.size()};
+  inputTensors.push_back(Ort::Value::CreateTensor<int64_t>(
+      memoryInfo, phonemeIdLengths.data(), phonemeIdLengths.size(),
+      phomemeIdLengthsShape.data(), phomemeIdLengthsShape.size()));
+
+  std::vector<int64_t> scalesShape{(int64_t)scales.size()};
+  inputTensors.push_back(
+      Ort::Value::CreateTensor<float>(memoryInfo, scales.data(), scales.size(),
+                                      scalesShape.data(), scalesShape.size()));
+
+  std::vector<int64_t> speakerId{
+      (int64_t)synthesisConfig.speakerId.value_or(0)};
+  std::vector<int64_t> speakerIdShape{(int64_t)speakerId.size()};
+
+  if (synthesisConfig.speakerId) {
+    inputTensors.push_back(Ort::Value::CreateTensor<int64_t>(
+        memoryInfo, speakerId.data(), speakerId.size(), speakerIdShape.data(),
+        speakerIdShape.size()));
+  }
+
+  std::array<const char *, 4> inputNames = {"input", "input_lengths", "scales",
+                                            "sid"};
+  std::array<const char *, 1> outputNames = {"output"};
+
+  auto startTime = std::chrono::steady_clock::now();
+  auto outputTensors = session.onnx.Run(
+      Ort::RunOptions{nullptr}, inputNames.data(), inputTensors.data(),
+      inputTensors.size(), outputNames.data(), outputNames.size());
+  auto endTime = std::chrono::steady_clock::now();
+
+  if ((outputTensors.size() != 1) || (!outputTensors.front().IsTensor())) {
+    throw std::runtime_error("Invalid output tensors");
+  }
+  auto inferDuration = std::chrono::duration<double>(endTime - startTime);
+  result.inferSeconds = inferDuration.count();
+
+  const float *audio = outputTensors.front().GetTensorData<float>();
+  auto audioShape =
+      outputTensors.front().GetTensorTypeAndShapeInfo().GetShape();
+  int64_t audioCount = audioShape[audioShape.size() - 1];
+
+  result.audioSeconds = (double)audioCount / (double)synthesisConfig.sampleRate;
+  result.realTimeFactor = 0.0;
+  if (result.audioSeconds > 0) {
+    result.realTimeFactor = result.inferSeconds / result.audioSeconds;
+  }
+  printf("Synthesized %f second(s) of audio in %f second(s)\n",
+         result.audioSeconds, result.inferSeconds);
+
+  float maxAudioValue = 0.01f;
+  for (int64_t i = 0; i < audioCount; i++) {
+    float audioValue = std::fabs(audio[i]);
+    if (audioValue > maxAudioValue) {
+      maxAudioValue = audioValue;
+    }
+  }
+
+  audioBuffer.reserve(
+      static_cast<std::size_t>(std::max<int64_t>(0, audioCount)));
+
+  float audioScale = (MAX_WAV_VALUE / std::max(0.01f, maxAudioValue));
+  for (int64_t i = 0; i < audioCount; i++) {
+    int16_t intAudioValue = static_cast<int16_t>(
+        std::clamp(audio[i] * audioScale,
+                   static_cast<float>(std::numeric_limits<int16_t>::min()),
+                   static_cast<float>(std::numeric_limits<int16_t>::max())));
+
+    audioBuffer.push_back(intAudioValue);
+  }
+
+  for (std::size_t i = 0; i < outputTensors.size(); i++) {
+    Ort::detail::OrtRelease(outputTensors[i].release());
+  }
+
+  for (std::size_t i = 0; i < inputTensors.size(); i++) {
+    Ort::detail::OrtRelease(inputTensors[i].release());
+  }
+}
+
+void textToAudio(Voice &voice, std::string text, std::vector<int16_t> &audioBuffer, SynthesisResult &result, const std::function<void()> &audioCallback) {
+  std::size_t sentenceSilenceSamples = 0;
+  if (voice.synthesisConfig.sentenceSilenceSeconds > 0) {
+    sentenceSilenceSamples = (std::size_t)(
+        voice.synthesisConfig.sentenceSilenceSeconds *
+        voice.synthesisConfig.sampleRate * voice.synthesisConfig.channels);
+  }
+
+  printf("Phonemizing text: %s\n", text.c_str());
+  std::vector<std::vector<Phoneme>> phonemes;
+
+  if (voice.phonemizeConfig.phonemeType == eSpeakPhonemes) {
+    eSpeakPhonemeConfig eSpeakConfig;
+    eSpeakConfig.locale = voice.phonemizeConfig.locale;
+    phonemize_eSpeak(text, eSpeakConfig, phonemes);
+  } else {
+    CodepointsPhonemeConfig codepointsConfig;
+    phonemize_codepoints(text, codepointsConfig, phonemes);
+  }
+
+  std::vector<PhonemeId> phonemeIds;
+  std::map<Phoneme, std::size_t> missingPhonemes;
+  for (auto phonemesIter = phonemes.begin(); phonemesIter != phonemes.end();
+       ++phonemesIter) {
+    std::vector<Phoneme> &sentencePhonemes = *phonemesIter;
+
+    std::vector<std::shared_ptr<std::vector<Phoneme>>> phrasePhonemes;
+    std::vector<SynthesisResult> phraseResults;
+    std::vector<size_t> phraseSilenceSamples;
+
+    PhonemeIdConfig idConfig;
+    idConfig.phonemeIdMap =
+        std::make_shared<PhonemeIdMap>(voice.phonemizeConfig.phonemeIdMap);
+
+    if (voice.synthesisConfig.phonemeSilenceSeconds) {
+      std::map<Phoneme, float> &phonemeSilenceSeconds =
+          *voice.synthesisConfig.phonemeSilenceSeconds;
+
+      auto currentPhrasePhonemes = std::make_shared<std::vector<Phoneme>>();
+      phrasePhonemes.push_back(currentPhrasePhonemes);
+
+      for (auto sentencePhonemesIter = sentencePhonemes.begin();
+           sentencePhonemesIter != sentencePhonemes.end();
+           sentencePhonemesIter++) {
+        Phoneme &currentPhoneme = *sentencePhonemesIter;
+        currentPhrasePhonemes->push_back(currentPhoneme);
+
+        if (phonemeSilenceSeconds.count(currentPhoneme) > 0) {
+          phraseSilenceSamples.push_back(
+              (std::size_t)(phonemeSilenceSeconds[currentPhoneme] *
+                            voice.synthesisConfig.sampleRate *
+                            voice.synthesisConfig.channels));
+
+          currentPhrasePhonemes = std::make_shared<std::vector<Phoneme>>();
+          phrasePhonemes.push_back(currentPhrasePhonemes);
+        }
+      }
+    } else {
+      phrasePhonemes.push_back(
+          std::make_shared<std::vector<Phoneme>>(sentencePhonemes));
+    }
+
+    while (phraseResults.size() < phrasePhonemes.size()) {
+      phraseResults.emplace_back();
+    }
+
+    while (phraseSilenceSamples.size() < phrasePhonemes.size()) {
+      phraseSilenceSamples.push_back(0);
+    }
+
+    for (size_t phraseIdx = 0; phraseIdx < phrasePhonemes.size(); phraseIdx++) {
+      if (phrasePhonemes[phraseIdx]->empty()) {
+        continue;
+      }
+
+      phonemes_to_ids(*(phrasePhonemes[phraseIdx]), idConfig, phonemeIds,
+                      missingPhonemes);
+
+      synthesize(phonemeIds, voice.synthesisConfig, voice.session, audioBuffer,
+                 phraseResults[phraseIdx]);
+
+      for (std::size_t i = 0; i < phraseSilenceSamples[phraseIdx]; i++) {
+        audioBuffer.push_back(0);
+      }
+
+      result.audioSeconds += phraseResults[phraseIdx].audioSeconds;
+      result.inferSeconds += phraseResults[phraseIdx].inferSeconds;
+
+      phonemeIds.clear();
+    }
+
+    if (sentenceSilenceSamples > 0) {
+      for (std::size_t i = 0; i < sentenceSilenceSamples; i++) {
+        audioBuffer.push_back(0);
+      }
+    }
+
+    if (audioCallback) {
+      audioCallback();
+      audioBuffer.clear();
+    }
+
+    phonemeIds.clear();
+  }
+
+  if (!missingPhonemes.empty()) {
+    printf("Missing %zu phoneme(s) from phoneme/id map!\n",
+           missingPhonemes.size());
+
+    for (auto phonemeCount : missingPhonemes) {
+      std::string phonemeStr;
+      utf8::append(phonemeCount.first, std::back_inserter(phonemeStr));
+      printf("Missing \"%s\" (\\u%04X): %zu time(s)\n", phonemeStr.c_str(),
+             (uint32_t)phonemeCount.first, phonemeCount.second);
+    }
+  }
+
+  if (result.audioSeconds > 0) {
+    result.realTimeFactor = result.inferSeconds / result.audioSeconds;
+  }
+}
+
+void textToWavFile(Voice &voice, std::string text,
+                   std::ostream &audioFile, SynthesisResult &result) {
+  std::vector<int16_t> audioBuffer;
+  textToAudio(voice, text, audioBuffer, result, nullptr);
+
+  auto synthesisConfig = voice.synthesisConfig;
+  writeWavHeader(synthesisConfig.sampleRate, synthesisConfig.sampleWidth,
+                 synthesisConfig.channels, (int32_t)audioBuffer.size(),
+                 audioFile);
+
+  audioFile.write((const char *)audioBuffer.data(),
+                  sizeof(int16_t) * audioBuffer.size());
+}
+
+} // namespace piper

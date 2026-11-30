@@ -101,10 +101,8 @@ foreach(ffi_plugin ${FLUTTER_FFI_PLUGIN_LIST})
 endforeach()
 if(TARGET piper)
   add_dependencies(piper flutter_assemble)
-  set_target_properties(piper PROPERTIES
-    INSTALL_RPATH "$ORIGIN:$ORIGIN/lib"
-    BUILD_RPATH "$ORIGIN:$ORIGIN/lib"
-  )
+  set_property(TARGET piper APPEND PROPERTY INSTALL_RPATH "$ORIGIN:$ORIGIN/lib")
+  set_property(TARGET piper APPEND PROPERTY BUILD_RPATH "$ORIGIN:$ORIGIN/lib")
 endif()
 
 

@@ -50,6 +50,8 @@ dependency_overrides:
   flutter_onnxruntime:
     path: plugins/flutter_onnxruntime
   path_provider_foundation: 2.5.1
+  piper_tts:
+    path: plugins/piper_tts
   windows_file_picker:
     path: plugins/windows_file_picker
   win32: 5.12.0

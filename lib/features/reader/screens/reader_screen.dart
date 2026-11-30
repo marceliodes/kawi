@@ -790,19 +790,30 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                   .replaceAll(RegExp(r'\s+'), ' ')
                   .trim()
                   .toLowerCase();
-              final needleWords = needle
-                  .replaceAll(RegExp(r'[“”"’‘\.,;:!?\(\)\[\]]'), ' ')
-                  .split(RegExp(r'\s+'))
-                  .where((w) => w.length > 1)
-                  .take(5)
-                  .toList();
+              var exactMatchIndex = -1;
               for (var i = 0; i < chunks.length; i++) {
-                final cText = chunks[i].text.toLowerCase();
-                if (cText.contains(needle) ||
-                    (needleWords.isNotEmpty &&
-                        needleWords.every(cText.contains))) {
-                  startIndex = i;
+                if (chunks[i].text.toLowerCase().contains(needle)) {
+                  exactMatchIndex = i;
                   break;
+                }
+              }
+              if (exactMatchIndex != -1) {
+                startIndex = exactMatchIndex;
+              } else {
+                final needleWords = needle
+                    .replaceAll(RegExp(r'[“”"’‘\.,;:!?\(\)\[\]]'), ' ')
+                    .split(RegExp(r'\s+'))
+                    .where((w) => w.length > 1 || RegExp(r'^\d+$').hasMatch(w))
+                    .take(5)
+                    .toList();
+                if (needleWords.isNotEmpty) {
+                  for (var i = 0; i < chunks.length; i++) {
+                    final cText = chunks[i].text.toLowerCase();
+                    if (needleWords.every(cText.contains)) {
+                      startIndex = i;
+                      break;
+                    }
+                  }
                 }
               }
             } else if (!settings.isPaginated) {

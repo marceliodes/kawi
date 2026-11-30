@@ -44,6 +44,24 @@ class MockTtsNotifier extends TtsStateNotifier {
   }
 
   @override
+  void speakChunks(List<SentenceChunk> chunks, {int startSentenceIndex = 0}) {
+    playCalled = true;
+    final clampedIndex = chunks.isNotEmpty
+        ? startSentenceIndex.clamp(0, chunks.length - 1)
+        : 0;
+    final currentChunk = chunks.isNotEmpty ? chunks[clampedIndex] : null;
+    state = state.copyWith(
+      playbackState: TtsPlaybackState.playing,
+      currentSentenceIndex: clampedIndex,
+      totalSentences: chunks.length,
+      currentSentenceText: currentChunk?.text ?? '',
+      currentSentenceStartAnchor: currentChunk?.startAnchor,
+      currentSentenceEndAnchor: currentChunk?.endAnchor,
+      clearSentenceAnchors: currentChunk?.startAnchor == null,
+    );
+  }
+
+  @override
   void play() {
     playCalled = true;
     state = state.copyWith(playbackState: TtsPlaybackState.playing);

@@ -782,20 +782,30 @@ class PiperEngineBridge implements TtsEngineBridge {
         p.join(exeDir, 'lib'),
         p.join(exeDir, 'data', 'lib'),
         p.join(exeDir, '..', 'bundle', 'lib'),
-        '/home/iruku/Dev/main/kawi/build/linux/x64/debug/bundle/lib',
+        p.join(
+          Directory.current.path,
+          'build',
+          'linux',
+          'x64',
+          'debug',
+          'bundle',
+          'lib',
+        ),
       ];
 
       for (final dir in searchDirs) {
         if (!Directory(dir).existsSync()) continue;
 
         if (Platform.isLinux) {
-          final onnx = File(p.join(dir, 'libonnxruntime.so.1.14.1'));
-          if (onnx.existsSync()) {
+          for (final ortName in ['libonnxruntime.so.1.18.1', 'libonnxruntime.so']) {
+            final onnx = File(p.join(dir, ortName));
+            if (!onnx.existsSync()) continue;
             try {
               DynamicLibrary.open(onnx.path);
               AppLogger.d(
                 '>>> [PIPER BRIDGE] Pre-loaded onnxruntime from: ${onnx.path} <<<',
               );
+              break;
             } catch (e, st) {
               AppLogger.w(
                 '>>> [PIPER BRIDGE] Note on loading ${onnx.path}: $e <<<',
@@ -917,32 +927,40 @@ class PiperEngineBridge implements TtsEngineBridge {
         AppLogger.d(
           '>>> [PIPER BRIDGE] Piper generateSpeech returned file: ${file.path} (exists: ${file.existsSync()}) <<<',
         );
-        if (file.existsSync() && _isSpeaking) {
-          final bytes = await file.readAsBytes();
-          if (bytes.length > 44) {
-            final pcm = bytes.sublist(44);
-            final samples = <double>[];
-            for (var i = 0; i < pcm.length - 1; i += 2) {
-              final sample16 = pcm.buffer.asByteData().getInt16(
-                i,
-                Endian.little,
-              );
-              samples.add(sample16 / 32768.0);
-            }
-            onAudioBuffer?.call(samples, 22050);
+        try {
+          if (file.existsSync() && _isSpeaking) {
+            final bytes = await file.readAsBytes();
+            if (bytes.length > 44) {
+              final pcm = bytes.sublist(44);
+              final samples = <double>[];
+              for (var i = 0; i < pcm.length - 1; i += 2) {
+                final sample16 = pcm.buffer.asByteData().getInt16(
+                  i,
+                  Endian.little,
+                );
+                samples.add(sample16 / 32768.0);
+              }
+              onAudioBuffer?.call(samples, 22050);
 
-            final durationMs = ((pcm.length / (22050 * 2)) * 1000).round();
-            AppLogger.d(
-              '>>> [PIPER BRIDGE] Piper finished synthesis: ${bytes.length} bytes (${durationMs}ms) for sentence: "$text" <<<',
-            );
-            final timedWords = _computeTimedWords(words, durationMs);
-            onAudioBytes?.call(
-              Uint8List.fromList(bytes),
-              durationMs,
-              timedWords,
-            );
-            return;
+              final durationMs = ((pcm.length / (22050 * 2)) * 1000).round();
+              AppLogger.d(
+                '>>> [PIPER BRIDGE] Piper finished synthesis: ${bytes.length} bytes (${durationMs}ms) for sentence: "$text" <<<',
+              );
+              final timedWords = _computeTimedWords(words, durationMs);
+              onAudioBytes?.call(
+                Uint8List.fromList(bytes),
+                durationMs,
+                timedWords,
+              );
+              return;
+            }
           }
+        } finally {
+          try {
+            if (file.existsSync()) {
+              file.deleteSync();
+            }
+          } catch (_) {}
         }
       } catch (e, st) {
         AppLogger.e(

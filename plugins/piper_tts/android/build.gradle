@@ -1,0 +1,50 @@
+group 'com.example.piper_tts'
+version '1.0'
+
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+
+    dependencies {
+        classpath 'com.android.tools.build:gradle:7.3.0'
+    }
+}
+
+rootProject.allprojects {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+apply plugin: 'com.android.library'
+
+android {
+    if (project.android.hasProperty("namespace")) {
+        namespace 'com.example.piper_tts'
+    }
+
+    compileSdk 34
+    ndkVersion android.ndkVersion
+
+    externalNativeBuild {
+        cmake {
+            path "../src/piper/CMakeLists.txt"
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    defaultConfig {
+        minSdkVersion 23
+        targetSdkVersion 34
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+    }
+}

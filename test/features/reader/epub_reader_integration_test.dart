@@ -124,6 +124,40 @@ class _MockEpubTtsNotifier extends TtsStateNotifier {
     );
   }
 
+  @override
+  void speakChunks(List<SentenceChunk> chunks, {int startSentenceIndex = 0}) {
+    speakCallCount++;
+    final clampedIndex = chunks.isNotEmpty
+        ? startSentenceIndex.clamp(0, chunks.length - 1)
+        : 0;
+    final currentChunk = chunks.isNotEmpty ? chunks[clampedIndex] : null;
+    lastSpokenText = chunks.sublist(clampedIndex).map((c) => c.text).join(' ');
+    state = state.copyWith(
+      playbackState: TtsPlaybackState.playing,
+      currentSentenceText: currentChunk?.text ?? '',
+      currentSentenceIndex: clampedIndex,
+      totalSentences: chunks.length,
+      currentSentenceStartAnchor: currentChunk?.startAnchor,
+      currentSentenceEndAnchor: currentChunk?.endAnchor,
+      clearSentenceAnchors: currentChunk?.startAnchor == null,
+    );
+  }
+
+  @override
+  void play() {
+    state = state.copyWith(playbackState: TtsPlaybackState.playing);
+  }
+
+  @override
+  void pause() {
+    state = state.copyWith(playbackState: TtsPlaybackState.paused);
+  }
+
+  @override
+  void stop() {
+    state = state.copyWith(playbackState: TtsPlaybackState.stopped);
+  }
+
   void updateTtsState({
     required TtsPlaybackState playbackState,
     required String currentSentenceText,

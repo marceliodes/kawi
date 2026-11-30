@@ -1,0 +1,10 @@
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+build/
+pubspec.lock
+src/piper/build/
+src/piper/download/
+src/piper/install/
+src/piper/lib/

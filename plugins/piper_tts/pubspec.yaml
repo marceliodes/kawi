@@ -1,0 +1,38 @@
+name: piper_tts
+description: "piper_tts is a flutter text to speech package for using piper neural voice models cross platform."
+version: 0.0.1
+homepage: "https://github.com/Mobile-Artificial-Intelligence/piper_tts"
+
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+  flutter: '>=3.3.0'
+
+dependencies:
+  ffi: ^2.1.2
+  flutter:
+    sdk: flutter
+  plugin_platform_interface: ^2.0.2
+
+dev_dependencies:
+  ffigen: ^11.0.0
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+
+ffigen:
+  name: 'piper_tts'
+  description: 'piper.cpp binding'
+  output: 'lib/src/bindings.dart'
+  headers:
+    entry-points:
+      - 'src/piper/src/piper.h'
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        ffiPlugin: true
+      linux:
+        ffiPlugin: true
+      windows:
+        ffiPlugin: true
