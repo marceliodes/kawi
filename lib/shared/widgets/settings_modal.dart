@@ -45,11 +45,19 @@ class SettingsModal extends ConsumerStatefulWidget {
 
 class _SettingsModalState extends ConsumerState<SettingsModal> {
   late int _selectedTab;
+  late final ScrollController _scrollController;
 
   @override
   void initState() {
     super.initState();
     _selectedTab = widget.initialTab.clamp(0, 2);
+    _scrollController = ScrollController();
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
   }
 
   @override
@@ -133,6 +141,9 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
                         setState(() {
                           _selectedTab = selection.first;
                         });
+                        if (_scrollController.hasClients) {
+                          _scrollController.jumpTo(0.0);
+                        }
                       },
                       style: _segmentedButtonStyle(theme),
                     ),
@@ -141,26 +152,34 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
                   const Divider(height: Spacing.sm),
 
                   Flexible(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: Spacing.lg,
-                        vertical: Spacing.sm,
+                    child: ScrollConfiguration(
+                      behavior: ScrollConfiguration.of(
+                        context,
+                      ).copyWith(scrollbars: false),
+                      child: SingleChildScrollView(
+                        controller: _scrollController,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: Spacing.lg,
+                          vertical: Spacing.sm,
+                        ),
+                        child: RepaintBoundary(
+                          child: switch (_selectedTab) {
+                            0 => _buildDisplayTab(
+                              theme: theme,
+                              settings: settings,
+                              settingsNotifier: settingsNotifier,
+                              activePreset: activePreset,
+                              presetNotifier: presetNotifier,
+                            ),
+                            1 => _buildAudioTab(
+                              theme: theme,
+                              settings: settings,
+                              settingsNotifier: settingsNotifier,
+                            ),
+                            _ => const AboutTab(),
+                          },
+                        ),
                       ),
-                      child: switch (_selectedTab) {
-                        0 => _buildDisplayTab(
-                          theme: theme,
-                          settings: settings,
-                          settingsNotifier: settingsNotifier,
-                          activePreset: activePreset,
-                          presetNotifier: presetNotifier,
-                        ),
-                        1 => _buildAudioTab(
-                          theme: theme,
-                          settings: settings,
-                          settingsNotifier: settingsNotifier,
-                        ),
-                        _ => const AboutTab(),
-                      },
                     ),
                   ),
                 ],
