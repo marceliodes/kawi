@@ -1354,16 +1354,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   void _seekBackwardTts() {
     final ttsState = ref.read(ttsStateProvider);
     if (ttsState.totalSentences > 0) {
-      final isUnderway =
-          ttsState.isPlaying &&
-          (ttsState.activeWordStart > 0 || ttsState.currentWord.isNotEmpty);
-      if (isUnderway) {
-        ref
-            .read(ttsStateProvider.notifier)
-            .seekSentence(ttsState.currentSentenceIndex);
-      } else {
-        ref.read(ttsStateProvider.notifier).previousSentence();
-      }
+      ref.read(ttsStateProvider.notifier).previousSentence();
     }
   }
 

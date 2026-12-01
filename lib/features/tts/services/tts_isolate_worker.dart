@@ -38,7 +38,6 @@ class TtsIsolateWorker {
   int _playbackGeneration = 0;
   int? _synthesizingIndex;
   final Set<int> _dispatchedIndices = {};
-  int _lastWordStart = -1;
   final TtsTelemetryTracker _telemetry = TtsTelemetryTracker();
 
   /// Entry point called by [Isolate.spawn].
@@ -182,9 +181,6 @@ class TtsIsolateWorker {
           nextIndex: nextIndex,
         );
 
-      case UtteranceProgressCommand(:final word, :final start, :final end):
-        _onUtteranceProgress(start, end, word);
-
       case DisposeCommand():
         _invalidateLookahead();
         _activeVoiceId = null;
@@ -299,7 +295,6 @@ class TtsIsolateWorker {
     _currentIndex = _sentences.isEmpty
         ? 0
         : startSentenceIndex.clamp(0, _sentences.length - 1);
-    _lastWordStart = -1;
 
     final currentChunk = _sentences.isNotEmpty
         ? _sentences[_currentIndex]
@@ -313,16 +308,12 @@ class TtsIsolateWorker {
       currentSentenceStartAnchor: currentChunk?.startAnchor,
       currentSentenceEndAnchor: currentChunk?.endAnchor,
       clearSentenceAnchors: currentChunk?.startAnchor == null,
-      currentWord: '',
-      activeWordStart: 0,
-      activeWordEnd: 0,
     );
 
     _emitState();
   }
 
   Future<void> _play() async {
-    _lastWordStart = -1;
     if (_sentences.isEmpty) {
       AppLogger.w('[TTS Worker] Play aborted: sentences list is empty.');
       return;
@@ -409,10 +400,8 @@ class TtsIsolateWorker {
           currentSentence.text,
           rate: _state.speechRate,
           pitch: _state.pitch,
-          wordSpans: currentSentence.wordSpans,
           isCancelled: () =>
               _playbackGeneration != activeGen || !_state.isPlaying,
-          onWordBoundary: _onUtteranceProgress,
           onDone: () {},
           onAudioBuffer: (samples, sampleRate) {
             if (_playbackGeneration != activeGen) return;
@@ -425,7 +414,7 @@ class TtsIsolateWorker {
               ),
             );
           },
-          onAudioBytes: (wavBytes, durationMs, [words = const []]) {
+          onAudioBytes: (wavBytes, durationMs) {
             if (_playbackGeneration != activeGen) return;
             if (_synthesizingIndex == targetIndex) {
               _synthesizingIndex = null;
@@ -445,7 +434,6 @@ class TtsIsolateWorker {
                 sentenceIndex: targetIndex,
                 wavBytes: wavBytes,
                 durationMs: durationMs,
-                words: words,
                 sentenceText: currentSentence.text,
                 startAnchor: currentSentence.startAnchor,
                 endAnchor: currentSentence.endAnchor,
@@ -511,12 +499,10 @@ class TtsIsolateWorker {
           nextSentence.text,
           rate: _state.speechRate,
           pitch: _state.pitch,
-          wordSpans: nextSentence.wordSpans,
           isCancelled: () =>
               _playbackGeneration != activeGen || !_state.isPlaying,
-          onWordBoundary: (_, _, _) {},
           onDone: () {},
-          onAudioBytes: (wavBytes, durationMs, [words = const []]) {
+          onAudioBytes: (wavBytes, durationMs) {
             if (_playbackGeneration != activeGen) {
               return;
             }
@@ -541,7 +527,6 @@ class TtsIsolateWorker {
                   sentenceIndex: nextIndex,
                   wavBytes: wavBytes,
                   durationMs: durationMs,
-                  words: words,
                   sentenceText: nextSentence.text,
                   startAnchor: nextSentence.startAnchor,
                   endAnchor: nextSentence.endAnchor,
@@ -554,7 +539,6 @@ class TtsIsolateWorker {
                   sentenceIndex: nextIndex,
                   wavBytes: wavBytes,
                   durationMs: durationMs,
-                  words: words,
                   sentenceText: nextSentence.text,
                   startAnchor: nextSentence.startAnchor,
                   endAnchor: nextSentence.endAnchor,
@@ -618,14 +602,10 @@ class TtsIsolateWorker {
   }
 
   void _stop({int? generation}) {
-    _lastWordStart = -1;
     _invalidateLookahead(generation);
     _engineBridge?.stop();
     _state = _state.copyWith(
       playbackState: TtsPlaybackState.stopped,
-      currentWord: '',
-      activeWordStart: 0,
-      activeWordEnd: 0,
     );
     _emitState();
     _toMainPort.send(StopAudioEvent(generation: _playbackGeneration));
@@ -654,7 +634,6 @@ class TtsIsolateWorker {
   void _seekSentence(int index, {int? generation}) {
     if (_sentences.isEmpty) return;
 
-    _lastWordStart = -1;
     _invalidateLookahead(generation);
     _engineBridge?.stop();
     final wasPlaying = _state.isPlaying;
@@ -667,9 +646,6 @@ class TtsIsolateWorker {
       currentSentenceStartAnchor: chunk.startAnchor,
       currentSentenceEndAnchor: chunk.endAnchor,
       clearSentenceAnchors: chunk.startAnchor == null,
-      currentWord: '',
-      activeWordStart: 0,
-      activeWordEnd: 0,
       playbackState: wasPlaying
           ? TtsPlaybackState.playing
           : TtsPlaybackState.stopped,
@@ -684,7 +660,6 @@ class TtsIsolateWorker {
   void _onUtteranceCompleted({bool alreadyPlaying = false, int? nextIndex}) {
     if (_sentences.isEmpty) return;
 
-    _lastWordStart = -1;
     final targetIndex = nextIndex ?? (_currentIndex + 1);
     if (targetIndex < _sentences.length) {
       _currentIndex = targetIndex;
@@ -701,9 +676,6 @@ class TtsIsolateWorker {
         currentSentenceStartAnchor: chunk.startAnchor,
         currentSentenceEndAnchor: chunk.endAnchor,
         clearSentenceAnchors: chunk.startAnchor == null,
-        currentWord: '',
-        activeWordStart: 0,
-        activeWordEnd: 0,
       );
       _emitState();
 
@@ -728,29 +700,9 @@ class TtsIsolateWorker {
       );
       _state = _state.copyWith(
         playbackState: TtsPlaybackState.completed,
-        currentWord: '',
-        activeWordStart: 0,
-        activeWordEnd: 0,
       );
       _emitState();
     }
-  }
-
-  void _onUtteranceProgress(int start, int end, String word) {
-    if (start < _lastWordStart) {
-      return;
-    }
-    _lastWordStart = start;
-
-    _toMainPort.send(
-      WordBoundaryEvent(
-        sentenceIndex: _currentIndex,
-        word: word,
-        start: start,
-        end: end,
-        generation: _playbackGeneration,
-      ),
-    );
   }
 
   void _emitState() {

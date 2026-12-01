@@ -161,13 +161,11 @@ class _MockEpubTtsNotifier extends TtsStateNotifier {
   void updateTtsState({
     required TtsPlaybackState playbackState,
     required String currentSentenceText,
-    String currentWord = '',
     int? currentSentenceIndex,
   }) {
     state = state.copyWith(
       playbackState: playbackState,
       currentSentenceText: currentSentenceText,
-      currentWord: currentWord,
       currentSentenceIndex: currentSentenceIndex ?? state.currentSentenceIndex,
     );
   }
@@ -454,7 +452,6 @@ void main() {
         mockTts.updateTtsState(
           playbackState: TtsPlaybackState.playing,
           currentSentenceText: fullText.split('\n').first,
-          currentWord: targetWord,
         );
         await tester.pump();
 

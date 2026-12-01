@@ -17,7 +17,6 @@ class _ReadyAudioChunk {
   final int sentenceIndex;
   final Uint8List wavBytes;
   final int durationMs;
-  final List<SentenceWord> words;
   final String sentenceText;
   final ReadingAnchor? startAnchor;
   final ReadingAnchor? endAnchor;
@@ -27,7 +26,6 @@ class _ReadyAudioChunk {
     required this.sentenceIndex,
     required this.wavBytes,
     required this.durationMs,
-    required this.words,
     required this.sentenceText,
     required this.startAnchor,
     required this.endAnchor,
@@ -50,7 +48,6 @@ class AudioPlaybackService {
   final AudioPlayer _audioPlayer;
   final void Function(SendPort) _workerEntryPoint;
   StreamSubscription<void>? _playerCompleteSubscription;
-  StreamSubscription<Duration>? _positionSubscription;
   bool _isAudioPlaying = false;
   bool _isWaitingForAudio = false;
   int? _activePlayingIndex;
@@ -58,8 +55,6 @@ class AudioPlaybackService {
   int _activePlayToken = 0;
 
   final Map<int, _ReadyAudioChunk> _prebufferedQueue = {};
-  List<SentenceWord> _activeWords = const [];
-  int _activeWordIndex = -1;
   int _playbackGeneration = 1;
   int _underrunCount = 0;
 
@@ -79,18 +74,9 @@ class AudioPlaybackService {
     const TtsState(),
   );
 
-  /// Emits only when the active spoken word changes, avoiding full-screen rebuilds.
-  final ValueNotifier<ActiveWordHighlight?> activeWordNotifier =
-      ValueNotifier<ActiveWordHighlight?>(null);
-
   /// Debug/profile telemetry snapshot.
   final ValueNotifier<TtsTelemetrySnapshot> telemetryNotifier =
       ValueNotifier<TtsTelemetrySnapshot>(const TtsTelemetrySnapshot());
-
-  final StreamController<WordBoundaryEvent> _wordBoundaryController =
-      StreamController<WordBoundaryEvent>.broadcast();
-  Stream<WordBoundaryEvent> get wordBoundaryStream =>
-      _wordBoundaryController.stream;
 
   final StreamController<AudioBufferEvent> _audioBufferController =
       StreamController<AudioBufferEvent>.broadcast();
@@ -123,9 +109,6 @@ class AudioPlaybackService {
     _playerCompleteSubscription = _audioPlayer.onPlayerComplete.listen((_) {
       _onAudioPlaybackComplete();
     });
-    _positionSubscription = _audioPlayer.onPositionChanged.listen(
-      _onPositionChanged,
-    );
 
     final completer = Completer<void>();
 
@@ -175,7 +158,6 @@ class AudioPlaybackService {
             sentenceIndex: message.sentenceIndex,
             wavBytes: message.wavBytes,
             durationMs: message.durationMs,
-            words: message.words,
             sentenceText: message.sentenceText,
             startAnchor: message.startAnchor,
             endAnchor: message.endAnchor,
@@ -191,7 +173,6 @@ class AudioPlaybackService {
             sentenceIndex: message.sentenceIndex,
             wavBytes: message.wavBytes,
             durationMs: message.durationMs,
-            words: message.words,
             sentenceText: message.sentenceText,
             startAnchor: message.startAnchor,
             endAnchor: message.endAnchor,
@@ -204,12 +185,6 @@ class AudioPlaybackService {
           return;
         }
         _handleWorkerStateUpdate(message.state);
-      } else if (message is WordBoundaryEvent) {
-        if (message.generation != 0 &&
-            message.generation != _playbackGeneration) {
-          return;
-        }
-        _wordBoundaryController.add(message);
       } else if (message is AudioBufferEvent) {
         if (message.generation != 0 &&
             message.generation != _playbackGeneration) {
@@ -245,7 +220,6 @@ class AudioPlaybackService {
         _isWaitingForAudio = false;
         _activePlayingIndex = null;
         _activePlayToken++;
-        _clearWordTracking();
         _prebufferedQueue.clear();
         try {
           _audioPlayer.stop();
@@ -257,7 +231,6 @@ class AudioPlaybackService {
         _isAudioPlaying = false;
         _isWaitingForAudio = false;
         _activePlayingIndex = null;
-        _clearWordTracking();
         stateNotifier.value = stateNotifier.value.copyWith(
           errorMessage: message.errorMessage,
           playbackState: TtsPlaybackState.stopped,
@@ -317,7 +290,7 @@ class AudioPlaybackService {
     _isWaitingForAudio = false;
     _activePlayingIndex = null;
     _prebufferedQueue.clear();
-    _clearWordTracking();
+    _prebufferedQueue.clear();
     unawaited(_cleanupTempFiles(keepGeneration: _playbackGeneration));
   }
 
@@ -389,7 +362,6 @@ class AudioPlaybackService {
       sentenceIndex: chunk.sentenceIndex,
       wavBytes: chunk.wavBytes,
       durationMs: chunk.durationMs,
-      words: chunk.words,
       sentenceText: chunk.sentenceText,
       startAnchor: chunk.startAnchor,
       endAnchor: chunk.endAnchor,
@@ -405,8 +377,7 @@ class AudioPlaybackService {
     _activePlayingIndex = chunk.sentenceIndex;
     _awaitingSentenceIndex = chunk.sentenceIndex + 1;
 
-    // Synchronously update TtsState and reset activeWordNotifier to match this exact chunk
-    _clearWordTracking();
+    // Synchronously update TtsState to match this exact sentence chunk
     final s = currentState;
     stateNotifier.value = s.copyWith(
       playbackState: TtsPlaybackState.playing,
@@ -417,11 +388,7 @@ class AudioPlaybackService {
       currentSentenceStartAnchor:
           chunk.startAnchor ?? s.currentSentenceStartAnchor,
       currentSentenceEndAnchor: chunk.endAnchor ?? s.currentSentenceEndAnchor,
-      currentWord: '',
-      activeWordStart: 0,
-      activeWordEnd: 0,
     );
-    _startWordTracking(chunk.words);
 
     try {
       final String filePath;
@@ -453,7 +420,6 @@ class AudioPlaybackService {
     Uint8List wavBytes, {
     int sentenceIndex = 0,
     int durationMs = 0,
-    List<SentenceWord> words = const [],
     String sentenceText = '',
     ReadingAnchor? startAnchor,
     ReadingAnchor? endAnchor,
@@ -476,77 +442,9 @@ class AudioPlaybackService {
         sentenceIndex: sentenceIndex,
         wavBytes: wavBytes,
         durationMs: durationMs,
-        words: words,
         sentenceText: sentenceText,
         startAnchor: startAnchor,
         endAnchor: endAnchor,
-      ),
-    );
-  }
-
-  void _startWordTracking(List<SentenceWord> words) {
-    _activeWords = words;
-    _activeWordIndex = -1;
-    if (words.isNotEmpty) {
-      _emitWordHighlight(0);
-    } else {
-      activeWordNotifier.value = null;
-    }
-  }
-
-  void _clearWordTracking() {
-    _activeWords = const [];
-    _activeWordIndex = -1;
-    activeWordNotifier.value = null;
-  }
-
-  void _onPositionChanged(Duration position) {
-    if (!_isAudioPlaying || _activeWords.isEmpty) return;
-    final posMs = position.inMilliseconds;
-
-    var low = 0;
-    var high = _activeWords.length - 1;
-    var found = -1;
-    while (low <= high) {
-      final mid = (low + high) >> 1;
-      final w = _activeWords[mid];
-      if (posMs < w.startMs) {
-        high = mid - 1;
-      } else if (posMs >= w.endMs) {
-        low = mid + 1;
-      } else {
-        found = mid;
-        break;
-      }
-    }
-    if (found != -1 && found != _activeWordIndex) {
-      _emitWordHighlight(found);
-    }
-  }
-
-  void _emitWordHighlight(int wordIndex) {
-    if (wordIndex < 0 || wordIndex >= _activeWords.length) return;
-    _activeWordIndex = wordIndex;
-    final w = _activeWords[wordIndex];
-    final anchor = currentState.currentSentenceStartAnchor;
-
-    if (anchor != null && w.origStart >= 0 && w.origEnd > w.origStart) {
-      activeWordNotifier.value = ActiveWordHighlight(
-        chapterIndex: anchor.chapterIndex,
-        paragraphIndex: anchor.paragraphIndex,
-        charStart: w.origStart,
-        charEnd: w.origEnd,
-        sentenceIndex: currentState.currentSentenceIndex,
-        word: w.word,
-      );
-    }
-    _wordBoundaryController.add(
-      WordBoundaryEvent(
-        sentenceIndex: currentState.currentSentenceIndex,
-        word: w.word,
-        start: w.start,
-        end: w.end,
-        generation: _playbackGeneration,
       ),
     );
   }
@@ -563,12 +461,8 @@ class AudioPlaybackService {
         nextIndex >= currentState.totalSentences) {
       _activePlayingIndex = null;
       _isWaitingForAudio = false;
-      _clearWordTracking();
       stateNotifier.value = currentState.copyWith(
         playbackState: TtsPlaybackState.completed,
-        currentWord: '',
-        activeWordStart: 0,
-        activeWordEnd: 0,
       );
       _sendCommand(
         UtteranceCompletedCommand(
@@ -599,7 +493,6 @@ class AudioPlaybackService {
       _activePlayingIndex = null;
       _isWaitingForAudio = true;
       _awaitingSentenceIndex = nextIndex;
-      _clearWordTracking();
       _sendCommand(
         UtteranceCompletedCommand(
           nextIndex: nextIndex,
@@ -808,11 +701,8 @@ class AudioPlaybackService {
     _isWaitingForAudio = false;
     _activePlayingIndex = null;
     _prebufferedQueue.clear();
-    _clearWordTracking();
     _playerCompleteSubscription?.cancel();
     _playerCompleteSubscription = null;
-    _positionSubscription?.cancel();
-    _positionSubscription = null;
     try {
       _audioPlayer.stop();
       _audioPlayer.dispose();
@@ -822,9 +712,7 @@ class AudioPlaybackService {
     _fromIsolatePort.close();
     _isolate?.kill(priority: Isolate.immediate);
     _isolate = null;
-    _wordBoundaryController.close();
     _audioBufferController.close();
-    activeWordNotifier.dispose();
     telemetryNotifier.dispose();
     stateNotifier.dispose();
   }

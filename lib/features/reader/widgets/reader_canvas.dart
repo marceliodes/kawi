@@ -262,16 +262,7 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
   void _seekBackwardTts() {
     final ttsState = ref.read(ttsStateProvider);
     if (ttsState.totalSentences > 0) {
-      final isUnderway =
-          ttsState.isPlaying &&
-          (ttsState.activeWordStart > 0 || ttsState.currentWord.isNotEmpty);
-      if (isUnderway) {
-        ref
-            .read(ttsStateProvider.notifier)
-            .seekSentence(ttsState.currentSentenceIndex);
-      } else {
-        ref.read(ttsStateProvider.notifier).previousSentence();
-      }
+      ref.read(ttsStateProvider.notifier).previousSentence();
     }
   }
 
@@ -3782,7 +3773,7 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
       readerSettingsProvider.select((s) => s.ttsHighlightStyle),
     );
 
-    TextSpan buildContentSpan(({int start, int end})? wordRange) {
+    TextSpan buildContentSpan() {
       return HighlightSpanBuilder.buildSpans(
         node: widget.node,
         baseStyle: effectiveStyle,
@@ -3795,7 +3786,6 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
         theme: widget.theme,
         ttsState: isMatched ? ttsState : null,
         ttsSentenceRange: isMatched ? ttsSentenceRange : null,
-        ttsWordRange: wordRange,
         ttsHighlightStyle: ttsHighlightStyle,
         onHighlightTapped: (hl) {
           HighlightNoteDialog.show(
@@ -4031,20 +4021,7 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
             );
     }
 
-    final Widget textWidget = isMatched
-        ? ValueListenableBuilder<ActiveWordHighlight?>(
-            valueListenable: ref.watch(ttsActiveWordListenableProvider),
-            builder: (context, activeWord, _) {
-              final wordRange =
-                  activeWord != null &&
-                      activeWord.chapterIndex == chapterIdx &&
-                      activeWord.paragraphIndex == paragraphIdx
-                  ? (start: activeWord.charStart, end: activeWord.charEnd)
-                  : null;
-              return buildTextWidget(buildContentSpan(wordRange));
-            },
-          )
-        : buildTextWidget(buildContentSpan(null));
+    final Widget textWidget = buildTextWidget(buildContentSpan());
 
     return MouseRegion(
       onEnter: (_) => _activateSelectable(),

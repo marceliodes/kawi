@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/utils/logger.dart';
@@ -121,17 +120,3 @@ final ttsNotifierProvider = ttsStateProvider;
 
 /// Alias provider for ttsStateProvider.
 final ttsProvider = ttsStateProvider;
-
-/// Stream provider for word boundary events for fine-grained highlighting.
-final ttsWordBoundaryProvider = StreamProvider.autoDispose<WordBoundaryEvent>((
-  ref,
-) {
-  final service = ref.watch(ttsServiceProvider);
-  return service.wordBoundaryStream;
-});
-
-/// Listenable exposing the active spoken word anchor without rebuilding unrelated widgets.
-final ttsActiveWordListenableProvider =
-    Provider<ValueListenable<ActiveWordHighlight?>>((ref) {
-      return ref.watch(ttsServiceProvider).activeWordNotifier;
-    });

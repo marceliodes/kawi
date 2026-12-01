@@ -4,6 +4,7 @@ import 'package:kawi/core/theme/reader_theme_preset.dart';
 import 'package:kawi/core/theme/reader_theme_tokens.dart';
 import 'package:kawi/features/reader/models/document_models.dart';
 import 'package:kawi/features/reader/models/highlight.dart';
+import 'package:kawi/features/reader/models/reader_settings.dart';
 import 'package:kawi/features/reader/models/search_models.dart';
 import 'package:kawi/features/reader/providers/document_content_provider.dart';
 import 'package:kawi/features/reader/services/highlight_span_builder.dart';
@@ -493,12 +494,12 @@ void main() {
       expect(span.style?.fontFamily, baseStyle.fontFamily);
     });
 
-    test('layers high-contrast word highlight inside softer TTS sentence range without reflow', () {
+    test('highlights active sentence with lightweight prefix/sentence/suffix spans in both background and underline styles', () {
       const node = ParagraphNode([
         TextSegment('Repeat this phrase. Repeat this phrase.'),
       ]);
 
-      final span = HighlightSpanBuilder.buildSpans(
+      final bgSpan = HighlightSpanBuilder.buildSpans(
         node: node,
         baseStyle: baseStyle,
         chapterIndex: 0,
@@ -506,38 +507,44 @@ void main() {
         highlights: const [],
         theme: theme,
         ttsSentenceRange: (start: 20, end: 39),
-        ttsWordRange: (start: 27, end: 31), // "this" in the second sentence
+        ttsHighlightStyle: TtsHighlightStyle.background,
       );
 
-      final children = span.children!.cast<TextSpan>();
+      final bgChildren = bgSpan.children!.cast<TextSpan>();
       expect(
-        children.map((c) => c.text).join(),
+        bgChildren.map((c) => c.text).join(),
         equals('Repeat this phrase. Repeat this phrase.'),
       );
+      expect(bgChildren.length, equals(2)); // prefix + active sentence (at end)
+      expect(bgChildren[0].text, 'Repeat this phrase. ');
+      expect(bgChildren[0].style?.backgroundColor, isNull);
+      expect(bgChildren[1].text, 'Repeat this phrase.');
+      expect(bgChildren[1].style?.backgroundColor, theme.ttsHighlight);
+      expect(bgChildren[1].style?.decoration, isNull);
+      expect(bgChildren[1].style?.fontSize, isNull);
 
-      // First occurrence is untouched
-      final firstPart = children.firstWhere(
-        (c) => c.text == 'Repeat this phrase. ',
+      final underlineSpan = HighlightSpanBuilder.buildSpans(
+        node: node,
+        baseStyle: baseStyle,
+        chapterIndex: 0,
+        paragraphIndex: 0,
+        highlights: const [],
+        theme: theme,
+        ttsSentenceRange: (start: 0, end: 19),
+        ttsHighlightStyle: TtsHighlightStyle.underline,
       );
-      expect(firstPart.style?.backgroundColor, isNull);
-
-      // Second sentence prefix "Repeat " has sentence highlight
-      final secondPrefix = children.firstWhere((c) => c.text == 'Repeat ');
-      expect(secondPrefix.style?.backgroundColor, theme.ttsHighlight);
-      expect(secondPrefix.style?.decoration, isNull);
-
-      // Active word "this" has layered accent tint + underline
-      final activeWord = children.firstWhere((c) => c.text == 'this');
-      expect(
-        activeWord.style?.backgroundColor,
-        theme.accent.withValues(alpha: theme.isDark ? 0.36 : 0.28),
-      );
-      expect(activeWord.style?.decoration, TextDecoration.underline);
-      expect(activeWord.style?.decorationColor, theme.accent);
-      expect(activeWord.style?.fontSize, isNull);
+      final underlineChildren = underlineSpan.children!.cast<TextSpan>();
+      expect(underlineChildren.length, equals(2)); // active sentence + suffix
+      expect(underlineChildren[0].text, 'Repeat this phrase.');
+      expect(underlineChildren[0].style?.backgroundColor, isNull);
+      expect(underlineChildren[0].style?.decoration, TextDecoration.underline);
+      expect(underlineChildren[0].style?.decorationColor, theme.accent);
+      expect(underlineChildren[0].style?.decorationThickness, 2.0);
+      expect(underlineChildren[1].text, ' Repeat this phrase.');
+      expect(underlineChildren[1].style?.decoration, isNull);
     });
 
-    test('styles drop-cap segment at 2.4x fontSize and preserves alignment with highlights and TTS word range', () {
+    test('styles drop-cap segment at 2.4x fontSize and preserves alignment with highlights and TTS sentence range', () {
       const node = ParagraphNode([
         TextSegment('T', isDropCap: true, isBold: true),
         TextSegment('he quick brown fox.'),
@@ -559,7 +566,7 @@ void main() {
       expect(fastChildren[0].style?.fontWeight, FontWeight.w700);
       expect(fastChildren[1].style?.fontSize, isNull);
 
-      // Active highlight + TTS word range covering "The" (0..3)
+      // Active highlight + TTS sentence range covering "The quick brown fox." (0..20)
       final highlight = Highlight(
         id: 'hl-drop',
         documentId: 'doc-1',
@@ -586,7 +593,7 @@ void main() {
         highlights: [highlight],
         theme: theme,
         ttsSentenceRange: (start: 0, end: 20),
-        ttsWordRange: (start: 0, end: 3),
+        ttsHighlightStyle: TtsHighlightStyle.underline,
       );
 
       final activeChildren = activeSpan.children!.cast<TextSpan>();
@@ -594,7 +601,7 @@ void main() {
       expect(activeChildren[0].text, 'T');
       expect(activeChildren[0].style?.fontSize, baseStyle.fontSize! * 2.4);
       expect(activeChildren[0].style?.decoration, TextDecoration.underline);
-      expect(activeChildren[1].text, 'he');
+      expect(activeChildren[1].text, 'he quick');
       expect(activeChildren[1].style?.fontSize, isNull);
       expect(activeChildren[1].style?.decoration, TextDecoration.underline);
     });

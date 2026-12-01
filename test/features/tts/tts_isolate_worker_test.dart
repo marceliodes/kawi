@@ -262,27 +262,31 @@ void main() {
       await subscription.cancel();
     });
 
-    test('word boundary progress mapping', () async {
-      const sampleText = 'The quick brown fox.';
+    test('sentence transition updates state strictly at sentence level', () async {
+      const sampleText = 'First sentence. Second sentence.';
       toWorkerPort.send(const LoadTextCommand(sampleText));
       await Future<void>.delayed(const Duration(milliseconds: 50));
 
-      final boundaryCompleter = Completer<WordBoundaryEvent>();
-      broadcastController.stream.listen((message) {
-        if (message is WordBoundaryEvent && !boundaryCompleter.isCompleted) {
-          boundaryCompleter.complete(message);
+      final stateEvents = <StateUpdatedEvent>[];
+      final subscription = broadcastController.stream.listen((message) {
+        if (message is StateUpdatedEvent) {
+          stateEvents.add(message);
         }
       });
 
-      toWorkerPort.send(
-        const UtteranceProgressCommand(word: 'quick', start: 4, end: 9),
-      );
+      toWorkerPort.send(const PlayCommand());
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      toWorkerPort.send(const UtteranceCompletedCommand());
 
-      final event = await boundaryCompleter.future;
-      expect(event.word, equals('quick'));
-      expect(event.start, equals(4));
-      expect(event.end, equals(9));
-      expect(event.sentenceIndex, equals(0));
+      while (!stateEvents.any((e) => e.state.currentSentenceIndex == 1)) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+
+      final second = stateEvents.lastWhere(
+        (e) => e.state.currentSentenceIndex == 1,
+      );
+      expect(second.state.currentSentenceText, equals('Second sentence.'));
+      await subscription.cancel();
     });
 
     test('deduplicates back-to-back ConfigureVoiceCommand for same voice and engine', () async {

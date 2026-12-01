@@ -108,8 +108,6 @@ class MockTtsNotifier extends TtsStateNotifier {
         0,
         state.totalSentences > 0 ? state.totalSentences - 1 : 0,
       ),
-      activeWordStart: 0,
-      activeWordEnd: 0,
     );
   }
 }
@@ -341,27 +339,8 @@ void main() {
       expect(mockNotifier.prevCalled, isTrue);
       expect(mockNotifier.state.currentSentenceIndex, 1);
 
-      // Simulate sentence 1 underway (active word offset > 0)
-      mockNotifier.state = mockNotifier.state.copyWith(
-        activeWordStart: 5,
-        activeWordEnd: 10,
-      );
+      // Press Alt + Left Arrow again: rewind TTS to sentence 0 directly
       mockNotifier.prevCalled = false;
-      mockNotifier.seekCalled = false;
-
-      // Press Alt + Left Arrow while underway: rewinds to beginning of current sentence (sentence 1)
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
-      await tester.pumpAndSettle();
-
-      expect(mockNotifier.seekCalled, isTrue);
-      expect(mockNotifier.seekSentenceIndex, 1);
-      expect(mockNotifier.state.currentSentenceIndex, 1);
-
-      // Now with sentence 1 NOT underway, press Alt + Left Arrow: rewinds to previous sentence (sentence 0)
-      mockNotifier.prevCalled = false;
-      mockNotifier.seekCalled = false;
       await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
       await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);

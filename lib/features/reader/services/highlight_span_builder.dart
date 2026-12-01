@@ -26,7 +26,6 @@ class HighlightSpanBuilder {
     required ReaderThemeData theme,
     TtsState? ttsState,
     ({int start, int end})? ttsSentenceRange,
-    ({int start, int end})? ttsWordRange,
     TtsHighlightStyle ttsHighlightStyle = TtsHighlightStyle.background,
     void Function(Highlight highlight)? onHighlightTapped,
   }) {
@@ -133,31 +132,13 @@ class HighlightSpanBuilder {
       }
     }
 
-    int ttsWordStart = -1;
-    int ttsWordEnd = -1;
-    if (ttsWordRange != null) {
-      ttsWordStart = (ttsWordRange.start - sliceCharOffset).clamp(
-        0,
-        plainText.length,
-      );
-      ttsWordEnd = (ttsWordRange.end - sliceCharOffset).clamp(
-        0,
-        plainText.length,
-      );
-    }
-
     final hasValidTts =
         ttsStart >= 0 && ttsEnd <= plainText.length && ttsStart < ttsEnd;
-    final hasValidTtsWord =
-        ttsWordStart >= 0 &&
-        ttsWordEnd <= plainText.length &&
-        ttsWordStart < ttsWordEnd;
 
     // Fast path: If no user highlights, no search matches, and no TTS, return standard spans immediately
     if (activeSlices.isEmpty &&
         activeSearchSlices.isEmpty &&
-        !hasValidTts &&
-        !hasValidTtsWord) {
+        !hasValidTts) {
       return TextSpan(
         style: baseStyle,
         children: [
@@ -173,6 +154,52 @@ class HighlightSpanBuilder {
                       fontWeight: s.isBold ? FontWeight.bold : null,
                       fontStyle: s.isItalic ? FontStyle.italic : null,
                     ),
+            ),
+        ],
+      );
+    }
+
+    // Lightweight 3-span fast path for plain single-segment paragraphs during TTS playback
+    if (activeSlices.isEmpty &&
+        activeSearchSlices.isEmpty &&
+        hasValidTts &&
+        segments.length == 1 &&
+        !(segments.first.isDropCap && sliceCharOffset == 0)) {
+      final seg = segments.first;
+      final segStyle = TextStyle(
+        fontWeight: seg.isBold ? FontWeight.bold : null,
+        fontStyle: seg.isItalic ? FontStyle.italic : null,
+      );
+      final ttsStyle = segStyle.copyWith(
+        backgroundColor: ttsHighlightStyle == TtsHighlightStyle.background
+            ? theme.ttsHighlight
+            : null,
+        decoration: ttsHighlightStyle == TtsHighlightStyle.underline
+            ? TextDecoration.underline
+            : null,
+        decorationColor: ttsHighlightStyle == TtsHighlightStyle.underline
+            ? theme.accent
+            : null,
+        decorationThickness: ttsHighlightStyle == TtsHighlightStyle.underline
+            ? 2.0
+            : null,
+      );
+      return TextSpan(
+        style: baseStyle,
+        children: [
+          if (ttsStart > 0)
+            TextSpan(
+              text: plainText.substring(0, ttsStart),
+              style: segStyle,
+            ),
+          TextSpan(
+            text: plainText.substring(ttsStart, ttsEnd),
+            style: ttsStyle,
+          ),
+          if (ttsEnd < plainText.length)
+            TextSpan(
+              text: plainText.substring(ttsEnd),
+              style: segStyle,
             ),
         ],
       );
@@ -207,10 +234,6 @@ class HighlightSpanBuilder {
       boundaries.add(ttsStart);
       boundaries.add(ttsEnd);
     }
-    if (hasValidTtsWord) {
-      boundaries.add(ttsWordStart);
-      boundaries.add(ttsWordEnd);
-    }
     boundaries.removeWhere((b) => b < 0 || b > plainText.length);
     boundaries.add(0);
     boundaries.add(plainText.length);
@@ -238,11 +261,9 @@ class HighlightSpanBuilder {
           .where((s) => s.start <= segStart && s.end >= segEnd)
           .lastOrNull;
 
-      // Check for TTS sentence and word in this interval
+      // Check for TTS sentence in this interval
       final isTtsActive =
           hasValidTts && segStart >= ttsStart && segEnd <= ttsEnd;
-      final isTtsWordActive =
-          hasValidTtsWord && segStart >= ttsWordStart && segEnd <= ttsWordEnd;
 
       Color? background;
       TextDecoration? decoration;
@@ -285,13 +306,6 @@ class HighlightSpanBuilder {
         } else {
           background = theme.ttsHighlight;
         }
-      }
-
-      if (isTtsWordActive) {
-        background = theme.accent.withValues(alpha: theme.isDark ? 0.36 : 0.28);
-        decoration = TextDecoration.underline;
-        decorationColor = theme.accent;
-        decorationThickness = 2.0;
       }
 
       final TextStyle spanStyle =

@@ -16,9 +16,7 @@ class _SlowSecondSentenceBridge extends MockTtsEngineBridge {
     String text, {
     double rate = 1.0,
     double pitch = 1.0,
-    List<WordOffsetSpan> wordSpans = const [],
     bool Function()? isCancelled,
-    required WordBoundaryCallback onWordBoundary,
     required UtteranceDoneCallback onDone,
     AudioBufferCallback? onAudioBuffer,
     AudioBytesCallback? onAudioBytes,
@@ -31,9 +29,7 @@ class _SlowSecondSentenceBridge extends MockTtsEngineBridge {
       text,
       rate: rate,
       pitch: pitch,
-      wordSpans: wordSpans,
       isCancelled: isCancelled,
-      onWordBoundary: onWordBoundary,
       onDone: onDone,
       onAudioBuffer: onAudioBuffer,
       onAudioBytes: onAudioBytes,
@@ -317,32 +313,19 @@ void main() {
       },
     );
 
-    test('playWavBytes tracks sentence playback without per-word state fragmentation', () async {
+    test('playWavBytes tracks sentence playback strictly at sentence level', () async {
       final sampleWav = encodeWav(samples: [0.0, 0.1, -0.1], sampleRate: 24000);
-      const words = [
-        SentenceWord(word: 'Hello', start: 0, end: 5, endMs: 200),
-        SentenceWord(
-          word: 'world',
-          start: 6,
-          end: 11,
-          startMs: 200,
-          endMs: 400,
-        ),
-      ];
 
       await service.playWavBytes(
         sampleWav,
         sentenceIndex: 1,
         durationMs: 400,
-        words: words,
+        sentenceText: 'Hello world.',
       );
 
       // Active sentence is tracked cleanly
       expect(service.currentState.currentSentenceIndex, equals(1));
-      // Word fragmentation is removed to prevent UI micro-jitter
-      expect(service.currentState.currentWord, isEmpty);
-      expect(service.currentState.activeWordStart, equals(0));
-      expect(service.currentState.activeWordEnd, equals(0));
+      expect(service.currentState.currentSentenceText, equals('Hello world.'));
     });
 
     test('1-sentence lookahead pre-buffers next sentence and triggers zero-gap transition', () async {
@@ -547,7 +530,6 @@ void main() {
         slowService.currentState.currentSentenceStartAnchor,
         const ReadingAnchor(chapterIndex: 0, paragraphIndex: 0, charOffset: 12),
       );
-      expect(slowService.activeWordNotifier.value?.sentenceIndex, equals(1));
 
       // Wait briefly for Sentence 2 prebuffer or complete Sentence 1 -> Sentence 2
       await Future<void>.delayed(const Duration(milliseconds: 60));
@@ -569,7 +551,6 @@ void main() {
         slowService.currentState.currentSentenceStartAnchor,
         const ReadingAnchor(chapterIndex: 0, paragraphIndex: 0, charOffset: 24),
       );
-      expect(slowService.activeWordNotifier.value?.sentenceIndex, equals(2));
 
       // Strict sequential progression: 0 -> 1 -> 2 with zero skipped sentences
       expect(seenIndices, equals([0, 1, 2]));

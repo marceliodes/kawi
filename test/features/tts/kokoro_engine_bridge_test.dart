@@ -107,7 +107,6 @@ void main() {
         var doneCalled = false;
         await bridge.speak(
           '   ',
-          onWordBoundary: (_, _, _) {},
           onDone: () {
             doneCalled = true;
           },

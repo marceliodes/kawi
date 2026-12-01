@@ -55,7 +55,6 @@ void main() {
 
       await bridge.speak(
         '   ',
-        onWordBoundary: (_, _, _) {},
         onDone: () {
           doneCalled = true;
         },

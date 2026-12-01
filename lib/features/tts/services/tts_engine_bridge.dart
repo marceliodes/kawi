@@ -24,7 +24,6 @@ import 'kokoro_model_storage.dart';
 import 'onnx_thread_profiler.dart';
 import 'tts_text_normalizer.dart';
 
-typedef WordBoundaryCallback = void Function(int start, int end, String word);
 typedef UtteranceDoneCallback = void Function();
 typedef AudioBufferCallback = void Function(
   List<double> samples,
@@ -32,9 +31,8 @@ typedef AudioBufferCallback = void Function(
 );
 typedef AudioBytesCallback = void Function(
   Uint8List wavBytes,
-  int durationMs, [
-  List<SentenceWord> words,
-]);
+  int durationMs,
+);
 
 /// Abstract engine bridge running strictly in the background TTS isolate context.
 ///
@@ -52,16 +50,13 @@ abstract class TtsEngineBridge {
     RootIsolateToken? rootIsolateToken,
   });
 
-  /// Synthesizes speech for [text], firing [onWordBoundary] as each word is reached,
-  /// calling [onAudioBytes] when encoded WAV data is ready for main thread playback,
-  /// and calling [onDone] if there is no audio playback to await.
+  /// Synthesizes speech for [text], calling [onAudioBytes] when encoded WAV data
+  /// is ready for main thread playback, and [onDone] if there is no audio to await.
   Future<void> speak(
     String text, {
     double rate = 1.0,
     double pitch = 1.0,
-    List<WordOffsetSpan> wordSpans = const [],
     bool Function()? isCancelled,
-    required WordBoundaryCallback onWordBoundary,
     required UtteranceDoneCallback onDone,
     AudioBufferCallback? onAudioBuffer,
     AudioBytesCallback? onAudioBytes,
@@ -270,9 +265,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
     String text, {
     double rate = 1.0,
     double pitch = 1.0,
-    List<WordOffsetSpan> wordSpans = const [],
     bool Function()? isCancelled,
-    required WordBoundaryCallback onWordBoundary,
     required UtteranceDoneCallback onDone,
     AudioBufferCallback? onAudioBuffer,
     AudioBytesCallback? onAudioBytes,
@@ -282,9 +275,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
         text,
         rate: rate,
         pitch: pitch,
-        wordSpans: wordSpans,
         isCancelled: isCancelled,
-        onWordBoundary: onWordBoundary,
         onDone: onDone,
         onAudioBuffer: onAudioBuffer,
         onAudioBytes: onAudioBytes,
@@ -307,11 +298,6 @@ class KokoroEngineBridge implements TtsEngineBridge {
     }
 
     final normalizedText = TtsTextNormalizer.normalizeAllCaps(cleaned);
-    final words = _extractWords(normalizedText, wordSpans: wordSpans);
-    if (words.isEmpty) {
-      onDone();
-      return;
-    }
 
     Float32List pcm = Float32List(0);
     final resolvedPath = await _resolveKokoroModelPath();
@@ -355,9 +341,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
             text,
             rate: rate,
             pitch: pitch,
-            wordSpans: wordSpans,
             isCancelled: isCancelled,
-            onWordBoundary: onWordBoundary,
             onDone: onDone,
             onAudioBuffer: onAudioBuffer,
             onAudioBytes: onAudioBytes,
@@ -378,8 +362,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
     if (pcm.isNotEmpty) {
       final wavBytes = encodeWav(samples: pcm, sampleRate: _sampleRate);
       final durationMs = (pcm.length / _sampleRate * 1000).round();
-      final timedWords = _computeTimedWords(words, durationMs);
-      onAudioBytes?.call(wavBytes, durationMs, timedWords);
+      onAudioBytes?.call(wavBytes, durationMs);
     } else {
       _isSpeaking = false;
       debugPrint(
@@ -880,9 +863,7 @@ class PiperEngineBridge implements TtsEngineBridge {
     String text, {
     double rate = 1.0,
     double pitch = 1.0,
-    List<WordOffsetSpan> wordSpans = const [],
     bool Function()? isCancelled,
-    required WordBoundaryCallback onWordBoundary,
     required UtteranceDoneCallback onDone,
     AudioBufferCallback? onAudioBuffer,
     AudioBytesCallback? onAudioBytes,
@@ -911,11 +892,6 @@ class PiperEngineBridge implements TtsEngineBridge {
     }
 
     final normalizedText = TtsTextNormalizer.normalizeAllCaps(cleaned);
-    final words = _extractWords(normalizedText, wordSpans: wordSpans);
-    if (words.isEmpty) {
-      onDone();
-      return;
-    }
 
     if (modelPath != null && File(modelPath).existsSync()) {
       try {
@@ -946,12 +922,7 @@ class PiperEngineBridge implements TtsEngineBridge {
               AppLogger.d(
                 '>>> [PIPER BRIDGE] Piper finished synthesis: ${bytes.length} bytes (${durationMs}ms) for sentence: "$text" <<<',
               );
-              final timedWords = _computeTimedWords(words, durationMs);
-              onAudioBytes?.call(
-                Uint8List.fromList(bytes),
-                durationMs,
-                timedWords,
-              );
+              onAudioBytes?.call(Uint8List.fromList(bytes), durationMs);
               return;
             }
           }
@@ -1031,9 +1002,7 @@ class MockTtsEngineBridge implements TtsEngineBridge {
     String text, {
     double rate = 1.0,
     double pitch = 1.0,
-    List<WordOffsetSpan> wordSpans = const [],
     bool Function()? isCancelled,
-    required WordBoundaryCallback onWordBoundary,
     required UtteranceDoneCallback onDone,
     AudioBufferCallback? onAudioBuffer,
     AudioBytesCallback? onAudioBytes,
@@ -1050,14 +1019,13 @@ class MockTtsEngineBridge implements TtsEngineBridge {
       return;
     }
 
-    final words = _extractWords(cleaned, wordSpans: wordSpans);
-    if (words.isEmpty) {
+    final wordCount = RegExp(r'\S+').allMatches(cleaned).length;
+    if (wordCount == 0) {
       onDone();
       return;
     }
 
-    final durationMs = max(100, (words.length * wordDurationMs / rate).round());
-    final timedWords = _computeTimedWords(words, durationMs);
+    final durationMs = max(100, (wordCount * wordDurationMs / rate).round());
 
     const sampleRate = 22050;
     final sampleCount = (durationMs * sampleRate / 1000).round();
@@ -1069,7 +1037,7 @@ class MockTtsEngineBridge implements TtsEngineBridge {
 
     onAudioBuffer?.call(pcm.toList(), sampleRate);
     if (onAudioBytes != null) {
-      onAudioBytes(wavBytes, durationMs, timedWords);
+      onAudioBytes(wavBytes, durationMs);
     } else {
       onDone();
     }
@@ -1091,46 +1059,4 @@ class MockTtsEngineBridge implements TtsEngineBridge {
     await stop();
     _initialized = false;
   }
-}
-
-List<SentenceWord> _extractWords(
-  String text, {
-  List<WordOffsetSpan> wordSpans = const [],
-}) {
-  final result = <SentenceWord>[];
-  final matches = RegExp(r'\S+').allMatches(text).toList();
-  for (var i = 0; i < matches.length; i++) {
-    final m = matches[i];
-    final span = i < wordSpans.length ? wordSpans[i] : null;
-    result.add(
-      SentenceWord(
-        word: m.group(0)!,
-        start: m.start,
-        end: m.end,
-        origStart: span?.origStart ?? -1,
-        origEnd: span?.origEnd ?? -1,
-      ),
-    );
-  }
-  return result;
-}
-
-List<SentenceWord> _computeTimedWords(
-  List<SentenceWord> words,
-  int totalDurationMs,
-) {
-  if (words.isEmpty) return const [];
-  final totalChars = words.fold<int>(0, (sum, w) => sum + w.word.length);
-  var elapsedMs = 0;
-  final result = <SentenceWord>[];
-  for (var i = 0; i < words.length; i++) {
-    final w = words[i];
-    final proportion = totalChars > 0
-        ? (w.word.length / totalChars)
-        : (1.0 / words.length);
-    final wordDuration = (totalDurationMs * proportion).round().clamp(20, 5000);
-    result.add(w.copyWith(startMs: elapsedMs, endMs: elapsedMs + wordDuration));
-    elapsedMs += wordDuration;
-  }
-  return result;
 }

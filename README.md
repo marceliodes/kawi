@@ -32,7 +32,7 @@ Kawi is a distraction-free, cross-platform document reader built with Flutter an
 - **Offline Neural Text-to-Speech (TTS)**
   - **Dual Local Engines:** **Piper** (VITS via vendored `plugins/piper_tts`) and **Kokoro 82M INT8** (via `flutter_kokoro_tts` + vendored `plugins/flutter_onnxruntime`), sharing **ONNX Runtime 1.18.1**.
   - **Background Isolate Pipeline:** Phonemization (`espeak-ng`) and neural inference run in a dedicated worker isolate with CPU-aware thread sizing and adaptive lookahead pre-buffering.
-  - **Playback & Sync Controls:** Downloadable local Voice Manager, adjustable speech rate (`0.5x`–`2.5x`) and pitch (`0.5x`–`1.5x`), sentence/word highlighting (`Background` or `Underline`), auto-advance pages, *"Play from here"* text selection action, and an auto-collapsing floating control pill.
+  - **Playback & Sync Controls:** Downloadable local Voice Manager, adjustable speech rate (`0.5x`–`2.5x`) and pitch (`0.5x`–`1.5x`), sentence-level highlighting (`Background` or `Underline`), auto-advance pages, *"Play from here"* text selection action, and an auto-collapsing floating control pill.
 - **Library & Study Tools**
   - Local SQLite persistence via Drift (`documents`, `reading_progress`, `shelves`, `bookmarks`, `highlights`, `app_settings`).
   - Drag-and-drop and system file-picker import with Typeset Book Jacket fallback covers and custom shelves.

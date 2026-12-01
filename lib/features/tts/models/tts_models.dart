@@ -136,90 +136,6 @@ class SentenceChunk {
       'SentenceChunk(index: $index, anchor: $startAnchor..$endAnchor, text: "$text")';
 }
 
-/// Represents a word within a sentence with character span and relative audio timing.
-class SentenceWord {
-  const SentenceWord({
-    required this.word,
-    required this.start,
-    required this.end,
-    this.startMs = 0,
-    this.endMs = 0,
-    this.origStart = -1,
-    this.origEnd = -1,
-  });
-
-  final String word;
-  final int start;
-  final int end;
-  final int startMs;
-  final int endMs;
-  final int origStart;
-  final int origEnd;
-
-  SentenceWord copyWith({
-    String? word,
-    int? start,
-    int? end,
-    int? startMs,
-    int? endMs,
-    int? origStart,
-    int? origEnd,
-  }) {
-    return SentenceWord(
-      word: word ?? this.word,
-      start: start ?? this.start,
-      end: end ?? this.end,
-      startMs: startMs ?? this.startMs,
-      endMs: endMs ?? this.endMs,
-      origStart: origStart ?? this.origStart,
-      origEnd: origEnd ?? this.origEnd,
-    );
-  }
-
-  @override
-  String toString() =>
-      'SentenceWord(word: "$word", span: $start..$end, orig: $origStart..$origEnd, time: ${startMs}ms..${endMs}ms)';
-}
-
-/// Lightweight active word highlight range emitted to the active paragraph only.
-class ActiveWordHighlight {
-  const ActiveWordHighlight({
-    required this.chapterIndex,
-    required this.paragraphIndex,
-    required this.charStart,
-    required this.charEnd,
-    required this.sentenceIndex,
-    required this.word,
-  });
-
-  final int chapterIndex;
-  final int paragraphIndex;
-  final int charStart;
-  final int charEnd;
-  final int sentenceIndex;
-  final String word;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is ActiveWordHighlight &&
-          runtimeType == other.runtimeType &&
-          chapterIndex == other.chapterIndex &&
-          paragraphIndex == other.paragraphIndex &&
-          charStart == other.charStart &&
-          charEnd == other.charEnd &&
-          sentenceIndex == other.sentenceIndex;
-
-  @override
-  int get hashCode => Object.hash(
-    chapterIndex,
-    paragraphIndex,
-    charStart,
-    charEnd,
-    sentenceIndex,
-  );
-}
-
 /// Debug/profile telemetry snapshot for TTS synthesis and streaming health.
 class TtsTelemetrySnapshot {
   const TtsTelemetrySnapshot({
@@ -252,9 +168,6 @@ class TtsState {
     this.currentSentenceText = '',
     this.currentSentenceStartAnchor,
     this.currentSentenceEndAnchor,
-    this.currentWord = '',
-    this.activeWordStart = 0,
-    this.activeWordEnd = 0,
     this.speechRate = 1.0,
     this.pitch = 1.0,
     this.activeVoice,
@@ -268,9 +181,6 @@ class TtsState {
   final String currentSentenceText;
   final ReadingAnchor? currentSentenceStartAnchor;
   final ReadingAnchor? currentSentenceEndAnchor;
-  final String currentWord;
-  final int activeWordStart;
-  final int activeWordEnd;
   final double speechRate;
   final double pitch;
   final TtsVoiceModel? activeVoice;
@@ -290,9 +200,6 @@ class TtsState {
     ReadingAnchor? currentSentenceStartAnchor,
     ReadingAnchor? currentSentenceEndAnchor,
     bool clearSentenceAnchors = false,
-    String? currentWord,
-    int? activeWordStart,
-    int? activeWordEnd,
     double? speechRate,
     double? pitch,
     TtsVoiceModel? activeVoice,
@@ -311,9 +218,6 @@ class TtsState {
       currentSentenceEndAnchor: clearSentenceAnchors
           ? null
           : (currentSentenceEndAnchor ?? this.currentSentenceEndAnchor),
-      currentWord: currentWord ?? this.currentWord,
-      activeWordStart: activeWordStart ?? this.activeWordStart,
-      activeWordEnd: activeWordEnd ?? this.activeWordEnd,
       speechRate: speechRate ?? this.speechRate,
       pitch: pitch ?? this.pitch,
       activeVoice: clearActiveVoice ? null : (activeVoice ?? this.activeVoice),
@@ -426,18 +330,6 @@ class UtteranceCompletedCommand extends TtsCommand {
   final int? generation;
 }
 
-class UtteranceProgressCommand extends TtsCommand {
-  const UtteranceProgressCommand({
-    required this.word,
-    required this.start,
-    required this.end,
-  });
-
-  final String word;
-  final int start;
-  final int end;
-}
-
 class DisposeCommand extends TtsCommand {
   const DisposeCommand();
 }
@@ -483,22 +375,6 @@ class StateUpdatedEvent extends TtsEvent {
   final int generation;
 }
 
-class WordBoundaryEvent extends TtsEvent {
-  const WordBoundaryEvent({
-    required this.sentenceIndex,
-    required this.word,
-    required this.start,
-    required this.end,
-    this.generation = 0,
-  });
-
-  final int sentenceIndex;
-  final String word;
-  final int start;
-  final int end;
-  final int generation;
-}
-
 class AudioBufferEvent extends TtsEvent {
   const AudioBufferEvent({
     required this.sentenceIndex,
@@ -518,7 +394,6 @@ class PlayAudioBytesEvent extends TtsEvent {
     required this.sentenceIndex,
     required this.wavBytes,
     this.durationMs = 0,
-    this.words = const [],
     this.sentenceText = '',
     this.startAnchor,
     this.endAnchor,
@@ -528,7 +403,6 @@ class PlayAudioBytesEvent extends TtsEvent {
   final int sentenceIndex;
   final Uint8List wavBytes;
   final int durationMs;
-  final List<SentenceWord> words;
   final String sentenceText;
   final ReadingAnchor? startAnchor;
   final ReadingAnchor? endAnchor;
@@ -540,7 +414,6 @@ class PrebufferedAudioBytesEvent extends TtsEvent {
     required this.sentenceIndex,
     required this.wavBytes,
     this.durationMs = 0,
-    this.words = const [],
     this.sentenceText = '',
     this.startAnchor,
     this.endAnchor,
@@ -550,7 +423,6 @@ class PrebufferedAudioBytesEvent extends TtsEvent {
   final int sentenceIndex;
   final Uint8List wavBytes;
   final int durationMs;
-  final List<SentenceWord> words;
   final String sentenceText;
   final ReadingAnchor? startAnchor;
   final ReadingAnchor? endAnchor;
