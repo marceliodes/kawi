@@ -3,9 +3,11 @@ import 'dart:io';
 
 DynamicLibrary loadNativeLibrary(String name) {
   if (Platform.isLinux) {
+    final exeDir = File(Platform.resolvedExecutable).parent.path;
     final localCandidates = [
       'native/prebuilt/linux/x64/lib$name.so',
-      'native/prebuilt/linux/x86_64/lib$name.so',
+      '$exeDir/lib/lib$name.so',
+      '$exeDir/data/lib/lib$name.so',
       'lib$name.so',
     ];
     for (final path in localCandidates) {

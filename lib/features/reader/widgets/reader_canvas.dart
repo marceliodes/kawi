@@ -446,15 +446,39 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
         widget.onChapterChanged?.call(anchor.chapterIndex);
       }
     } else {
-      if (_currentChapterIndex == anchor.chapterIndex) {
-        final scrolled = _scrollToAnchorNode(anchor, jump: jump);
-        if (!scrolled) {
-          _pendingContinuousScrollAnchor = anchor;
-        }
+      final scrolled = _scrollToAnchorNode(anchor, jump: jump);
+      if (scrolled) {
+        _currentChapterIndex = anchor.chapterIndex;
+        _pendingContinuousScrollAnchor = null;
       } else {
         _currentChapterIndex = anchor.chapterIndex;
         _pendingContinuousScrollAnchor = anchor;
         _isProgrammaticReanchoring = true;
+        if (_effectiveItemScrollController.isAttached) {
+          _effectiveItemScrollController.jumpTo(index: anchor.chapterIndex);
+        }
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || _pendingContinuousScrollAnchor == null) {
+            _isProgrammaticReanchoring = false;
+            return;
+          }
+          final firstAttempt = _scrollToAnchorNode(
+            _pendingContinuousScrollAnchor!,
+            jump: jump,
+          );
+          if (firstAttempt) {
+            _pendingContinuousScrollAnchor = null;
+          } else {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted) return;
+              if (_pendingContinuousScrollAnchor != null) {
+                _scrollToAnchorNode(_pendingContinuousScrollAnchor!, jump: jump);
+                _pendingContinuousScrollAnchor = null;
+              }
+              _isProgrammaticReanchoring = false;
+            });
+          }
+        });
         widget.onPageChanged(anchor.chapterIndex, 0.0);
         widget.onChapterChanged?.call(anchor.chapterIndex);
       }
@@ -485,6 +509,8 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
 
   void _onUserScrollStarted() {
     _isUserScrolling = true;
+    _pendingContinuousScrollAnchor = null;
+    _isProgrammaticReanchoring = false;
     _userScrollDebounceTimer?.cancel();
     final ttsState = ref.read(ttsStateProvider);
     _lastSentenceIndexDuringUserScroll = ttsState.currentSentenceIndex;
@@ -730,7 +756,19 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
 
     final anchor = computeLeadingContinuousAnchor();
     if (anchor != null) {
-      if (_currentChapterIndex != anchor.chapterIndex) {
+      final positions = _effectiveItemPositionsListener.itemPositions.value;
+      final topmostPos = positions
+          .where((p) => p.itemTrailingEdge > 0.12 && p.itemLeadingEdge < 1.0)
+          .fold<ItemPosition?>(
+            null,
+            (best, p) =>
+                (best == null || p.itemLeadingEdge < best.itemLeadingEdge)
+                ? p
+                : best,
+          );
+      final canAdvanceChapter =
+          topmostPos == null || anchor.chapterIndex <= topmostPos.index;
+      if (canAdvanceChapter && _currentChapterIndex != anchor.chapterIndex) {
         _currentChapterIndex = anchor.chapterIndex;
         _schedulePrewarmAdjacentChapters();
         widget.onChapterChanged?.call(anchor.chapterIndex);
@@ -983,6 +1021,7 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
 
     final bool chapterChanged =
         _isEpub &&
+        widget.settings.isPaginated &&
         widget.chapterIndex != null &&
         widget.chapterIndex != _currentChapterIndex;
 
@@ -996,35 +1035,23 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
           : (widget.pageIndexInChapter ?? 0);
       _currentPageIndexInChapter = targetInitialPage;
       _schedulePrewarmAdjacentChapters();
-      if (widget.settings.isPaginated) {
-        if (_isEpub) {
-          final maxP =
-              (_paginatedChapterIndex == newIndex &&
-                  _currentChapterPages.isNotEmpty)
-              ? _currentChapterPages.length
-              : null;
-          _recreateEpubPageController(
-            targetInitialPage == -1 ? 0 : targetInitialPage,
-            maxP,
-          );
-        } else {
-          if (_isPageControllerReady) {
-            widget.pageController.jumpToPage(0);
-          } else {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted && _isPageControllerReady) {
-                widget.pageController.jumpToPage(0);
-              }
-            });
-          }
-        }
+      if (_isEpub) {
+        final maxP =
+            (_paginatedChapterIndex == newIndex &&
+                _currentChapterPages.isNotEmpty)
+            ? _currentChapterPages.length
+            : null;
+        _recreateEpubPageController(
+          targetInitialPage == -1 ? 0 : targetInitialPage,
+          maxP,
+        );
       } else {
-        if (_effectiveItemScrollController.isAttached) {
-          _effectiveItemScrollController.jumpTo(index: newIndex);
+        if (_isPageControllerReady) {
+          widget.pageController.jumpToPage(0);
         } else {
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted && _effectiveItemScrollController.isAttached) {
-              _effectiveItemScrollController.jumpTo(index: newIndex);
+            if (mounted && _isPageControllerReady) {
+              widget.pageController.jumpToPage(0);
             }
           });
         }
@@ -1118,6 +1145,8 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
       });
     } else if (oldWidget.settings.isPaginated && !widget.settings.isPaginated) {
       _isProgrammaticReanchoring = true;
+      _currentChapterPages = const [];
+      _paginatedChapterIndex = null;
       final anchor = ref.read(activeReadingAnchorProvider);
       if (anchor != null) {
         _currentChapterIndex = anchor.chapterIndex;
@@ -1205,45 +1234,36 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
   }
 
   void _handleEpubContinuousPositions() {
+    if (_isProgrammaticNavigation || _isProgrammaticReanchoring) return;
     final positions = _effectiveItemPositionsListener.itemPositions.value;
     if (positions.isEmpty) return;
 
-    // In EPUB continuous mode, each item is an entire chapter.
-    // Determine visibleChapterIndex by finding the chapter item that straddles the
-    // upper viewport reading line (e.g., pos.itemLeadingEdge <= 0.3 && pos.itemTrailingEdge > 0.1),
-    // falling back to the item with the smallest non-negative itemLeadingEdge if none straddles 0.1.
-    final straddling = positions
+    final visible = positions
+        .where((pos) => pos.itemTrailingEdge > 0.0 && pos.itemLeadingEdge < 1.0)
+        .toList();
+    if (visible.isEmpty) return;
+
+    visible.sort((a, b) {
+      final edgeCmp = a.itemLeadingEdge.compareTo(b.itemLeadingEdge);
+      return edgeCmp != 0 ? edgeCmp : a.index.compareTo(b.index);
+    });
+
+    // Pick the topmost chapter crossing the upper reading line (0.12),
+    // falling back to the topmost visible chapter with content below 0.12.
+    final straddlingReadingLine = visible
         .where(
-          (pos) => pos.itemLeadingEdge <= 0.3 && pos.itemTrailingEdge > 0.1,
+          (pos) => pos.itemLeadingEdge <= 0.12 && pos.itemTrailingEdge > 0.12,
         )
         .toList();
 
-    ItemPosition activePos;
-    if (straddling.isNotEmpty) {
-      final straddlingReadingLine = straddling
-          .where(
-            (pos) => pos.itemLeadingEdge <= 0.1 && pos.itemTrailingEdge > 0.1,
-          )
-          .toList();
-      if (straddlingReadingLine.isNotEmpty) {
-        activePos = straddlingReadingLine.first;
-      } else {
-        straddling.sort(
-          (a, b) => b.itemLeadingEdge.compareTo(a.itemLeadingEdge),
-        );
-        activePos = straddling.first;
-      }
+    final ItemPosition activePos;
+    if (straddlingReadingLine.isNotEmpty) {
+      activePos = straddlingReadingLine.first;
     } else {
-      final nonNegative =
-          positions.where((pos) => pos.itemLeadingEdge >= 0.0).toList()
-            ..sort((a, b) => a.itemLeadingEdge.compareTo(b.itemLeadingEdge));
-      if (nonNegative.isNotEmpty) {
-        activePos = nonNegative.first;
-      } else {
-        final sorted = positions.toList()
-          ..sort((a, b) => b.itemTrailingEdge.compareTo(a.itemTrailingEdge));
-        activePos = sorted.first;
-      }
+      activePos = visible.firstWhere(
+        (pos) => pos.itemTrailingEdge > 0.12,
+        orElse: () => visible.first,
+      );
     }
 
     final visibleChapterIndex = activePos.index;
@@ -1346,13 +1366,18 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
             : null;
         _recreateEpubPageController(0, maxP);
       } else {
+        _isProgrammaticReanchoring = true;
         if (_effectiveItemScrollController.isAttached) {
           _effectiveItemScrollController.jumpTo(index: target);
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _isProgrammaticReanchoring = false;
+          });
         } else {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (mounted && _effectiveItemScrollController.isAttached) {
               _effectiveItemScrollController.jumpTo(index: target);
             }
+            if (mounted) _isProgrammaticReanchoring = false;
           });
         }
       }
@@ -1382,9 +1407,40 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
     }
   }
 
+  void _scrollContinuousByViewportStep({required bool forward}) {
+    BuildContext? targetContext;
+    for (final state in _activeNodeStates) {
+      if (state.mounted) {
+        targetContext = state.context;
+        break;
+      }
+    }
+    if (targetContext == null) return;
+    final scrollable = Scrollable.maybeOf(targetContext);
+    if (scrollable == null || !scrollable.position.hasPixels) return;
+    final pos = scrollable.position;
+    final step = pos.viewportDimension * 0.85;
+    final target = (pos.pixels + (forward ? step : -step)).clamp(
+      pos.minScrollExtent,
+      pos.maxScrollExtent,
+    );
+    if ((target - pos.pixels).abs() < 1.0) return;
+    _onUserScrollStarted();
+    _scheduleUserScrollEnded();
+    pos.animateTo(
+      target,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
   void goToNextPage({bool animate = true}) {
     _focusNode.requestFocus();
     if (_isEpub) {
+      if (!widget.settings.isPaginated) {
+        _scrollContinuousByViewportStep(forward: true);
+        return;
+      }
       final pages = _effectivePages;
       if (pages.isEmpty) return;
       final totalPages = pages.length;
@@ -1474,6 +1530,10 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
   void goToPreviousPage({bool animate = true}) {
     _focusNode.requestFocus();
     if (_isEpub) {
+      if (!widget.settings.isPaginated) {
+        _scrollContinuousByViewportStep(forward: false);
+        return;
+      }
       final pages = _effectivePages;
       if (pages.isEmpty) return;
       final totalPages = pages.length;
@@ -1801,13 +1861,12 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
       behavior: HitTestBehavior.translucent,
       onPointerSignal: (event) {
         if (event is PointerScrollEvent) {
-          if (event.scrollDelta.dy.abs() > 1.0) {
-            if (!widget.settings.isPaginated) {
-              _onUserScrollStarted();
-              _scheduleUserScrollEnded();
-            } else {
-              widget.onUserNavigated?.call();
-            }
+          if (!widget.settings.isPaginated && event.scrollDelta.dy != 0.0) {
+            _onUserScrollStarted();
+            _scheduleUserScrollEnded();
+          } else if (widget.settings.isPaginated &&
+              event.scrollDelta.dy.abs() > 1.0) {
+            widget.onUserNavigated?.call();
           }
           if (widget.settings.isPaginated && event.scrollDelta.dx != 0) {
             _handleTrackpadDelta(event.scrollDelta.dx);
@@ -1820,6 +1879,13 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
         _accumulatedTrackpadDelta = 0.0;
       },
       onPointerPanZoomUpdate: (event) {
+        if (!widget.settings.isPaginated) {
+          if (event.panDelta.dy != 0.0) {
+            _onUserScrollStarted();
+            _scheduleUserScrollEnded();
+          }
+          return;
+        }
         if (widget.settings.isPaginated) {
           final double delta;
           if (event.panDelta.dx.abs() >= event.panDelta.dy.abs()) {
@@ -2479,7 +2545,8 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
               filePath: widget.filePath,
               chapterIndex: chapterIdx,
               initialNodes:
-                  (chapterIdx == widget.chapterIndex &&
+                  (chapterIdx ==
+                          (widget.initialChapterIndex ?? widget.chapterIndex) &&
                       widget.epubNodes != null &&
                       widget.epubNodes!.isNotEmpty)
                   ? widget.epubNodes
@@ -3158,10 +3225,25 @@ class _ContinuousChapterSectionWidget extends ConsumerWidget {
     }
 
     return nodesAsync.when(
-      loading: () => ChapterSkeletonPlaceholder(
-        key: ValueKey('chapter_skeleton_$chapterIndex'),
-        columnWidth: columnWidth,
-        theme: theme,
+      loading: () => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _ChapterHeaderWidget(
+            filePath: filePath,
+            chapterIndex: chapterIndex,
+            columnWidth: columnWidth,
+            theme: theme,
+          ),
+          ChapterSkeletonPlaceholder(
+            key: ValueKey('chapter_skeleton_$chapterIndex'),
+            columnWidth: columnWidth,
+            theme: theme,
+            estimatedByteSize: getCachedEpubChapterByteSize(
+              filePath,
+              chapterIndex,
+            ),
+          ),
+        ],
       ),
       error: (err, _) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,

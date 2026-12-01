@@ -1,8 +1,6 @@
 import 'dart:io';
 import 'dart:isolate';
 
-import 'package:path/path.dart' as p;
-
 import '../models/document_models.dart';
 import '../models/search_models.dart';
 import '../providers/document_content_provider.dart';
@@ -112,12 +110,9 @@ class BookSearchEngine {
       final bookRef = await EpubParser.openBook(bytes);
       final toc = await EpubParser.extractTableOfContentsFromRef(bookRef);
 
-      // Resolve chapter list
-      final chapters = await bookRef.getChapters();
-      final spineItems = bookRef.Schema?.Package?.Spine?.Items ?? const [];
-      final totalChapters = chapters.isNotEmpty
-          ? chapters.length
-          : (spineItems.isNotEmpty ? spineItems.length : 1);
+      // Resolve canonical OPF spine chapter list
+      final spineEntries = await EpubParser.resolveSpineEntries(bookRef);
+      final totalChapters = spineEntries.length;
 
       // Build regex pattern
       final escaped = RegExp.escape(payload.query);
@@ -129,34 +124,9 @@ class BookSearchEngine {
       for (var chIdx = 0; chIdx < totalChapters; chIdx++) {
         final chapterTitle = _resolveChapterTitle(toc, chIdx);
         String? html;
-
-        if (chapters.isNotEmpty && chIdx < chapters.length) {
-          html = await chapters[chIdx].readHtmlContent();
-        } else if (chIdx < spineItems.length) {
-          final idRef = spineItems[chIdx].IdRef;
-          final manifestItem = bookRef.Schema?.Package?.Manifest?.Items
-              ?.where((m) => m.Id == idRef)
-              .firstOrNull;
-          if (manifestItem != null && manifestItem.Href != null) {
-            final href = manifestItem.Href!;
-            final cleanHref = href.split('?').first.split('#').first;
-            final decoded = Uri.decodeFull(cleanHref);
-            final base = p.basename(decoded).toLowerCase();
-            final htmlFiles = bookRef.Content?.Html ?? const {};
-            final fileRef = htmlFiles[href] ??
-                htmlFiles[cleanHref] ??
-                htmlFiles[decoded] ??
-                htmlFiles.values.where((f) =>
-                    f.FileName == href ||
-                    f.FileName == cleanHref ||
-                    f.FileName == decoded ||
-                    (f.FileName != null &&
-                        p.basename(f.FileName!).toLowerCase() == base)).firstOrNull;
-            if (fileRef != null) {
-              html = await fileRef.readContentAsText();
-            }
-          }
-        }
+        try {
+          html = await spineEntries[chIdx].fileRef.readContentAsText();
+        } catch (_) {}
 
         if (html != null && html.trim().isNotEmpty) {
           // Parse HTML text nodes only (passing null for images avoids decompressing image bytes)
@@ -237,10 +207,20 @@ class BookSearchEngine {
   }
 
   static String? _resolveChapterTitle(List<TocEntry> toc, int chapterIndex) {
-    if (chapterIndex >= 0 && chapterIndex < toc.length) {
-      return toc[chapterIndex].title;
+    String? search(List<TocEntry> entries) {
+      for (final entry in entries) {
+        if (entry.pageIndex == chapterIndex && entry.title.trim().isNotEmpty) {
+          return entry.title.trim();
+        }
+        if (entry.children.isNotEmpty) {
+          final nested = search(entry.children);
+          if (nested != null) return nested;
+        }
+      }
+      return null;
     }
-    return null;
+
+    return search(toc);
   }
 
   /// Extracts contextual text around [matchStart..matchEnd] within [text],

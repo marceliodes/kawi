@@ -135,6 +135,15 @@ foreach(bundled_library ${PLUGIN_BUNDLED_LIBRARIES})
     COMPONENT Runtime)
 endforeach(bundled_library)
 
+set(KAWI_MUPDF_PREBUILT "${CMAKE_CURRENT_SOURCE_DIR}/../native/prebuilt/linux/x64/libmupdf.so")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64|x64)$" AND EXISTS "${KAWI_MUPDF_PREBUILT}")
+  install(FILES "${KAWI_MUPDF_PREBUILT}"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+elseif(EXISTS "${KAWI_MUPDF_PREBUILT}")
+  message(WARNING "Skipping Linux x64 libmupdf.so prebuilt on processor ${CMAKE_SYSTEM_PROCESSOR}")
+endif()
+
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/linux/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"

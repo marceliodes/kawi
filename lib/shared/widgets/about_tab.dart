@@ -141,7 +141,7 @@ class _AboutTabState extends ConsumerState<AboutTab> {
               ClipRRect(
                 borderRadius: BorderRadius.circular(Radii.md),
                 child: Image.asset(
-                  'assets/images/kawi_icon.png',
+                  'assets/images/id.web.marcelio.kawi-512.png',
                   width: 48,
                   height: 48,
                   fit: BoxFit.cover,
@@ -646,7 +646,7 @@ class _LicenseAttributionsDialog extends StatelessWidget {
                             child: ClipRRect(
                               borderRadius: BorderRadius.circular(Radii.md),
                               child: Image.asset(
-                                'assets/images/kawi_icon.png',
+                                'assets/images/id.web.marcelio.kawi-512.png',
                                 width: 48,
                                 height: 48,
                                 errorBuilder: (_, _, _) => PhosphorIcon(

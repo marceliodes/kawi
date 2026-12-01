@@ -119,6 +119,12 @@ class AppDatabase extends _$AppDatabase {
     );
   }
 
+  Future<void> updateDocumentPageCount(String id, int pageCount) {
+    return (update(documents)..where((t) => t.id.equals(id))).write(
+      DocumentsCompanion(pageCount: Value(pageCount)),
+    );
+  }
+
   Future<void> deleteDocumentById(String id) async {
     await (delete(documentShelves)..where((t) => t.documentId.equals(id))).go();
     await (delete(

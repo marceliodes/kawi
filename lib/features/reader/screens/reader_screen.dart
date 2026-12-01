@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:ui';
 
 import 'package:drift/drift.dart' hide Column;
@@ -22,6 +23,7 @@ import '../providers/bookmarks_provider.dart';
 import '../providers/reader_settings_provider.dart';
 import '../services/chapter_paginator.dart';
 import '../services/document_extractor.dart';
+import '../services/epub_service.dart';
 import '../widgets/reader_canvas.dart';
 import '../widgets/reader_search_hud.dart';
 import '../widgets/reader_settings_modal.dart';
@@ -111,6 +113,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
   int _currentPageIndex = 0;
   int _currentChapterIndex = 0;
+  late int _effectivePageCount;
   int? _continuousInitialNodesChapter;
   final ValueNotifier<int> _activeChapterIndexNotifier = ValueNotifier<int>(0);
   final ValueNotifier<String?> _chapterTitleNotifier = ValueNotifier<String?>(
@@ -140,6 +143,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   void initState() {
     super.initState();
     _db = ref.read(databaseProvider);
+    _effectivePageCount = widget.document.pageCount;
     _searchNotifier = ref.read(searchControllerProvider.notifier);
     WidgetsBinding.instance.addObserver(this);
     _scrollController = ScrollController();
@@ -148,6 +152,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     _itemPositionsListener = ItemPositionsListener.create();
 
     if (widget.document.isEpub) {
+      Future.microtask(() {
+        if (mounted) {
+          ref.read(activeReadingAnchorProvider.notifier).clearAnchor();
+        }
+      });
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           _searchNotifier.setDocumentFilePath(widget.document.filePath);
@@ -156,6 +165,31 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     }
 
     _loadInitialProgress();
+    _reconcileEpubPageCount();
+  }
+
+  Future<void> _reconcileEpubPageCount() async {
+    if (!_isEpub) return;
+    final file = File(widget.document.filePath);
+    if (!file.existsSync()) return;
+
+    try {
+      final persisted = await _db.getDocumentById(widget.document.id);
+      if (persisted == null || !mounted) return;
+
+      final meta = await DocumentExtractor.extractMetadata(
+        widget.document.filePath,
+        includeCover: false,
+      );
+      if (!mounted) return;
+      if (meta.pageCount > 0 && meta.pageCount != _effectivePageCount) {
+        await _db.updateDocumentPageCount(widget.document.id, meta.pageCount);
+        if (!mounted) return;
+        setState(() {
+          _effectivePageCount = meta.pageCount;
+        });
+      }
+    } catch (_) {}
   }
 
   Future<void> _loadInitialProgress() async {
@@ -176,7 +210,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         setState(() {
           _currentPageIndex = progress.lastReadPageIndex.clamp(
             0,
-            widget.document.pageCount > 0 ? widget.document.pageCount - 1 : 0,
+            _effectivePageCount > 0 ? _effectivePageCount - 1 : 0,
           );
           _currentChapterIndex = _currentPageIndex;
           _currentPageIndexInChapter = progress.lastReadSentenceIndex;
@@ -202,16 +236,18 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
           final settings = ref.read(readerSettingsProvider);
-          if (_isEpub) {
-            _canvasKey.currentState?.jumpToPageInChapter(
-              _currentPageIndexInChapter,
-            );
-          } else if (_pageController.hasClients &&
-              _pageController.positions.length == 1 &&
-              _currentPageIndexInChapter > 0) {
-            _pageController.jumpToPage(_currentPageIndexInChapter);
-          }
-          if (!settings.isPaginated) {
+          if (settings.isPaginated) {
+            if (_isEpub) {
+              _canvasKey.currentState?.jumpToPageInChapter(
+                _currentPageIndexInChapter,
+              );
+            } else if (_pageController.hasClients &&
+                _pageController.positions.length == 1 &&
+                _currentPageIndexInChapter > 0) {
+              _pageController.jumpToPage(_currentPageIndexInChapter);
+            }
+          } else if (_currentPageIndex > 0) {
+            _continuousInitialNodesChapter = _currentPageIndex;
             _canvasKey.currentState?.scrollToPage(_currentPageIndex);
           }
           WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -317,8 +353,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   }
 
   void _navigateToNextChapter() {
-    final totalChapters = widget.document.pageCount > 0
-        ? widget.document.pageCount
+    final totalChapters = _effectivePageCount > 0
+        ? _effectivePageCount
         : 1;
     if (_currentChapterIndex < totalChapters - 1) {
       final targetChapter = _currentChapterIndex + 1;
@@ -428,7 +464,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
   void _navigateToPage(int pageIndex) {
     if (pageIndex < 0) return;
-    final total = widget.document.pageCount > 0 ? widget.document.pageCount : 1;
+    final total = _effectivePageCount > 0 ? _effectivePageCount : 1;
     final clampedPage = pageIndex.clamp(0, total - 1);
     final isEpub = widget.document.isEpub;
 
@@ -604,8 +640,33 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     }
   }
 
+  Future<void> _navigateToTocEntry(TocEntry entry) async {
+    if (entry.pageIndex < 0) return;
+    var paragraphIndex = 0;
+    final fragment = entry.fragment;
+    if (_isEpub && fragment != null) {
+      try {
+        paragraphIndex =
+            await EpubService.instance.resolveFragmentParagraphIndex(
+              widget.document.filePath,
+              entry.pageIndex,
+              fragment,
+            ) ??
+            0;
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    await _navigateToAnchor(
+      ReadingAnchor(
+        chapterIndex: entry.pageIndex,
+        paragraphIndex: paragraphIndex,
+        charOffset: 0,
+      ),
+    );
+  }
+
   Future<void> _navigateToAnchor(ReadingAnchor anchor) async {
-    final total = widget.document.pageCount > 0 ? widget.document.pageCount : 1;
+    final total = _effectivePageCount > 0 ? _effectivePageCount : 1;
     final clampedChapter = anchor.chapterIndex.clamp(0, total - 1);
     final isEpub = widget.document.isEpub;
 
@@ -1075,8 +1136,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         return;
       }
 
-      final totalPageCount = widget.document.pageCount > 0
-          ? widget.document.pageCount
+      final totalPageCount = _effectivePageCount > 0
+          ? _effectivePageCount
           : 1;
 
       // 1. Determine chapter page range [chapterStartPage, chapterEndPage) from TOC
@@ -1334,8 +1395,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       if (previous?.playbackState != TtsPlaybackState.completed &&
           next.playbackState == TtsPlaybackState.completed) {
         if (_isTtsBarVisible) {
-          final totalChapters = widget.document.pageCount > 0
-              ? widget.document.pageCount
+          final totalChapters = _effectivePageCount > 0
+              ? _effectivePageCount
               : 1;
           if (_currentChapterIndex < totalChapters - 1) {
             _navigateToNextChapter();
@@ -1472,6 +1533,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                 Navigator.of(context).pop();
                 _navigateToAnchor(anchor);
               },
+              onSelectTocEntry: (entry) {
+                Navigator.of(context).pop();
+                _navigateToTocEntry(entry);
+              },
             ),
             body: LayoutBuilder(
               builder: (context, constraints) {
@@ -1547,10 +1612,12 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                           key: _canvasKey,
                           documentId: widget.document.id,
                           filePath: widget.document.filePath,
-                          pageCount: widget.document.pageCount,
+                          pageCount: _effectivePageCount,
                           settings: settings,
                           initialPageIndex: _currentChapterIndex,
-                          initialChapterIndex: _currentChapterIndex,
+                          initialChapterIndex: isEpub && !settings.isPaginated
+                              ? _continuousInitialNodesChapter
+                              : _currentChapterIndex,
                           initialScrollOffset: _currentScrollOffset,
                           scrollController: _scrollController,
                           itemScrollController: _itemScrollController,

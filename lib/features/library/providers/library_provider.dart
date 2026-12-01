@@ -67,8 +67,10 @@ final documentsStreamProvider = StreamProvider.autoDispose<List<DocumentEntry>>(
     final db = ref.watch(databaseProvider);
     final filter = ref.watch(libraryFilterProvider);
 
-    // Trigger cover self-healing in background on library load
-    ref.read(ingestionServiceProvider).selfHealLibraryCovers();
+    // Trigger cover & EPUB spine metadata self-healing in background on library load
+    final ingestion = ref.read(ingestionServiceProvider);
+    ingestion.selfHealLibraryCovers();
+    ingestion.selfHealLibraryMetadata();
 
     return switch (filter.category) {
       LibraryFilterCategory.all => db.watchAllDocuments(),

@@ -23,6 +23,12 @@ List<DocumentNode>? getCachedEpubChapterNodes(
   return EpubService.instance.getCachedChapterNodes(filePath, chapterIndex);
 }
 
+/// Synchronously returns the cached raw HTML byte size for an EPUB chapter, if known.
+int? getCachedEpubChapterByteSize(String filePath, int chapterIndex) {
+  if (!filePath.toLowerCase().endsWith('.epub')) return null;
+  return EpubService.instance.getChapterByteSize(filePath, chapterIndex);
+}
+
 /// Looks up document metadata by [documentId] from Drift as a fallback
 /// when callers do not pass explicit title/author properties.
 final documentEntryProvider = FutureProvider.family<DocumentEntry?, String>((
@@ -265,6 +271,10 @@ class ActiveReadingAnchorNotifier extends Notifier<ReadingAnchor?> {
       paragraphIndex: paragraphIndex,
       charOffset: charOffset,
     );
+  }
+
+  void clearAnchor() {
+    state = null;
   }
 
   /// Locates the page index in [pages] that matches the current anchor.

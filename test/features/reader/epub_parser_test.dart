@@ -1,8 +1,12 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kawi/features/reader/models/document_models.dart';
+import 'package:kawi/features/reader/models/search_models.dart';
+import 'package:kawi/features/reader/services/book_search_engine.dart';
 import 'package:kawi/features/reader/services/document_extractor.dart';
 import 'package:kawi/features/reader/services/epub_parser.dart';
 import 'package:kawi/features/reader/services/epub_service.dart';
@@ -316,7 +320,7 @@ void main() {
         final meta = await EpubService.instance.extractMetadata(epubFile.path);
         expect(meta.title, contains('Alice'));
         expect(meta.author, contains('Lewis Carroll'));
-        expect(meta.pageCount, greaterThan(0));
+        expect(meta.pageCount, 14);
         expect(meta.hasCover, isTrue);
 
         final toc = await EpubService.instance.extractTableOfContents(
@@ -324,7 +328,15 @@ void main() {
         );
         expect(toc, isNotEmpty);
         expect(toc.first.title, isNotEmpty);
-        expect(toc.any((t) => t.title.contains('Rabbit-Hole')), isTrue);
+        final rabbitHole = toc.firstWhere(
+          (t) => t.title.contains('Rabbit-Hole'),
+        );
+        expect(rabbitHole.pageIndex, 2);
+        final pgLicense = toc.firstWhere(
+          (t) => t.title.contains('GUTENBERG'),
+        );
+        expect(pgLicense.pageIndex, 13);
+        expect(pgLicense.fragment, 'pg-footer-heading');
       },
     );
 
@@ -333,13 +345,13 @@ void main() {
 
       final nodes = await EpubService.instance.extractChapterNodes(
         epubFile.path,
-        3,
+        2,
       );
       expect(nodes, isNotEmpty);
       expect(nodes.any((n) => n is HeadingNode), isTrue);
       expect(nodes.any((n) => n is ParagraphNode), isTrue);
 
-      final page = await EpubService.instance.extractPageText(epubFile.path, 3);
+      final page = await EpubService.instance.extractPageText(epubFile.path, 2);
       expect(page.plainText, contains('Down the Rabbit-Hole'));
       expect(page.plainText, contains('Alice was beginning to get very tired'));
     });
@@ -352,6 +364,258 @@ void main() {
 
       final pdfMeta = await DocumentExtractor.extractMetadata(pdfFile.path);
       expect(pdfMeta.pageCount, greaterThan(0));
+    });
+  });
+
+  group('Multi-level Nested TOC & OPF Spine Regression Tests', () {
+    late Directory tempDir;
+
+    setUp(() async {
+      EpubService.clearCache();
+      tempDir = await Directory.systemTemp.createTemp('kawi_nested_epub_test_');
+    });
+
+    tearDown(() async {
+      EpubService.clearCache();
+      if (tempDir.existsSync()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    String writeZip(String fileName, Map<String, List<int>> files) {
+      final archive = Archive();
+      files.forEach((name, content) {
+        archive.addFile(ArchiveFile(name, content.length, content));
+      });
+      final zipBytes = ZipEncoder().encode(archive);
+      final file = File('${tempDir.path}/$fileName');
+      file.writeAsBytesSync(zipBytes);
+      return file.path;
+    }
+
+    test(
+      'EPUB 3 nested TOC preserves hierarchy, resolves all spine items (including non-TOC and linear="no"), resolves #fragment anchors, and searches deep chapters',
+      () async {
+        final epubPath = writeZip('nested_epub3.epub', {
+          'META-INF/container.xml': utf8.encode('''<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="epub/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>'''),
+          'epub/content.opf': utf8.encode('''<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>Nested Chronicles</dc:title>
+    <dc:creator>Test Author</dc:creator>
+  </metadata>
+  <manifest>
+    <item id="toc" href="toc.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="cover" href="text/cover.xhtml" media-type="application/xhtml+xml"/>
+    <item id="half" href="text/halftitle.xhtml" media-type="application/xhtml+xml"/>
+    <item id="book1" href="text/book-1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="part1" href="text/part-1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch1" href="text/ch-1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="text/ch-2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch3" href="text/ch-3.xhtml" media-type="application/xhtml+xml"/>
+    <item id="interlude" href="text/interlude.xhtml" media-type="application/xhtml+xml"/>
+    <item id="appendix" href="text/appendix.xhtml" media-type="application/xhtml+xml"/>
+    <item id="endnotes" href="text/endnotes.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="cover"/>
+    <itemref idref="half"/>
+    <itemref idref="book1"/>
+    <itemref idref="part1"/>
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+    <itemref idref="ch3"/>
+    <itemref idref="interlude"/>
+    <itemref idref="appendix"/>
+    <itemref idref="endnotes" linear="no"/>
+  </spine>
+</package>'''),
+          'epub/toc.xhtml': utf8.encode('''<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+  <head><title>Contents</title></head>
+  <body>
+    <nav epub:type="toc">
+      <ol>
+        <li><a href="text/cover.xhtml">Cover</a></li>
+        <li>
+          <a href="text/halftitle.xhtml">Nested Chronicles</a>
+          <ol>
+            <li>
+              <a href="text/book-1.xhtml">Book I</a>
+              <ol>
+                <li>
+                  <a href="text/part-1.xhtml">Part I: 1805</a>
+                  <ol>
+                    <li><a href="text/ch-1.xhtml">I</a></li>
+                    <li><a href="text/ch-2.xhtml">II</a></li>
+                    <li><a href="text/ch-3.xhtml">III</a></li>
+                  </ol>
+                </li>
+              </ol>
+            </li>
+          </ol>
+        </li>
+        <li>
+          <a href="text/appendix.xhtml#sec-a">Appendix A</a>
+          <ol>
+            <li><a href="text/appendix.xhtml#sec-b">Appendix B</a></li>
+          </ol>
+        </li>
+        <li><a href="text/endnotes.xhtml">Endnotes</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>'''),
+          'epub/text/cover.xhtml': utf8.encode('<html><body><h1>Cover</h1></body></html>'),
+          'epub/text/halftitle.xhtml': utf8.encode('<html><body><h1>Nested Chronicles</h1></body></html>'),
+          'epub/text/book-1.xhtml': utf8.encode('<html><body><h1>Book I</h1></body></html>'),
+          'epub/text/part-1.xhtml': utf8.encode('<html><body><h2>Part I: 1805</h2></body></html>'),
+          'epub/text/ch-1.xhtml': utf8.encode('<html><body><p>First nested chapter.</p></body></html>'),
+          'epub/text/ch-2.xhtml': utf8.encode('<html><body><p>Second nested chapter with Pierreskeyword.</p></body></html>'),
+          'epub/text/ch-3.xhtml': utf8.encode('<html><body><p>Third nested chapter.</p></body></html>'),
+          'epub/text/interlude.xhtml': utf8.encode('<html><body><p>Unlisted spine interlude.</p></body></html>'),
+          'epub/text/appendix.xhtml': utf8.encode('''<html><body>
+<h2 id="sec-a">Section A</h2>
+<p>First appendix paragraph.</p>
+<h2 id="sec-b">Section B</h2>
+<p>Second appendix paragraph.</p>
+</body></html>'''),
+          'epub/text/endnotes.xhtml': utf8.encode('<html><body><p>Endnote 1.</p></body></html>'),
+        });
+
+        // 1. Metadata reflects full 10-item OPF spine, not 4 top-level TOC items
+        final meta = await EpubService.instance.extractMetadata(
+          epubPath,
+          includeCover: false,
+        );
+        expect(meta.pageCount, 10);
+
+        // 2. Full nested TOC hierarchy mapped to true spine indices + fragments
+        final toc = await EpubService.instance.extractTableOfContents(epubPath);
+        expect(toc.length, 4);
+        expect(toc[0].title, 'Cover');
+        expect(toc[0].pageIndex, 0);
+
+        final halfTitle = toc[1];
+        expect(halfTitle.title, 'Nested Chronicles');
+        expect(halfTitle.pageIndex, 1);
+        final book1 = halfTitle.children.single;
+        expect(book1.title, 'Book I');
+        expect(book1.pageIndex, 2);
+        final part1 = book1.children.single;
+        expect(part1.title, 'Part I: 1805');
+        expect(part1.pageIndex, 3);
+        expect(part1.children.map((c) => c.title).toList(), ['I', 'II', 'III']);
+        expect(part1.children.map((c) => c.pageIndex).toList(), [4, 5, 6]);
+
+        final appendixA = toc[2];
+        expect(appendixA.pageIndex, 8);
+        expect(appendixA.fragment, 'sec-a');
+        final appendixB = appendixA.children.single;
+        expect(appendixB.pageIndex, 8);
+        expect(appendixB.fragment, 'sec-b');
+
+        expect(toc[3].title, 'Endnotes');
+        expect(toc[3].pageIndex, 9);
+
+        // 3. Every spine item (including nested chapters, non-TOC interlude, linear="no" endnotes) is readable
+        final ch2Page = await EpubService.instance.extractPageText(epubPath, 5);
+        expect(ch2Page.plainText, contains('Pierreskeyword'));
+        final interludePage = await EpubService.instance.extractPageText(epubPath, 7);
+        expect(interludePage.plainText, contains('Unlisted spine interlude'));
+        final endnotesPage = await EpubService.instance.extractPageText(epubPath, 9);
+        expect(endnotesPage.plainText, contains('Endnote 1'));
+        expect(EpubService.instance.getChapterByteSize(epubPath, 5), greaterThan(0));
+
+        // 4. Fragment anchor resolution inside appendix.xhtml
+        final secBNodeIndex = await EpubService.instance
+            .resolveFragmentParagraphIndex(epubPath, 8, 'sec-b');
+        expect(secBNodeIndex, 2);
+
+        // 5. BookSearchEngine scans deep nested chapters & resolves nested chapter title
+        final foundGroups = <SearchResultGroup>[];
+        await BookSearchEngine.startSearch(
+          filePath: epubPath,
+          query: const SearchQuery(query: 'Pierreskeyword'),
+          onBatch: foundGroups.add,
+          onProgress: (_, _) {},
+          onComplete: (_, _) {},
+          onError: (err) => fail('Search error: $err'),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        expect(foundGroups, isNotEmpty);
+        expect(foundGroups.first.chapterIndex, 5);
+        expect(foundGroups.first.chapterTitle, 'II');
+      },
+    );
+
+    test('EPUB 2 nested NCX navMap maps all subchapters to OPF spine indices', () async {
+      final epubPath = writeZip('nested_epub2.epub', {
+        'META-INF/container.xml': utf8.encode('''<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>'''),
+        'OEBPS/content.opf': utf8.encode('''<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>EPUB2 Nested</dc:title>
+  </metadata>
+  <manifest>
+    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+    <item id="p1" href="part1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine toc="ncx">
+    <itemref idref="p1"/>
+    <itemref idref="c1"/>
+    <itemref idref="c2"/>
+  </spine>
+</package>'''),
+        'OEBPS/toc.ncx': utf8.encode('''<?xml version="1.0" encoding="utf-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <head><meta name="dtb:uid" content="id"/></head>
+  <docTitle><text>EPUB2 Nested</text></docTitle>
+  <navMap>
+    <navPoint id="np1" playOrder="1">
+      <navLabel><text>Part One</text></navLabel>
+      <content src="part1.xhtml"/>
+      <navPoint id="np2" playOrder="2">
+        <navLabel><text>Chapter 1</text></navLabel>
+        <content src="ch1.xhtml"/>
+      </navPoint>
+      <navPoint id="np3" playOrder="3">
+        <navLabel><text>Chapter 2</text></navLabel>
+        <content src="ch2.xhtml#start"/>
+      </navPoint>
+    </navPoint>
+  </navMap>
+</ncx>'''),
+        'OEBPS/part1.xhtml': utf8.encode('<html><body><h1>Part One</h1></body></html>'),
+        'OEBPS/ch1.xhtml': utf8.encode('<html><body><p>Body 1</p></body></html>'),
+        'OEBPS/ch2.xhtml': utf8.encode('<html><body><h2 id="start">Body 2</h2></body></html>'),
+      });
+
+      final meta = await EpubService.instance.extractMetadata(
+        epubPath,
+        includeCover: false,
+      );
+      expect(meta.pageCount, 3);
+
+      final toc = await EpubService.instance.extractTableOfContents(epubPath);
+      expect(toc.length, 1);
+      expect(toc.first.pageIndex, 0);
+      expect(toc.first.children.length, 2);
+      expect(toc.first.children[0].pageIndex, 1);
+      expect(toc.first.children[1].pageIndex, 2);
+      expect(toc.first.children[1].fragment, 'start');
     });
   });
 }

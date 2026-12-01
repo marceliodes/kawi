@@ -40,6 +40,16 @@ class TocEntry {
   final int pageIndex;
   final String? uri;
   final List<TocEntry> children;
+
+  /// Returns the fragment identifier after `#` from [uri], if present.
+  String? get fragment {
+    final raw = uri;
+    if (raw == null) return null;
+    final hashIdx = raw.indexOf('#');
+    if (hashIdx == -1 || hashIdx + 1 >= raw.length) return null;
+    final frag = raw.substring(hashIdx + 1).trim();
+    return frag.isEmpty ? null : frag;
+  }
 }
 
 class WordBounds {

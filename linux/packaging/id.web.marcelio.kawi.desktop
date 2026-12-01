@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Kawi
+GenericName=Document Reader
+Comment=Local-first EPUB and PDF reader with offline neural text-to-speech
+Exec=kawi %U
+Icon=id.web.marcelio.kawi
+Terminal=false
+Categories=Office;Viewer;Literature;
+MimeType=application/epub+zip;application/pdf;
+StartupNotify=true
+StartupWMClass=id.web.marcelio.kawi
+Keywords=ebook;epub;pdf;reader;tts;audiobook;

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:drift/drift.dart' hide Column, isNotNull, isNull;
 import 'package:drift/native.dart';
@@ -16,6 +17,7 @@ import 'package:kawi/features/reader/models/reader_settings.dart';
 import 'package:kawi/features/reader/providers/document_content_provider.dart';
 import 'package:kawi/features/reader/screens/reader_screen.dart';
 import 'package:kawi/features/reader/services/document_extractor.dart';
+import 'package:kawi/features/reader/services/epub_service.dart';
 import 'package:kawi/features/reader/widgets/chapter_skeleton_placeholder.dart';
 import 'package:kawi/features/reader/widgets/reader_canvas.dart';
 
@@ -380,5 +382,156 @@ void main() {
         expect(canvasWidgetAfter.chapterIndex, 0);
       },
     );
+
+    testWidgets(
+      'short consecutive chapters scroll incrementally without jumping to last chapter on chrome rebuild',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final db = AppDatabase(NativeDatabase.memory());
+        addTearDown(db.close);
+
+        final doc = DocumentEntry(
+          id: 'doc-short-chapters',
+          title: 'Short Chapters EPUB',
+          author: 'Author',
+          filePath: '/test/short_chapters.epub',
+          format: 'epub',
+          pageCount: 12,
+          addedAt: DateTime.now(),
+          isCompleted: false,
+          fileSizeBytes: 2048,
+        );
+        await db.insertOrUpdateDocument(
+          DocumentsCompanion.insert(
+            id: doc.id,
+            title: doc.title,
+            filePath: doc.filePath,
+            format: doc.format,
+            pageCount: const Value(12),
+            addedAt: doc.addedAt,
+          ),
+        );
+
+        final container = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            documentTocProvider.overrideWith(
+              (ref, path) => Future.value([
+                for (var i = 0; i < 12; i++)
+                  TocEntry(title: 'Chapter ${i + 1}', pageIndex: i),
+              ]),
+            ),
+            documentChapterNodesProvider.overrideWith((ref, arg) {
+              if (arg.chapterIndex < 6) {
+                return Future.value([
+                  ParagraphNode([
+                    TextSegment('Short chapter ${arg.chapterIndex}.'),
+                  ]),
+                ]);
+              }
+              return Future.value([
+                for (var p = 0; p < 18; p++)
+                  ParagraphNode([
+                    TextSegment(
+                      'Longer chapter ${arg.chapterIndex} paragraph $p with enough prose to fill the viewport.',
+                    ),
+                  ]),
+              ]);
+            }),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final theme = ReaderThemeTokens.fromPreset(ReaderThemePreset.paper);
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: ReaderTheme(
+              data: theme,
+              child: MaterialApp(home: ReaderScreen(document: doc)),
+            ),
+          ),
+        );
+
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(find.textContaining('Short chapter 0.'), findsOneWidget);
+        expect(find.textContaining('Short chapter 1.'), findsOneWidget);
+
+        final scrollableFinder = find.byType(Scrollable).first;
+        // Scroll down incrementally through short chapters.
+        await tester.drag(scrollableFinder, const Offset(0, -180));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(find.textContaining('Short chapter 1.'), findsOneWidget);
+
+        // Trigger a ReaderScreen rebuild via chrome tap while scrolled down.
+        await tester.tapAt(const Offset(640, 360));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+
+        // Must NOT jump to the last chapter (Chapter 12) or snap back to top.
+        expect(find.textContaining('Longer chapter 11'), findsNothing);
+        final ch1Top = tester
+            .getTopLeft(find.textContaining('Short chapter 1.'))
+            .dy;
+        expect(ch1Top, lessThan(400));
+        expect(ch1Top, greaterThan(-200));
+      },
+    );
+
+    testWidgets(
+      'ChapterSkeletonPlaceholder respects compact and proportional estimatedByteSize hints',
+      (tester) async {
+        final theme = ReaderThemeTokens.fromPreset(ReaderThemePreset.paper);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ReaderTheme(
+              data: theme,
+              child: const Scaffold(
+                body: SingleChildScrollView(
+                  child: Column(
+                    children: [
+                      ChapterSkeletonPlaceholder(
+                        key: ValueKey('compact_skel'),
+                        columnWidth: 600,
+                        estimatedByteSize: 512,
+                      ),
+                      ChapterSkeletonPlaceholder(
+                        key: ValueKey('long_skel'),
+                        columnWidth: 600,
+                        estimatedByteSize: 24000,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        final compactHeight =
+            tester.getSize(find.byKey(const ValueKey('compact_skel'))).height;
+        final longHeight =
+            tester.getSize(find.byKey(const ValueKey('long_skel'))).height;
+        expect(compactHeight, lessThan(100));
+        expect(longHeight, greaterThanOrEqualTo(2000));
+      },
+    );
+
+    test('EpubService batch-parses nearby chapters and populates byte-size hints', () async {
+      EpubService.clearCache();
+      final epubPath = File('test_assets/alice.epub').absolute.path;
+      await EpubService.instance.openEpub(epubPath);
+
+      expect(EpubService.instance.getChapterByteSize(epubPath, 0), greaterThan(0));
+      await EpubService.instance.extractChapterNodes(epubPath, 2);
+      expect(EpubService.instance.getCachedChapterNodes(epubPath, 3), isNotNull);
+    });
   });
 }

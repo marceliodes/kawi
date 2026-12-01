@@ -14,6 +14,19 @@ import 'package:xml/xml.dart' as xml;
 import '../models/document_models.dart';
 import 'document_extractor.dart';
 
+/// Represents a single resolved linear reading entry from an EPUB OPF spine.
+class EpubSpineEntry {
+  const EpubSpineEntry({
+    required this.chapterIndex,
+    required this.href,
+    required this.fileRef,
+  });
+
+  final int chapterIndex;
+  final String href;
+  final dynamic fileRef;
+}
+
 /// Pure-Dart EPUB parsing engine.
 ///
 /// Unpacks EPUBs via [epubx], parses chapter XHTML into semantic [DocumentNode]
@@ -345,11 +358,8 @@ class EpubParser {
     final title = bookRef.Title?.trim();
     final author = bookRef.Author?.trim();
 
-    final chapters = await bookRef.getChapters();
-    final spineCount = bookRef.Schema?.Package?.Spine?.Items?.length ?? 0;
-    final pageCount = chapters.isNotEmpty
-        ? chapters.length
-        : (spineCount > 0 ? spineCount : 1);
+    final spineEntries = await resolveSpineEntries(bookRef);
+    final pageCount = spineEntries.isNotEmpty ? spineEntries.length : 1;
 
     Uint8List? coverRgba;
     int? coverWidth;
@@ -384,11 +394,14 @@ class EpubParser {
     final title = book.Title?.trim();
     final author = book.Author?.trim();
 
+    final spineHrefs = _resolveSpineHrefsFromSchema(
+      book.Schema,
+      book.Content?.Html?.keys,
+    );
     final chapters = book.Chapters ?? const [];
-    final spineCount = book.Schema?.Package?.Spine?.Items?.length ?? 0;
-    final pageCount = chapters.isNotEmpty
-        ? chapters.length
-        : (spineCount > 0 ? spineCount : 1);
+    final pageCount = spineHrefs.isNotEmpty
+        ? spineHrefs.length
+        : (chapters.isNotEmpty ? chapters.length : 1);
 
     Uint8List? coverRgba;
     int? coverWidth;
@@ -411,40 +424,599 @@ class EpubParser {
     );
   }
 
+  /// Resolves the canonical linear OPF spine entries for [bookRef] in reading order.
+  ///
+  /// Every resolvable HTML/XHTML `<spine>` `<itemref>` is included regardless of
+  /// `linear="no"` so that auxiliary pages and notes remain reachable. Falls back
+  /// to depth-first deduplicated TOC files or HTML manifest entries only if the
+  /// OPF spine is empty or unresolvable.
+  static Future<List<EpubSpineEntry>> resolveSpineEntries(
+    EpubBookRef bookRef,
+  ) async {
+    final spineItems = bookRef.Schema?.Package?.Spine?.Items ?? const [];
+    final manifestItems = bookRef.Schema?.Package?.Manifest?.Items ?? const [];
+    final contentDir = bookRef.Schema?.ContentDirectoryPath;
+    final entries = <EpubSpineEntry>[];
+
+    if (spineItems.isNotEmpty && manifestItems.isNotEmpty) {
+      final manifestById = <String, EpubManifestItem>{};
+      final manifestByLowerId = <String, EpubManifestItem>{};
+      for (final item in manifestItems) {
+        final id = item.Id;
+        if (id == null) continue;
+        manifestById[id] = item;
+        manifestByLowerId[id.toLowerCase()] = item;
+      }
+
+      for (final spineItem in spineItems) {
+        final idRef = spineItem.IdRef;
+        if (idRef == null || idRef.isEmpty) continue;
+        final manifestItem =
+            manifestById[idRef] ?? manifestByLowerId[idRef.toLowerCase()];
+        final href = manifestItem?.Href;
+        if (href == null || href.isEmpty) continue;
+
+        final fileRef = _resolveHtmlContentFileRef(
+          bookRef,
+          href,
+          contentDir: contentDir,
+        );
+        if (fileRef == null) continue;
+
+        entries.add(
+          EpubSpineEntry(
+            chapterIndex: entries.length,
+            href: href,
+            fileRef: fileRef,
+          ),
+        );
+      }
+    }
+
+    if (entries.isNotEmpty) {
+      return entries;
+    }
+
+    // Fallback for malformed EPUBs without a usable OPF <spine>
+    final seenFiles = <dynamic>{};
+    final chapters = await _getNavChaptersSafely(bookRef);
+    void collectFromChapters(List<EpubChapterRef> list) {
+      for (final ch in list) {
+        final ref = ch.epubTextContentFileRef;
+        if (ref != null && seenFiles.add(ref)) {
+          entries.add(
+            EpubSpineEntry(
+              chapterIndex: entries.length,
+              href: ch.ContentFileName ?? ref.FileName ?? '',
+              fileRef: ref,
+            ),
+          );
+        }
+        if (ch.SubChapters != null && ch.SubChapters!.isNotEmpty) {
+          collectFromChapters(ch.SubChapters!);
+        }
+      }
+    }
+
+    collectFromChapters(chapters);
+    if (entries.isNotEmpty) {
+      return entries;
+    }
+
+    final htmlFiles = bookRef.Content?.Html ?? const {};
+    for (final entry in htmlFiles.entries) {
+      if (seenFiles.add(entry.value)) {
+        entries.add(
+          EpubSpineEntry(
+            chapterIndex: entries.length,
+            href: entry.key,
+            fileRef: entry.value,
+          ),
+        );
+      }
+    }
+    return entries;
+  }
+
+  static String _normalizeArchiveHref(String rawHref) {
+    var clean = rawHref.split('?').first.split('#').first.trim();
+    try {
+      clean = Uri.decodeFull(clean);
+    } catch (_) {}
+    clean = clean.replaceAll('\\', '/');
+    if (clean.isEmpty) return '';
+    var normalized = p.posix.normalize(clean);
+    while (normalized.startsWith('./')) {
+      normalized = normalized.substring(2);
+    }
+    while (normalized.startsWith('/')) {
+      normalized = normalized.substring(1);
+    }
+    return normalized == '.' ? '' : normalized;
+  }
+
+  static List<String> _buildHrefLookupKeys(
+    String rawHref, {
+    String? contentDir,
+  }) {
+    final clean = rawHref.split('?').first.split('#').first.trim();
+    String decoded = clean;
+    try {
+      decoded = Uri.decodeFull(clean);
+    } catch (_) {}
+    final normalized = _normalizeArchiveHref(rawHref);
+    final keys = <String>[
+      if (clean.isNotEmpty) clean,
+      if (decoded.isNotEmpty) decoded,
+      if (normalized.isNotEmpty) normalized,
+      if (normalized.isNotEmpty) normalized.toLowerCase(),
+    ];
+
+    if (contentDir != null &&
+        contentDir.isNotEmpty &&
+        normalized.isNotEmpty) {
+      final normDir = _normalizeArchiveHref(contentDir);
+      if (normDir.isNotEmpty) {
+        if (normalized.toLowerCase().startsWith('${normDir.toLowerCase()}/')) {
+          final stripped = normalized.substring(normDir.length + 1);
+          keys.add(stripped);
+          keys.add(stripped.toLowerCase());
+        } else {
+          final prefixed = p.posix.normalize('$normDir/$normalized');
+          keys.add(prefixed);
+          keys.add(prefixed.toLowerCase());
+        }
+      }
+    }
+    return keys;
+  }
+
+  static bool _isTextHtmlRef(dynamic ref, String key) {
+    final mime = (ref.ContentMimeType as String?)?.toLowerCase() ?? '';
+    if (mime.contains('html') || mime.contains('xml')) return true;
+    final ext = p.posix.extension(_normalizeArchiveHref(key)).toLowerCase();
+    return ext == '.xhtml' || ext == '.html' || ext == '.htm' || ext == '.xml';
+  }
+
+  static dynamic _resolveHtmlContentFileRef(
+    EpubBookRef bookRef,
+    String rawHref, {
+    String? contentDir,
+  }) {
+    final htmlFiles = bookRef.Content?.Html ?? const {};
+    final allFiles = bookRef.Content?.AllFiles ?? const {};
+    final candidateKeys = _buildHrefLookupKeys(rawHref, contentDir: contentDir);
+
+    dynamic matchInMap(
+      Map<String, dynamic> files, {
+      required bool requireText,
+    }) {
+      if (files.isEmpty) return null;
+      for (final key in candidateKeys) {
+        final direct = files[key];
+        if (direct != null && (!requireText || _isTextHtmlRef(direct, key))) {
+          return direct;
+        }
+      }
+
+      final normalizedTarget = _normalizeArchiveHref(rawHref).toLowerCase();
+      final baseTarget = p.posix.basename(normalizedTarget);
+
+      for (final entry in files.entries) {
+        if (requireText && !_isTextHtmlRef(entry.value, entry.key)) continue;
+        final normKey = _normalizeArchiveHref(entry.key).toLowerCase();
+        final normFile = _normalizeArchiveHref(
+          entry.value.FileName ?? '',
+        ).toLowerCase();
+        if (normKey == normalizedTarget ||
+            normFile == normalizedTarget ||
+            (normalizedTarget.isNotEmpty &&
+                (normKey.endsWith('/$normalizedTarget') ||
+                    normFile.endsWith('/$normalizedTarget')))) {
+          return entry.value;
+        }
+      }
+
+      if (baseTarget.isNotEmpty) {
+        for (final entry in files.entries) {
+          if (requireText && !_isTextHtmlRef(entry.value, entry.key)) continue;
+          final keyBase = p.posix
+              .basename(_normalizeArchiveHref(entry.key))
+              .toLowerCase();
+          final fileBase = p.posix
+              .basename(_normalizeArchiveHref(entry.value.FileName ?? ''))
+              .toLowerCase();
+          if (keyBase == baseTarget || fileBase == baseTarget) {
+            return entry.value;
+          }
+        }
+      }
+      return null;
+    }
+
+    return matchInMap(htmlFiles, requireText: false) ??
+        matchInMap(allFiles, requireText: true);
+  }
+
+  static List<String> _resolveSpineHrefsFromSchema(
+    EpubSchema? schema,
+    Iterable<String>? htmlKeys,
+  ) {
+    final spineItems = schema?.Package?.Spine?.Items ?? const [];
+    final manifestItems = schema?.Package?.Manifest?.Items ?? const [];
+    if (spineItems.isEmpty || manifestItems.isEmpty) {
+      return htmlKeys?.toList() ?? const [];
+    }
+
+    final manifestById = <String, EpubManifestItem>{};
+    final manifestByLowerId = <String, EpubManifestItem>{};
+    for (final item in manifestItems) {
+      final id = item.Id;
+      if (id == null) continue;
+      manifestById[id] = item;
+      manifestByLowerId[id.toLowerCase()] = item;
+    }
+
+    final hrefs = <String>[];
+    for (final spineItem in spineItems) {
+      final idRef = spineItem.IdRef;
+      if (idRef == null || idRef.isEmpty) continue;
+      final manifestItem =
+          manifestById[idRef] ?? manifestByLowerId[idRef.toLowerCase()];
+      final href = manifestItem?.Href;
+      if (href != null && href.isNotEmpty) {
+        hrefs.add(href);
+      }
+    }
+    return hrefs;
+  }
+
+  static Map<String, int> _buildSpineIndexLookup(
+    Iterable<({int index, String href})> spineItems, {
+    String? contentDir,
+  }) {
+    final lookup = <String, int>{};
+    final basenameCounts = <String, int>{};
+    final basenameFirstIndex = <String, int>{};
+
+    for (final item in spineItems) {
+      for (final key in _buildHrefLookupKeys(item.href, contentDir: contentDir)) {
+        lookup.putIfAbsent(key, () => item.index);
+      }
+      final base = p.posix
+          .basename(_normalizeArchiveHref(item.href))
+          .toLowerCase();
+      if (base.isNotEmpty) {
+        basenameCounts[base] = (basenameCounts[base] ?? 0) + 1;
+        basenameFirstIndex.putIfAbsent(base, () => item.index);
+      }
+    }
+
+    // Only register basenames that uniquely identify a single spine item
+    for (final entry in basenameCounts.entries) {
+      if (entry.value == 1) {
+        lookup.putIfAbsent(entry.key, () => basenameFirstIndex[entry.key]!);
+      }
+    }
+
+    return lookup;
+  }
+
+  static int? _resolveSpineIndexForHref(
+    String? rawHref,
+    Map<String, int> spineLookup, {
+    String? contentDir,
+  }) {
+    if (rawHref == null || rawHref.trim().isEmpty) return null;
+    for (final key in _buildHrefLookupKeys(rawHref, contentDir: contentDir)) {
+      final idx = spineLookup[key];
+      if (idx != null) return idx;
+    }
+    final base = p.posix.basename(_normalizeArchiveHref(rawHref)).toLowerCase();
+    return base.isNotEmpty ? spineLookup[base] : null;
+  }
+
+  static Future<List<EpubChapterRef>> _getNavChaptersSafely(
+    EpubBookRef bookRef,
+  ) async {
+    try {
+      final chapters = await bookRef.getChapters();
+      if (chapters.isNotEmpty) {
+        return chapters;
+      }
+    } catch (_) {
+      // Fallback below handles EPUB 3 nav/NCX edge cases where epubx throws.
+    }
+    return _extractFallbackChapterRefs(bookRef);
+  }
+
+  static List<EpubChapterRef> _extractFallbackChapterRefs(
+    EpubBookRef bookRef,
+  ) {
+    final archive = bookRef.EpubArchive();
+    final pkg = bookRef.Schema?.Package;
+    if (archive == null || pkg == null) return const [];
+
+    final contentDir = bookRef.Schema?.ContentDirectoryPath ?? '';
+    final manifestItems = pkg.Manifest?.Items ?? const <EpubManifestItem>[];
+
+    // Prefer EPUB 3 nav document (properties token includes "nav")
+    final navItem = manifestItems.firstWhereOrNull((item) {
+      final props = item.Properties?.split(RegExp(r'\s+')) ?? const [];
+      return props.contains('nav');
+    });
+    if (navItem?.Href != null) {
+      final navPath = _normalizeArchiveHref(
+        contentDir.isEmpty ? navItem!.Href! : '$contentDir/${navItem!.Href!}',
+      );
+      final navFile = _findFileInArchive(archive, navPath);
+      if (navFile != null) {
+        try {
+          final navDir = p.posix.dirname(navPath);
+          final doc = xml.XmlDocument.parse(
+            utf8.decode(navFile.content as List<int>),
+          );
+          final navEls = doc.findAllElements('nav');
+          xml.XmlElement? tocNav;
+          for (final nav in navEls) {
+            final epubType = nav.attributes
+                .firstWhereOrNull((a) => a.name.local == 'type')
+                ?.value
+                .split(RegExp(r'\s+'));
+            if (epubType != null && epubType.contains('toc')) {
+              tocNav = nav;
+              break;
+            }
+          }
+          tocNav ??= navEls.firstOrNull;
+          final rootOl = tocNav?.findElements('ol').firstOrNull;
+          if (rootOl != null) {
+            return _parseNavOlToChapterRefs(
+              rootOl,
+              bookRef: bookRef,
+              baseDir: navDir == '.' ? '' : navDir,
+              contentDir: contentDir,
+            );
+          }
+        } catch (_) {}
+      }
+    }
+
+    // Fallback to EPUB 2 NCX
+    final tocId = pkg.Spine?.TableOfContents;
+    final ncxItem = tocId != null && tocId.isNotEmpty
+        ? manifestItems.firstWhereOrNull(
+            (m) => m.Id?.toLowerCase() == tocId.toLowerCase(),
+          )
+        : manifestItems.firstWhereOrNull(
+            (m) =>
+                m.MediaType?.toLowerCase() == 'application/x-dtbncx+xml' ||
+                (m.Href?.toLowerCase().endsWith('.ncx') ?? false),
+          );
+    if (ncxItem?.Href != null) {
+      final ncxPath = _normalizeArchiveHref(
+        contentDir.isEmpty ? ncxItem!.Href! : '$contentDir/${ncxItem!.Href!}',
+      );
+      final ncxFile = _findFileInArchive(archive, ncxPath);
+      if (ncxFile != null) {
+        try {
+          final ncxDir = p.posix.dirname(ncxPath);
+          final doc = xml.XmlDocument.parse(
+            utf8.decode(ncxFile.content as List<int>),
+          );
+          final navMap = doc.findAllElements('navMap').firstOrNull;
+          if (navMap != null) {
+            return _parseNcxPointsToChapterRefs(
+              navMap,
+              bookRef: bookRef,
+              baseDir: ncxDir == '.' ? '' : ncxDir,
+              contentDir: contentDir,
+            );
+          }
+        } catch (_) {}
+      }
+    }
+
+    return const [];
+  }
+
+  static List<EpubChapterRef> _parseNavOlToChapterRefs(
+    xml.XmlElement olElement, {
+    required EpubBookRef bookRef,
+    required String baseDir,
+    required String contentDir,
+  }) {
+    final result = <EpubChapterRef>[];
+    for (final li in olElement.childElements.where(
+      (e) => e.name.local.toLowerCase() == 'li',
+    )) {
+      final aEl = li.childElements.firstWhereOrNull(
+        (e) => e.name.local.toLowerCase() == 'a',
+      );
+      final spanEl = li.childElements.firstWhereOrNull(
+        (e) => e.name.local.toLowerCase() == 'span',
+      );
+      final label = (aEl ?? spanEl)?.innerText.trim() ?? '';
+      final rawHref = aEl?.getAttribute('href');
+      final subOl = li.childElements.firstWhereOrNull(
+        (e) => e.name.local.toLowerCase() == 'ol',
+      );
+
+      final subChapters = subOl != null
+          ? _parseNavOlToChapterRefs(
+              subOl,
+              bookRef: bookRef,
+              baseDir: baseDir,
+              contentDir: contentDir,
+            )
+          : <EpubChapterRef>[];
+
+      if (label.isEmpty && rawHref == null && subChapters.isEmpty) continue;
+
+      String? contentFileName;
+      String? anchor;
+      dynamic htmlRef;
+
+      if (rawHref != null && rawHref.isNotEmpty) {
+        final hashIdx = rawHref.indexOf('#');
+        final rawFile = hashIdx == -1 ? rawHref : rawHref.substring(0, hashIdx);
+        if (hashIdx != -1 && hashIdx + 1 < rawHref.length) {
+          anchor = rawHref.substring(hashIdx + 1);
+        }
+        final combined = baseDir.isEmpty ? rawFile : '$baseDir/$rawFile';
+        contentFileName = _normalizeArchiveHref(combined);
+        final resolved = _resolveHtmlContentFileRef(
+          bookRef,
+          contentFileName,
+          contentDir: contentDir,
+        );
+        if (resolved != null && _isTextHtmlRef(resolved, contentFileName)) {
+          htmlRef = resolved;
+        }
+      }
+
+      final chRef = EpubChapterRef(htmlRef)
+        ..Title = label
+        ..ContentFileName = contentFileName
+        ..Anchor = anchor
+        ..SubChapters = subChapters;
+      result.add(chRef);
+    }
+    return result;
+  }
+
+  static List<EpubChapterRef> _parseNcxPointsToChapterRefs(
+    xml.XmlElement parent, {
+    required EpubBookRef bookRef,
+    required String baseDir,
+    required String contentDir,
+  }) {
+    final result = <EpubChapterRef>[];
+    for (final point in parent.childElements.where(
+      (e) => e.name.local.toLowerCase() == 'navpoint',
+    )) {
+      final label =
+          point
+              .findElements('navLabel')
+              .firstOrNull
+              ?.findElements('text')
+              .firstOrNull
+              ?.innerText
+              .trim() ??
+          '';
+      final src = point.findElements('content').firstOrNull?.getAttribute('src');
+      final subChapters = _parseNcxPointsToChapterRefs(
+        point,
+        bookRef: bookRef,
+        baseDir: baseDir,
+        contentDir: contentDir,
+      );
+
+      String? contentFileName;
+      String? anchor;
+      dynamic htmlRef;
+      if (src != null && src.isNotEmpty) {
+        final hashIdx = src.indexOf('#');
+        final rawFile = hashIdx == -1 ? src : src.substring(0, hashIdx);
+        if (hashIdx != -1 && hashIdx + 1 < src.length) {
+          anchor = src.substring(hashIdx + 1);
+        }
+        final combined = baseDir.isEmpty ? rawFile : '$baseDir/$rawFile';
+        contentFileName = _normalizeArchiveHref(combined);
+        final resolved = _resolveHtmlContentFileRef(
+          bookRef,
+          contentFileName,
+          contentDir: contentDir,
+        );
+        if (resolved != null && _isTextHtmlRef(resolved, contentFileName)) {
+          htmlRef = resolved;
+        }
+      }
+
+      final chRef = EpubChapterRef(htmlRef)
+        ..Title = label
+        ..ContentFileName = contentFileName
+        ..Anchor = anchor
+        ..SubChapters = subChapters;
+      result.add(chRef);
+    }
+    return result;
+  }
+
   /// Extracts the hierarchical Table of Contents ([TocEntry] list) from an [EpubBookRef].
   static Future<List<TocEntry>> extractTableOfContentsFromRef(
     EpubBookRef bookRef,
   ) async {
-    final chapters = await bookRef.getChapters();
-    final entries = <TocEntry>[];
+    final chapters = await _getNavChaptersSafely(bookRef);
+    final spineEntries = await resolveSpineEntries(bookRef);
+    final contentDir = bookRef.Schema?.ContentDirectoryPath;
+    final spineLookup = _buildSpineIndexLookup(
+      spineEntries.map((e) => (index: e.chapterIndex, href: e.href)),
+      contentDir: contentDir,
+    );
 
+    final entries = <TocEntry>[];
     for (var i = 0; i < chapters.length; i++) {
-      entries.add(_mapChapterRefToToc(chapters[i], i));
+      entries.add(
+        _mapChapterRefToToc(
+          chapters[i],
+          spineLookup: spineLookup,
+          contentDir: contentDir,
+          fallbackOrderIndex: i,
+        ),
+      );
     }
 
     return entries;
   }
 
   static TocEntry _mapChapterRefToToc(
-    EpubChapterRef chapter,
-    int chapterIndex,
-  ) {
+    EpubChapterRef chapter, {
+    required Map<String, int> spineLookup,
+    String? contentDir,
+    int fallbackOrderIndex = 0,
+  }) {
     final children = <TocEntry>[];
     if (chapter.SubChapters != null) {
-      for (final sub in chapter.SubChapters!) {
-        children.add(_mapChapterRefToToc(sub, chapterIndex));
+      for (var i = 0; i < chapter.SubChapters!.length; i++) {
+        children.add(
+          _mapChapterRefToToc(
+            chapter.SubChapters![i],
+            spineLookup: spineLookup,
+            contentDir: contentDir,
+            fallbackOrderIndex: i,
+          ),
+        );
       }
     }
+
+    int? resolvedIndex = _resolveSpineIndexForHref(
+      chapter.ContentFileName,
+      spineLookup,
+      contentDir: contentDir,
+    );
+    if (resolvedIndex == null && children.isNotEmpty) {
+      resolvedIndex = children
+          .map((c) => c.pageIndex)
+          .firstWhereOrNull((idx) => idx >= 0);
+    }
+    final pageIndex = resolvedIndex ?? -1;
 
     final rawTitle = chapter.Title?.trim() ?? '';
     final String title = rawTitle.isNotEmpty
         ? rawTitle
-        : 'Chapter ${chapterIndex + 1}';
+        : 'Chapter ${(pageIndex >= 0 ? pageIndex : fallbackOrderIndex) + 1}';
+
+    final fileName = chapter.ContentFileName?.trim();
+    final anchor = chapter.Anchor?.trim();
+    final String? uri = (fileName != null && fileName.isNotEmpty)
+        ? ((anchor != null && anchor.isNotEmpty) ? '$fileName#$anchor' : fileName)
+        : null;
 
     return TocEntry(
       title: title,
-      pageIndex: chapterIndex,
-      uri: chapter.ContentFileName,
+      pageIndex: pageIndex,
+      uri: uri,
       children: children,
     );
   }
@@ -452,32 +1024,78 @@ class EpubParser {
   /// Extracts the hierarchical Table of Contents ([TocEntry] list) from an [EpubBook].
   static List<TocEntry> extractTableOfContents(EpubBook book) {
     final chapters = book.Chapters ?? const [];
-    final entries = <TocEntry>[];
+    final contentDir = book.Schema?.ContentDirectoryPath;
+    final spineHrefs = _resolveSpineHrefsFromSchema(
+      book.Schema,
+      book.Content?.Html?.keys,
+    );
+    final spineLookup = _buildSpineIndexLookup([
+      for (var i = 0; i < spineHrefs.length; i++)
+        (index: i, href: spineHrefs[i]),
+    ], contentDir: contentDir);
 
+    final entries = <TocEntry>[];
     for (var i = 0; i < chapters.length; i++) {
-      entries.add(_mapChapterToToc(chapters[i], i));
+      entries.add(
+        _mapChapterToToc(
+          chapters[i],
+          spineLookup: spineLookup,
+          contentDir: contentDir,
+          fallbackOrderIndex: i,
+        ),
+      );
     }
 
     return entries;
   }
 
-  static TocEntry _mapChapterToToc(EpubChapter chapter, int chapterIndex) {
+  static TocEntry _mapChapterToToc(
+    EpubChapter chapter, {
+    required Map<String, int> spineLookup,
+    String? contentDir,
+    int fallbackOrderIndex = 0,
+  }) {
     final children = <TocEntry>[];
     if (chapter.SubChapters != null) {
-      for (final sub in chapter.SubChapters!) {
-        children.add(_mapChapterToToc(sub, chapterIndex));
+      for (var i = 0; i < chapter.SubChapters!.length; i++) {
+        children.add(
+          _mapChapterToToc(
+            chapter.SubChapters![i],
+            spineLookup: spineLookup,
+            contentDir: contentDir,
+            fallbackOrderIndex: i,
+          ),
+        );
       }
     }
+
+    int? resolvedIndex = _resolveSpineIndexForHref(
+      chapter.ContentFileName,
+      spineLookup,
+      contentDir: contentDir,
+    );
+    if (resolvedIndex == null && children.isNotEmpty) {
+      resolvedIndex = children
+          .map((c) => c.pageIndex)
+          .firstWhereOrNull((idx) => idx >= 0);
+    }
+    final pageIndex = resolvedIndex ?? -1;
 
     final rawTitle = chapter.Title?.trim() ?? '';
     final String title = rawTitle.isNotEmpty
         ? rawTitle
-        : 'Chapter ${chapterIndex + 1}';
+        : 'Chapter ${(pageIndex >= 0 ? pageIndex : fallbackOrderIndex) + 1}';
+
+    final fileName = chapter.ContentFileName?.trim();
+    final anchor = chapter.Anchor?.trim();
+    final String? uri = (fileName != null && fileName.isNotEmpty)
+        ? ((anchor != null && anchor.isNotEmpty) ? '$fileName#$anchor' : fileName)
+        : null;
 
     return TocEntry(
       title: title,
-      pageIndex: chapterIndex,
-      uri: chapter.ContentFileName,
+      pageIndex: pageIndex,
+      uri: uri,
       children: children,
     );
   }
@@ -492,11 +1110,32 @@ class EpubParser {
     Map<String, List<int>>? imageBytes,
     List<String>? cssTexts,
   }) {
-    if (html.trim().isEmpty) return const [];
+    return parseChapterHtmlWithAnchors(
+      html,
+      images,
+      imageBytes: imageBytes,
+      cssTexts: cssTexts,
+    ).nodes;
+  }
+
+  /// Parses [html] into semantic [DocumentNode]s while recording HTML fragment
+  /// `id` / `<a name>` targets mapped to their corresponding node indices.
+  static ({List<DocumentNode> nodes, Map<String, int> anchorNodeIndices})
+  parseChapterHtmlWithAnchors(
+    String html,
+    Map<String, EpubByteContentFile>? images, {
+    Map<String, List<int>>? imageBytes,
+    List<String>? cssTexts,
+  }) {
+    if (html.trim().isEmpty) {
+      return (nodes: const [], anchorNodeIndices: const {});
+    }
 
     final document = html_parser.parse(html);
     final body = document.body ?? document.documentElement;
-    if (body == null) return const [];
+    if (body == null) {
+      return (nodes: const [], anchorNodeIndices: const {});
+    }
 
     final allCss = <String>[
       for (final styleEl in document.querySelectorAll('style'))
@@ -506,9 +1145,72 @@ class EpubParser {
     final cssRules = _DropCapCssRules.parse(allCss);
 
     final nodes = <DocumentNode>[];
-    _walkNodes(body, nodes, images, imageBytes: imageBytes, cssRules: cssRules);
+    final anchorMap = <String, int>{};
+    final pendingAnchors = <String>[];
+    _walkNodes(
+      body,
+      nodes,
+      images,
+      imageBytes: imageBytes,
+      cssRules: cssRules,
+      anchorMap: anchorMap,
+      pendingAnchors: pendingAnchors,
+    );
+    if (pendingAnchors.isNotEmpty && nodes.isNotEmpty) {
+      final lastIndex = nodes.length - 1;
+      for (final id in pendingAnchors) {
+        anchorMap.putIfAbsent(id, () => lastIndex);
+      }
+      pendingAnchors.clear();
+    }
     _applyOpeningBoldDropCapFallback(nodes);
-    return nodes;
+    return (nodes: nodes, anchorNodeIndices: anchorMap);
+  }
+
+  static void _collectDirectAnchorId(
+    dom.Element element,
+    List<String>? pendingAnchors,
+  ) {
+    if (pendingAnchors == null) return;
+    final id = element.attributes['id']?.trim();
+    if (id != null && id.isNotEmpty) {
+      pendingAnchors.add(id);
+    }
+    if (element.localName?.toLowerCase() == 'a') {
+      final name = element.attributes['name']?.trim();
+      if (name != null && name.isNotEmpty) {
+        pendingAnchors.add(name);
+      }
+    }
+  }
+
+  static void _collectDescendantAnchorIds(
+    dom.Element element,
+    List<String>? pendingAnchors,
+  ) {
+    if (pendingAnchors == null) return;
+    for (final child in element.children) {
+      _collectDirectAnchorId(child, pendingAnchors);
+      _collectDescendantAnchorIds(child, pendingAnchors);
+    }
+  }
+
+  static void _emitNodeWithAnchors(
+    DocumentNode node,
+    List<DocumentNode> out,
+    Map<String, int>? anchorMap,
+    List<String>? pendingAnchors,
+  ) {
+    final index = out.length;
+    out.add(node);
+    if (anchorMap != null &&
+        pendingAnchors != null &&
+        pendingAnchors.isNotEmpty) {
+      for (final id in pendingAnchors) {
+        anchorMap.putIfAbsent(id, () => index);
+      }
+      pendingAnchors.clear();
+    }
   }
 
   static bool _hasImage(dom.Element element) {
@@ -552,6 +1254,8 @@ class EpubParser {
     Map<String, List<int>>? imageBytes,
     _DropCapCssRules cssRules = _DropCapCssRules.empty,
     bool isLi = false,
+    Map<String, int>? anchorMap,
+    List<String>? pendingAnchors,
   }) {
     final currentSegments = <TextSegment>[];
     bool isFirstParagraph = true;
@@ -561,12 +1265,13 @@ class EpubParser {
       final cleaned = _cleanAndMergeSegments(currentSegments);
       currentSegments.clear();
       if (cleaned.isNotEmpty) {
+        final node = (isLi && isFirstParagraph)
+            ? ParagraphNode([const TextSegment('• '), ...cleaned])
+            : ParagraphNode(cleaned);
         if (isLi && isFirstParagraph) {
-          out.add(ParagraphNode([const TextSegment('• '), ...cleaned]));
           isFirstParagraph = false;
-        } else {
-          out.add(ParagraphNode(cleaned));
         }
+        _emitNodeWithAnchors(node, out, anchorMap, pendingAnchors);
       }
     }
 
@@ -595,6 +1300,7 @@ class EpubParser {
 
       if (current is! dom.Element) return;
 
+      _collectDirectAnchorId(current, pendingAnchors);
       final tag = current.localName?.toLowerCase() ?? '';
 
       // Direct image element
@@ -606,7 +1312,7 @@ class EpubParser {
         );
         if (img != null) {
           flushSegments();
-          out.add(img);
+          _emitNodeWithAnchors(img, out, anchorMap, pendingAnchors);
         }
         return;
       }
@@ -656,9 +1362,12 @@ class EpubParser {
             images,
             imageBytes: imageBytes,
             cssRules: cssRules,
+            anchorMap: anchorMap,
+            pendingAnchors: pendingAnchors,
           );
         } else {
           // Inline element without images (e.g. <span>, <b>, <i>, <a>)
+          _collectDescendantAnchorIds(current, pendingAnchors);
           final segs = _extractSegments(
             current,
             isBold: childBold,
@@ -701,17 +1410,25 @@ class EpubParser {
     Map<String, EpubByteContentFile>? images, {
     Map<String, List<int>>? imageBytes,
     _DropCapCssRules cssRules = _DropCapCssRules.empty,
+    Map<String, int>? anchorMap,
+    List<String>? pendingAnchors,
   }) {
     if (node is dom.Text) {
       final text = node.text.trim();
       if (text.isNotEmpty) {
-        out.add(ParagraphNode([TextSegment(text)]));
+        _emitNodeWithAnchors(
+          ParagraphNode([TextSegment(text)]),
+          out,
+          anchorMap,
+          pendingAnchors,
+        );
       }
       return;
     }
 
     if (node is! dom.Element) return;
 
+    _collectDirectAnchorId(node, pendingAnchors);
     final tag = node.localName?.toLowerCase() ?? '';
 
     // Document root containers
@@ -723,6 +1440,8 @@ class EpubParser {
           images,
           imageBytes: imageBytes,
           cssRules: cssRules,
+          anchorMap: anchorMap,
+          pendingAnchors: pendingAnchors,
         );
       }
       return;
@@ -732,7 +1451,7 @@ class EpubParser {
     if (tag == 'img') {
       final img = _tryExtractImageNode(node, images, imageBytes: imageBytes);
       if (img != null) {
-        out.add(img);
+        _emitNodeWithAnchors(img, out, anchorMap, pendingAnchors);
       }
       return;
     }
@@ -741,7 +1460,7 @@ class EpubParser {
     if (tag == 'image' || tag == 'svg') {
       final img = _tryExtractImageNode(node, images, imageBytes: imageBytes);
       if (img != null) {
-        out.add(img);
+        _emitNodeWithAnchors(img, out, anchorMap, pendingAnchors);
       }
       return;
     }
@@ -755,12 +1474,20 @@ class EpubParser {
           images,
           imageBytes: imageBytes,
           cssRules: cssRules,
+          anchorMap: anchorMap,
+          pendingAnchors: pendingAnchors,
         );
       } else {
+        _collectDescendantAnchorIds(node, pendingAnchors);
         final level = int.tryParse(tag[1]) ?? 1;
         final segments = _extractSegments(node, cssRules: cssRules);
         if (segments.isNotEmpty) {
-          out.add(HeadingNode(level, segments));
+          _emitNodeWithAnchors(
+            HeadingNode(level, segments),
+            out,
+            anchorMap,
+            pendingAnchors,
+          );
         }
       }
       return;
@@ -775,12 +1502,15 @@ class EpubParser {
         imageBytes: imageBytes,
         cssRules: cssRules,
         isLi: tag == 'li',
+        anchorMap: anchorMap,
+        pendingAnchors: pendingAnchors,
       );
       return;
     }
 
     // Paragraph or Blockquote (without images)
     if (tag == 'p' || tag == 'blockquote') {
+      _collectDescendantAnchorIds(node, pendingAnchors);
       final segments = _extractSegments(node, cssRules: cssRules);
       if (segments.isNotEmpty) {
         final finalSegments = _maybeApplyParagraphDropCap(
@@ -789,16 +1519,27 @@ class EpubParser {
           out: out,
           cssRules: cssRules,
         );
-        out.add(ParagraphNode(finalSegments));
+        _emitNodeWithAnchors(
+          ParagraphNode(finalSegments),
+          out,
+          anchorMap,
+          pendingAnchors,
+        );
       }
       return;
     }
 
     // List item (li) (without images)
     if (tag == 'li') {
+      _collectDescendantAnchorIds(node, pendingAnchors);
       final segments = _extractSegments(node, cssRules: cssRules);
       if (segments.isNotEmpty) {
-        out.add(ParagraphNode([const TextSegment('• '), ...segments]));
+        _emitNodeWithAnchors(
+          ParagraphNode([const TextSegment('• '), ...segments]),
+          out,
+          anchorMap,
+          pendingAnchors,
+        );
       }
       return;
     }
@@ -816,10 +1557,13 @@ class EpubParser {
           images,
           imageBytes: imageBytes,
           cssRules: cssRules,
+          anchorMap: anchorMap,
+          pendingAnchors: pendingAnchors,
         );
       }
     } else {
       // Leaf container without block children (e.g. <div>text</div>)
+      _collectDescendantAnchorIds(node, pendingAnchors);
       final segments = _extractSegments(node, cssRules: cssRules);
       if (segments.isNotEmpty) {
         final finalSegments = _maybeApplyParagraphDropCap(
@@ -828,7 +1572,12 @@ class EpubParser {
           out: out,
           cssRules: cssRules,
         );
-        out.add(ParagraphNode(finalSegments));
+        _emitNodeWithAnchors(
+          ParagraphNode(finalSegments),
+          out,
+          anchorMap,
+          pendingAnchors,
+        );
       }
     }
   }

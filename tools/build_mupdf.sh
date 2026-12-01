@@ -8,14 +8,12 @@ VERSION="1.24.10"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 BUILD_DIR="${ROOT_DIR}/build/mupdf-src"
-OUTPUT_DIR_X64="${ROOT_DIR}/native/prebuilt/linux/x64"
-OUTPUT_DIR_X86_64="${ROOT_DIR}/native/prebuilt/linux/x86_64"
+OUTPUT_DIR="${ROOT_DIR}/native/prebuilt/linux/x64"
 INCLUDE_DIR="${ROOT_DIR}/native/include"
 
 echo "=== Building MuPDF v${VERSION} shared library ==="
 mkdir -p "${BUILD_DIR}"
-mkdir -p "${OUTPUT_DIR_X64}"
-mkdir -p "${OUTPUT_DIR_X86_64}"
+mkdir -p "${OUTPUT_DIR}"
 mkdir -p "${INCLUDE_DIR}"
 
 TARBALL_URL="https://mupdf.com/downloads/archive/mupdf-${VERSION}-source.tar.gz"
@@ -61,13 +59,11 @@ if [ -z "${SO_FILE}" ] || [ ! -f "${SO_FILE}" ]; then
 fi
 
 echo "Found compiled library at: ${SO_FILE}"
-cp -f "${SO_FILE}" "${OUTPUT_DIR_X64}/libmupdf.so"
-cp -f "${SO_FILE}" "${OUTPUT_DIR_X86_64}/libmupdf.so"
+cp -f "${SO_FILE}" "${OUTPUT_DIR}/libmupdf.so"
 
 # Also copy header files to native/include
 echo "Copying Fitz/MuPDF headers to native/include..."
 cp -rf include/* "${INCLUDE_DIR}/"
 
 echo "=== MuPDF v${VERSION} shared library built successfully ==="
-ls -lh "${OUTPUT_DIR_X64}/libmupdf.so"
-ls -lh "${OUTPUT_DIR_X86_64}/libmupdf.so"
+ls -lh "${OUTPUT_DIR}/libmupdf.so"

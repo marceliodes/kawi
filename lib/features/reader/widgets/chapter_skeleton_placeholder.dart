@@ -13,6 +13,7 @@ class ChapterSkeletonPlaceholder extends StatefulWidget {
     this.columnWidth,
     this.padding,
     this.theme,
+    this.estimatedByteSize,
   });
 
   /// The constrained reading column width.
@@ -23,6 +24,10 @@ class ChapterSkeletonPlaceholder extends StatefulWidget {
 
   /// Optional explicit reader theme override. If omitted, uses [ReaderTheme.of].
   final ReaderThemeData? theme;
+
+  /// Optional raw HTML byte size hint used to proportion placeholder height
+  /// so short chapters do not collapse and long chapters reserve space cleanly.
+  final int? estimatedByteSize;
 
   @override
   State<ChapterSkeletonPlaceholder> createState() =>
@@ -69,33 +74,40 @@ class _ChapterSkeletonPlaceholderState extends State<ChapterSkeletonPlaceholder>
     final baseColor = textColor.withValues(alpha: 0.04);
     final highlightColor = textColor.withValues(alpha: 0.09);
 
+    final byteSize = widget.estimatedByteSize;
+    final bool isCompact = byteSize != null && byteSize <= 2048;
+
     final skeletonContent = SizedBox(
       width: double.infinity,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
-        children: [
-          // Header placeholder: matching heading height (width: 140px, height: 20px, borderRadius: 4)
-          Container(
-            width: 140,
-            height: 20,
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(4),
-            ),
-          ),
-          const SizedBox(height: 24),
+        children: isCompact
+            ? [
+                _buildSkeletonLine(widthFactor: 0.65),
+              ]
+            : [
+                // Header placeholder: matching heading height (width: 140px, height: 20px, borderRadius: 4)
+                Container(
+                  width: 140,
+                  height: 20,
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                ),
+                const SizedBox(height: 24),
 
-          // Body paragraph skeletons: 4 rounded placeholder lines with natural text widths
-          // (95%, 90%, 98%, 45%), height 14px, spacing 12px
-          _buildSkeletonLine(widthFactor: 0.95),
-          const SizedBox(height: 12),
-          _buildSkeletonLine(widthFactor: 0.90),
-          const SizedBox(height: 12),
-          _buildSkeletonLine(widthFactor: 0.98),
-          const SizedBox(height: 12),
-          _buildSkeletonLine(widthFactor: 0.45),
-        ],
+                // Body paragraph skeletons: 4 rounded placeholder lines with natural text widths
+                // (95%, 90%, 98%, 45%), height 14px, spacing 12px
+                _buildSkeletonLine(widthFactor: 0.95),
+                const SizedBox(height: 12),
+                _buildSkeletonLine(widthFactor: 0.90),
+                const SizedBox(height: 12),
+                _buildSkeletonLine(widthFactor: 0.98),
+                const SizedBox(height: 12),
+                _buildSkeletonLine(widthFactor: 0.45),
+              ],
       ),
     );
 
@@ -127,13 +139,26 @@ class _ChapterSkeletonPlaceholderState extends State<ChapterSkeletonPlaceholder>
       );
     }
 
+    if (byteSize != null && !isCompact) {
+      final double reservedMinHeight = (byteSize / 12.0).clamp(160.0, 2400.0);
+      content = ConstrainedBox(
+        constraints: BoxConstraints(minHeight: reservedMinHeight),
+        child: Align(alignment: Alignment.topCenter, child: content),
+      );
+    }
+
     return Padding(
       padding:
           widget.padding ??
-          const EdgeInsets.symmetric(
-            vertical: Spacing.xl,
-            horizontal: Spacing.md,
-          ),
+          (isCompact
+              ? const EdgeInsets.symmetric(
+                  vertical: Spacing.md,
+                  horizontal: Spacing.md,
+                )
+              : const EdgeInsets.symmetric(
+                  vertical: Spacing.xl,
+                  horizontal: Spacing.md,
+                )),
       child: Center(child: content),
     );
   }

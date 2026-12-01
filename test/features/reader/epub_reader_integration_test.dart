@@ -202,7 +202,7 @@ void main() {
     if (epubFile.existsSync()) {
       sampleNodes = await EpubService.instance.extractChapterNodes(
         epubFile.path,
-        3,
+        2,
       );
     }
   });

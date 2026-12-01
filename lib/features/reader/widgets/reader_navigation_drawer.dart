@@ -62,6 +62,7 @@ class ReaderNavigationDrawer extends ConsumerStatefulWidget {
     required this.currentPageIndex,
     required this.onSelectPage,
     this.onSelectAnchor,
+    this.onSelectTocEntry,
     this.isPaginated,
     this.initialTab = NavigationDrawerTab.contents,
     this.autoFocusSearch = false,
@@ -74,6 +75,7 @@ class ReaderNavigationDrawer extends ConsumerStatefulWidget {
   final int currentPageIndex;
   final ValueChanged<int> onSelectPage;
   final ValueChanged<ReadingAnchor>? onSelectAnchor;
+  final ValueChanged<TocEntry>? onSelectTocEntry;
   final bool? isPaginated;
   final NavigationDrawerTab initialTab;
   final bool autoFocusSearch;
@@ -494,7 +496,9 @@ class _ReaderNavigationDrawerState
     return InkWell(
       onTap: () {
         if (item.entry.pageIndex >= 0) {
-          if (widget.onSelectAnchor != null) {
+          if (widget.onSelectTocEntry != null) {
+            widget.onSelectTocEntry!(item.entry);
+          } else if (widget.onSelectAnchor != null) {
             widget.onSelectAnchor!(
               ReadingAnchor(
                 chapterIndex: item.entry.pageIndex,

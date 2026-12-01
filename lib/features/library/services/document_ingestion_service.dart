@@ -21,6 +21,7 @@ class DocumentIngestionService {
 
   static const supportedExtensions = {'.epub', '.pdf', '.mobi', '.azw'};
   static final Set<String> _healingDocumentIds = {};
+  static final Set<String> _healedMetadataDocumentIds = {};
 
   /// Checks whether an uncompressed 24-bit or 32-bit BMP raster file contains only black (RGB: 0,0,0) pixels.
   static bool isAllBlackBmp(Uint8List bytes) {
@@ -159,6 +160,29 @@ class DocumentIngestionService {
     } catch (_) {}
   }
 
+  /// Reconciles stale EPUB `pageCount` values in SQLite against canonical OPF spine counts.
+  Future<void> selfHealLibraryMetadata() async {
+    try {
+      final docs = await _database.select(_database.documents).get();
+      for (final doc in docs) {
+        if (doc.format.toLowerCase() != 'epub') continue;
+        if (_healedMetadataDocumentIds.contains(doc.id)) continue;
+        if (!File(doc.filePath).existsSync()) continue;
+
+        _healedMetadataDocumentIds.add(doc.id);
+        try {
+          final meta = await DocumentExtractor.extractMetadata(
+            doc.filePath,
+            includeCover: false,
+          );
+          if (meta.pageCount > 0 && meta.pageCount != doc.pageCount) {
+            await _database.updateDocumentPageCount(doc.id, meta.pageCount);
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
   /// Opens the native system file picker and ingests selected documents.
   /// If [shelfId] is specified, documents are automatically added to that shelf.
   Future<List<DocumentEntry>> pickAndIngestDocuments({String? shelfId}) async {
@@ -243,6 +267,21 @@ class DocumentIngestionService {
     // Check if record already exists in database
     final existing = await _database.getDocumentById(hash);
     if (existing != null) {
+      if (cleanExt == 'epub' && File(existing.filePath).existsSync()) {
+        try {
+          final meta = await DocumentExtractor.extractMetadata(
+            existing.filePath,
+            includeCover: false,
+          );
+          if (meta.pageCount > 0 && meta.pageCount != existing.pageCount) {
+            await _database.updateDocumentPageCount(
+              existing.id,
+              meta.pageCount,
+            );
+            return await _database.getDocumentById(hash) ?? existing;
+          }
+        } catch (_) {}
+      }
       return existing;
     }
 

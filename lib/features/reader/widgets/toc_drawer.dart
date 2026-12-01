@@ -3,6 +3,7 @@ export 'reader_navigation_drawer.dart';
 import 'package:flutter/material.dart';
 
 import '../providers/document_content_provider.dart';
+import '../services/document_extractor.dart';
 import 'reader_navigation_drawer.dart';
 
 /// Legacy alias for [ReaderNavigationDrawer], providing backward compatibility.
@@ -16,6 +17,7 @@ class TocDrawer extends StatelessWidget {
     required this.currentPageIndex,
     required this.onSelectPage,
     this.onSelectAnchor,
+    this.onSelectTocEntry,
     this.isPaginated,
     this.initialTab = NavigationDrawerTab.contents,
     this.autoFocusSearch = false,
@@ -28,6 +30,7 @@ class TocDrawer extends StatelessWidget {
   final int currentPageIndex;
   final ValueChanged<int> onSelectPage;
   final ValueChanged<ReadingAnchor>? onSelectAnchor;
+  final ValueChanged<TocEntry>? onSelectTocEntry;
   final bool? isPaginated;
   final NavigationDrawerTab initialTab;
   final bool autoFocusSearch;
@@ -42,6 +45,7 @@ class TocDrawer extends StatelessWidget {
       currentPageIndex: currentPageIndex,
       onSelectPage: onSelectPage,
       onSelectAnchor: onSelectAnchor,
+      onSelectTocEntry: onSelectTocEntry,
       isPaginated: isPaginated,
       initialTab: initialTab,
       autoFocusSearch: autoFocusSearch,
