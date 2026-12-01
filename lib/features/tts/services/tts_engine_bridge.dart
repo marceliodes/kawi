@@ -6,8 +6,6 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 // ignore: implementation_imports
-import 'package:flutter_kokoro_tts/src/model_manager.dart';
-// ignore: implementation_imports
 import 'package:flutter_kokoro_tts/src/phonemizer.dart';
 // ignore: implementation_imports
 import 'package:flutter_kokoro_tts/src/text_cleaner.dart';
@@ -18,9 +16,11 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:piper_tts/piper_tts.dart';
 
+import '../../../core/utils/app_data_directory.dart';
 import '../../../core/utils/logger.dart';
 import '../../../core/utils/wav_encoder.dart';
 import '../models/tts_models.dart';
+import 'kokoro_model_storage.dart';
 import 'onnx_thread_profiler.dart';
 import 'tts_text_normalizer.dart';
 
@@ -110,7 +110,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
     'Michael': 'am_michael.bin',
   };
 
-  final KokoroModelManager _modelManager = KokoroModelManager();
+  final KokoroModelStorage _modelManager = KokoroModelStorage();
   final Phonemizer _phonemizer = Phonemizer();
   final TextCleaner _textCleaner = TextCleaner();
   final TextPreprocessor _textPreprocessor = TextPreprocessor();
@@ -181,7 +181,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
       }
     }
     try {
-      final appDir = await getApplicationDocumentsDirectory();
+      final appDir = await getKawiDataDirectory();
       final defaultFile = File(
         p.join(
           appDir.path,

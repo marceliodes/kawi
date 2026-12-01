@@ -3,7 +3,8 @@ import 'dart:io';
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
+
+import '../utils/app_data_directory.dart';
 
 import 'tables/app_settings.dart';
 import 'tables/bookmarks.dart';
@@ -378,7 +379,7 @@ LazyDatabase _openConnection() {
       return NativeDatabase.memory();
     }
     try {
-      final dbFolder = await getApplicationDocumentsDirectory();
+      final dbFolder = await getKawiDataDirectory();
       final file = File(p.join(dbFolder.path, 'kawi', 'kawi.db'));
       if (!await file.parent.exists()) {
         await file.parent.create(recursive: true);

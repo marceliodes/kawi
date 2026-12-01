@@ -2,21 +2,21 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-// ignore: implementation_imports
-import 'package:flutter_kokoro_tts/src/model_manager.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../../../core/utils/app_data_directory.dart';
 import '../../../core/utils/logger.dart';
 import '../models/tts_models.dart';
+import 'kokoro_model_storage.dart';
 import 'tts_engine_bridge.dart';
 
 /// Service for managing local TTS voice models (downloading, switching, deleting).
 class VoiceManagerService {
   VoiceManagerService();
 
-  final KokoroModelManager _kokoroManager = KokoroModelManager();
+  final KokoroModelStorage _kokoroStorage = KokoroModelStorage();
 
   // Curated list of downloadable Piper models from huggingface/rhasspy
   static const List<TtsVoiceModel> _catalogPiperVoices = [
@@ -111,10 +111,10 @@ class VoiceManagerService {
   ];
 
   Future<String> _getKokoroDirectoryPath() async {
-    if (_kokoroManager.modelDir.isNotEmpty) {
-      return _kokoroManager.modelDir;
+    if (_kokoroStorage.modelDir.isNotEmpty) {
+      return _kokoroStorage.modelDir;
     }
-    final appDir = await getApplicationDocumentsDirectory();
+    final appDir = await getKawiDataDirectory();
     return p.join(appDir.path, 'kokoro', 'Kokoro-82M-ONNX');
   }
 
@@ -189,13 +189,13 @@ class VoiceManagerService {
     void Function(double progress, String status)? onProgress,
   }) async {
     onProgress?.call(0.05, 'Downloading Kokoro 82M INT8 (~85 MB)...');
-    await _kokoroManager.download(
+    await _kokoroStorage.download(
       onProgress: (p, status) {
         onProgress?.call(p * 0.9, status);
       },
     );
     onProgress?.call(0.92, 'Configuring phoneme dictionaries...');
-    await _kokoroManager.ensureEspeakData();
+    await _kokoroStorage.ensureEspeakData();
     onProgress?.call(1.0, 'Kokoro engine ready');
   }
 

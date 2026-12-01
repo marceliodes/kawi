@@ -6,10 +6,10 @@ import 'package:file_picker/file_picker.dart';
 import 'package:file_picker_linux/file_picker_linux.dart';
 import 'package:flutter/painting.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 
 import '../../../core/database/app_database.dart';
 import '../../../core/services/platform_window_service.dart';
+import '../../../core/utils/app_data_directory.dart';
 import '../../../core/utils/bmp_encoder.dart';
 import '../../reader/services/document_extractor.dart';
 import '../../reader/services/epub_service.dart';
@@ -101,7 +101,7 @@ class DocumentIngestionService {
           await EpubService.instance.extractEpubCoverBytes(document.filePath);
       if (coverBytes == null || coverBytes.isEmpty) return null;
 
-      final appDocDir = await getApplicationDocumentsDirectory();
+      final appDocDir = await getKawiDataDirectory();
       final coversDir = Directory(p.join(appDocDir.path, 'kawi', 'covers'));
       if (!await coversDir.exists()) {
         await coversDir.create(recursive: true);
@@ -243,7 +243,7 @@ class DocumentIngestionService {
     final ext = p.extension(sourceFile.path).toLowerCase();
     final cleanExt = ext.startsWith('.') ? ext.substring(1) : ext;
 
-    final appDocDir = await getApplicationDocumentsDirectory();
+    final appDocDir = await getKawiDataDirectory();
     final sandboxedDocsDir = Directory(
       p.join(appDocDir.path, 'kawi', 'documents'),
     );

@@ -4,7 +4,6 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
 import '../../../core/database/app_database.dart';
@@ -12,6 +11,7 @@ import '../../../core/database/database_provider.dart';
 import '../../../core/theme/reader_theme.dart';
 import '../../../core/theme/spacing.dart';
 import '../../../core/theme/typography.dart';
+import '../../../core/utils/app_data_directory.dart';
 import '../../reader/services/epub_service.dart';
 import '../providers/library_provider.dart';
 import '../services/document_ingestion_service.dart';
@@ -79,7 +79,7 @@ class _BookCardState extends ConsumerState<BookCard> {
           _inMemoryCoverBytes = bytes;
         });
 
-        final appDocDir = await getApplicationDocumentsDirectory();
+        final appDocDir = await getKawiDataDirectory();
         final coversDir = Directory(p.join(appDocDir.path, 'kawi', 'covers'));
         if (!await coversDir.exists()) {
           await coversDir.create(recursive: true);
