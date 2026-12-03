@@ -266,23 +266,127 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
     }
   }
 
+  double _boundaryOverscrollAccum = 0.0;
+
+  bool _handlePaginatedScrollNotification(
+    ScrollNotification notification,
+    int pageCount,
+  ) {
+    if (notification is ScrollStartNotification ||
+        notification is ScrollEndNotification) {
+      _boundaryOverscrollAccum = 0.0;
+      return false;
+    }
+    if (notification is OverscrollNotification) {
+      return _onOverscroll(notification, pageCount);
+    }
+    return false;
+  }
+
   bool _onOverscroll(OverscrollNotification notification, int pageCount) {
     if (notification.dragDetails == null) return false;
     final now = clock.now();
-    if (now.difference(_lastOverscrollNavTime).inMilliseconds < 500)
+    if (now.difference(_lastOverscrollNavTime).inMilliseconds < 500) {
       return false;
+    }
 
-    if (notification.overscroll < -5.0 && _currentEpubPage == 0) {
+    _boundaryOverscrollAccum += notification.overscroll;
+
+    if (_boundaryOverscrollAccum <= -20.0 && _currentEpubPage == 0) {
+      _boundaryOverscrollAccum = 0.0;
       _lastOverscrollNavTime = now;
       goToPreviousPage();
       return true;
-    } else if (notification.overscroll > 5.0 &&
+    } else if (_boundaryOverscrollAccum >= 20.0 &&
         _currentEpubPage >= pageCount - 1) {
+      _boundaryOverscrollAccum = 0.0;
       _lastOverscrollNavTime = now;
       goToNextPage();
       return true;
     }
     return false;
+  }
+
+  List<Widget> _buildEdgeNavigationOverlays(
+    ReaderThemeData theme, {
+    required double viewportWidth,
+  }) {
+    final showArrowButtons = viewportWidth >= 600.0;
+    if (showArrowButtons) {
+      return [
+        Positioned(
+          left: 0,
+          top: 0,
+          bottom: 0,
+          width: 60,
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              canRequestFocus: false,
+              excludeFromSemantics: true,
+              onTap: goToPreviousPage,
+              hoverColor: theme.textPrimary.withValues(alpha: 0.03),
+              child: Center(
+                child: PhosphorIcon(
+                  PhosphorIconsLight.caretLeft,
+                  size: 24,
+                  color: theme.textMuted.withValues(alpha: 0.4),
+                ),
+              ),
+            ),
+          ),
+        ),
+        Positioned(
+          right: 0,
+          top: 0,
+          bottom: 0,
+          width: 60,
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              canRequestFocus: false,
+              excludeFromSemantics: true,
+              onTap: goToNextPage,
+              hoverColor: theme.textPrimary.withValues(alpha: 0.03),
+              child: Center(
+                child: PhosphorIcon(
+                  PhosphorIconsLight.caretRight,
+                  size: 24,
+                  color: theme.textMuted.withValues(alpha: 0.4),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ];
+    }
+
+    return [
+      Positioned(
+        left: 0,
+        top: 0,
+        bottom: 0,
+        width: 48,
+        child: GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          excludeFromSemantics: true,
+          onTap: goToPreviousPage,
+          child: const SizedBox.expand(),
+        ),
+      ),
+      Positioned(
+        right: 0,
+        top: 0,
+        bottom: 0,
+        width: 48,
+        child: GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          excludeFromSemantics: true,
+          onTap: goToNextPage,
+          child: const SizedBox.expand(),
+        ),
+      ),
+    ];
   }
 
   void _recreateEpubPageController(int initialPage, [int? maxPages]) {
@@ -2252,19 +2356,29 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
 
     return Stack(
       children: [
-        NotificationListener<OverscrollNotification>(
-          onNotification: (notification) =>
-              _onOverscroll(notification, pages.length),
-          child: PageView.builder(
-            key: ValueKey(
-              'epub_pageview_${widget.chapterIndex ?? _currentChapterIndex}',
-            ),
-            controller: _effectiveEpubPageController,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: effectivePageCount,
-            onPageChanged: (pageIndex) {
+        ScrollConfiguration(
+          behavior: ScrollConfiguration.of(context).copyWith(overscroll: false),
+          child: NotificationListener<ScrollNotification>(
+            onNotification: (notification) =>
+                _handlePaginatedScrollNotification(notification, effectivePageCount),
+            child: PageView.builder(
+              key: ValueKey(
+                'epub_pageview_${widget.chapterIndex ?? _currentChapterIndex}',
+              ),
+              controller: _effectiveEpubPageController,
+              physics: const PageScrollPhysics(
+                parent: AlwaysScrollableScrollPhysics(
+                  parent: ClampingScrollPhysics(),
+                ),
+              ),
+              itemCount: effectivePageCount,
+              onPageChanged: (pageIndex) {
+                _boundaryOverscrollAccum = 0.0;
               _currentPageIndexInChapter = pageIndex;
               if (!_isProgrammaticReanchoring) {
+                if (!_isProgrammaticNavigation) {
+                  widget.onUserNavigated?.call();
+                }
                 if (pageIndex < pages.length) {
                   final chunk = pages[pageIndex];
                   ref
@@ -2388,53 +2502,11 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
             },
           ),
         ),
-
-        // Left hover/click arrow
-        Positioned(
-          left: 0,
-          top: 0,
-          bottom: 0,
-          width: 60,
-          child: Material(
-            color: Colors.transparent,
-            child: InkWell(
-              canRequestFocus: false,
-              excludeFromSemantics: true,
-              onTap: goToPreviousPage,
-              hoverColor: theme.textPrimary.withValues(alpha: 0.03),
-              child: Center(
-                child: PhosphorIcon(
-                  PhosphorIconsLight.caretLeft,
-                  size: 24,
-                  color: theme.textMuted.withValues(alpha: 0.4),
-                ),
-              ),
-            ),
-          ),
         ),
 
-        // Right hover/click arrow
-        Positioned(
-          right: 0,
-          top: 0,
-          bottom: 0,
-          width: 60,
-          child: Material(
-            color: Colors.transparent,
-            child: InkWell(
-              canRequestFocus: false,
-              excludeFromSemantics: true,
-              onTap: goToNextPage,
-              hoverColor: theme.textPrimary.withValues(alpha: 0.03),
-              child: Center(
-                child: PhosphorIcon(
-                  PhosphorIconsLight.caretRight,
-                  size: 24,
-                  color: theme.textMuted.withValues(alpha: 0.4),
-                ),
-              ),
-            ),
-          ),
+        ..._buildEdgeNavigationOverlays(
+          theme,
+          viewportWidth: MediaQuery.sizeOf(context).width,
         ),
 
         // Default Page Progress Footer in Paginated Mode (smoothly cross-fades when TTS transport bar is visible)
@@ -2628,10 +2700,17 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
       children: [
         PageView.builder(
           controller: widget.pageController,
-          physics: const NeverScrollableScrollPhysics(),
+          physics: const PageScrollPhysics(
+            parent: AlwaysScrollableScrollPhysics(
+              parent: ClampingScrollPhysics(),
+            ),
+          ),
           itemCount: effectivePageCount,
           onPageChanged: (index) {
             _focusNode.requestFocus();
+            if (!_isProgrammaticNavigation) {
+              widget.onUserNavigated?.call();
+            }
             widget.onPageChanged(index, 0.0);
           },
           itemBuilder: (context, index) {
@@ -2664,50 +2743,9 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
           },
         ),
 
-        // Left / Right page flip hover controls
-        Positioned(
-          left: 0,
-          top: 0,
-          bottom: 0,
-          width: 60,
-          child: Material(
-            color: Colors.transparent,
-            child: InkWell(
-              canRequestFocus: false,
-              excludeFromSemantics: true,
-              onTap: goToPreviousPage,
-              hoverColor: theme.textPrimary.withValues(alpha: 0.03),
-              child: Center(
-                child: PhosphorIcon(
-                  PhosphorIconsLight.caretLeft,
-                  size: 24,
-                  color: theme.textMuted.withValues(alpha: 0.4),
-                ),
-              ),
-            ),
-          ),
-        ),
-        Positioned(
-          right: 0,
-          top: 0,
-          bottom: 0,
-          width: 60,
-          child: Material(
-            color: Colors.transparent,
-            child: InkWell(
-              canRequestFocus: false,
-              excludeFromSemantics: true,
-              onTap: goToNextPage,
-              hoverColor: theme.textPrimary.withValues(alpha: 0.03),
-              child: Center(
-                child: PhosphorIcon(
-                  PhosphorIconsLight.caretRight,
-                  size: 24,
-                  color: theme.textMuted.withValues(alpha: 0.4),
-                ),
-              ),
-            ),
-          ),
+        ..._buildEdgeNavigationOverlays(
+          theme,
+          viewportWidth: MediaQuery.sizeOf(context).width,
         ),
 
         // Default Page Progress Footer for PDF/paginated mode (smoothly cross-fades when TTS transport bar is visible)
@@ -2905,9 +2943,10 @@ class _PageContentWidgetState extends ConsumerState<_PageContentWidget> {
                   ),
                   textAlign: TextAlign.start,
                   onTap: () {
-                    context
-                        .findAncestorStateOfType<ReaderCanvasState>()
-                        ?.requestFocus();
+                    final canvasState = context
+                        .findAncestorStateOfType<ReaderCanvasState>();
+                    canvasState?.requestFocus();
+                    canvasState?.widget.onToggleChrome();
                   },
                   contextMenuBuilder: (context, editableTextState) {
                     return _buildReaderContextMenu(
@@ -4010,6 +4049,16 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
               textAlign: TextAlign.start,
               strutStyle: strutStyle,
               textScaler: TextScaler.noScaling,
+              onTap: () {
+                final hadSelection =
+                    _activeSelection != null && !_activeSelection!.isCollapsed;
+                final canvasState = context
+                    .findAncestorStateOfType<ReaderCanvasState>();
+                canvasState?.requestFocus();
+                if (!hadSelection) {
+                  canvasState?.widget.onToggleChrome();
+                }
+              },
               contextMenuBuilder: defaultContextMenuBuilder,
               onSelectionChanged: _handleSelectionChanged,
             )

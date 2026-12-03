@@ -324,18 +324,19 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
         _buildSectionHeader(theme, 'TYPEFACE'),
         const SizedBox(height: Spacing.xs),
         SegmentedButton<String>(
-          segments: const [
+          showSelectedIcon: false,
+          segments: [
             ButtonSegment<String>(
               value: AppTypography.readerSerif,
-              label: Text('Literata'),
+              label: _buildSegmentLabel('Literata'),
             ),
             ButtonSegment<String>(
               value: AppTypography.readerSans,
-              label: Text('Inter'),
+              label: _buildSegmentLabel('Inter'),
             ),
             ButtonSegment<String>(
               value: AppTypography.readerHighDistinction,
-              label: Text('Atkinson'),
+              label: _buildSegmentLabel('Atkinson'),
             ),
           ],
           selected: {settings.fontFamily},
@@ -789,6 +790,11 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
       ],
     );
   }
+
+  Widget _buildSegmentLabel(String text) => FittedBox(
+    fit: BoxFit.scaleDown,
+    child: Text(text, maxLines: 1, softWrap: false),
+  );
 
   ButtonStyle _segmentedButtonStyle(ReaderThemeData theme) {
     return SegmentedButton.styleFrom(

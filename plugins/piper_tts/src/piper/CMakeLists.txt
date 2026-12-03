@@ -41,7 +41,7 @@ else()
   target_compile_options(piper PRIVATE -Wall -Wextra)
 endif()
 
-if(UNIX AND NOT APPLE)
+if(UNIX AND NOT APPLE AND NOT ANDROID)
   set_target_properties(piper PROPERTIES
     BUILD_RPATH "$ORIGIN:$ORIGIN/lib"
     INSTALL_RPATH "$ORIGIN:$ORIGIN/lib"
@@ -66,6 +66,19 @@ if(DEFINED ONNXRUNTIME_DIR AND EXISTS "${ONNXRUNTIME_DIR}/include/onnxruntime_cx
     set(PIPER_ONNXRUNTIME_LIBRARIES "${ONNXRUNTIME_DIR}/lib/libonnxruntime.so")
     set(PIPER_ONNXRUNTIME_BUNDLED_LIB "${ONNXRUNTIME_DIR}/lib/libonnxruntime.so")
   endif()
+elseif(ANDROID)
+  if(NOT DEFINED ONNXRUNTIME_ANDROID_DIR
+     OR NOT EXISTS "${ONNXRUNTIME_ANDROID_DIR}/headers/onnxruntime_cxx_api.h"
+     OR NOT EXISTS "${ONNXRUNTIME_ANDROID_DIR}/jni/${ANDROID_ABI}/libonnxruntime.so")
+    message(FATAL_ERROR
+      "Android ONNX Runtime not found for piper_tts. "
+      "Expected headers/ and jni/${ANDROID_ABI}/libonnxruntime.so inside ONNXRUNTIME_ANDROID_DIR (${ONNXRUNTIME_ANDROID_DIR}).")
+  endif()
+  message(STATUS "piper_tts: using Android ONNX Runtime from ${ONNXRUNTIME_ANDROID_DIR} (${ANDROID_ABI})")
+  set(ONNXRUNTIME_DIR "${ONNXRUNTIME_ANDROID_DIR}")
+  set(PIPER_ONNXRUNTIME_INCLUDE_DIRS "${ONNXRUNTIME_ANDROID_DIR}/headers")
+  set(PIPER_ONNXRUNTIME_LIB_DIR "${ONNXRUNTIME_ANDROID_DIR}/jni/${ANDROID_ABI}")
+  set(PIPER_ONNXRUNTIME_LIBRARIES "${ONNXRUNTIME_ANDROID_DIR}/jni/${ANDROID_ABI}/libonnxruntime.so")
 elseif(UNIX AND NOT APPLE)
   # Resolve real path because Flutter builds plugins via ephemeral/.plugin_symlinks/
   get_filename_component(_PIPER_REAL_DIR "${CMAKE_CURRENT_LIST_DIR}" REALPATH)
@@ -227,33 +240,77 @@ endif()
 if(NOT DEFINED ESPEAK_NG_DIR)
   set(ESPEAK_NG_DIR "${CMAKE_CURRENT_BINARY_DIR}/ei")
 
-  ExternalProject_Add(
-    espeak_ng_external
-    PREFIX "${CMAKE_CURRENT_BINARY_DIR}/e"
-    URL "https://github.com/rhasspy/espeak-ng/archive/0f65aa301e0d6bae5e172cc74197d32a6182200f.zip"
-    CMAKE_ARGS
-      -DCMAKE_POLICY_VERSION_MINIMUM=3.5
-      -DCMAKE_INSTALL_PREFIX:PATH=${ESPEAK_NG_DIR}
-      -DUSE_ASYNC:BOOL=OFF
-      -DBUILD_SHARED_LIBS:BOOL=ON
-      -DUSE_MBROLA:BOOL=OFF
-      -DUSE_LIBSONIC:BOOL=OFF
-      -DUSE_LIBPCAUDIO:BOOL=OFF
-      -DUSE_KLATT:BOOL=OFF
-      -DUSE_SPEECHPLAYER:BOOL=OFF
-      -DEXTRA_cmn:BOOL=ON
-      -DEXTRA_ru:BOOL=ON
-      "-DCMAKE_C_FLAGS=-D_FILE_OFFSET_BITS=64 -fPIC -std=gnu17"
-      -DCMAKE_CXX_FLAGS=-fPIC
-      -DCMAKE_POSITION_INDEPENDENT_CODE=ON
-  )
+  if(ANDROID)
+    set(PIPER_ESPEAK_LIB "${ESPEAK_NG_DIR}/lib/libespeak-ng.a")
+    set(PIPER_UCD_LIB "${ESPEAK_NG_DIR}/lib/libucd.a")
+    ExternalProject_Add(
+      espeak_ng_external
+      PREFIX "${CMAKE_CURRENT_BINARY_DIR}/e"
+      URL "https://github.com/rhasspy/espeak-ng/archive/0f65aa301e0d6bae5e172cc74197d32a6182200f.zip"
+      CMAKE_ARGS
+        -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+        -DCMAKE_TOOLCHAIN_FILE:FILEPATH=${CMAKE_TOOLCHAIN_FILE}
+        -DANDROID_ABI=${ANDROID_ABI}
+        -DANDROID_PLATFORM=${ANDROID_PLATFORM}
+        -DANDROID_STL=${ANDROID_STL}
+        -DCMAKE_MAKE_PROGRAM:FILEPATH=${CMAKE_MAKE_PROGRAM}
+        -DCMAKE_INSTALL_PREFIX:PATH=${ESPEAK_NG_DIR}
+        -DBUILD_SHARED_LIBS:BOOL=OFF
+        -DCOMPILE_INTONATIONS:BOOL=OFF
+        -DUSE_ASYNC:BOOL=OFF
+        -DUSE_MBROLA:BOOL=OFF
+        -DUSE_LIBSONIC:BOOL=OFF
+        -DUSE_LIBPCAUDIO:BOOL=OFF
+        -DUSE_KLATT:BOOL=OFF
+        -DUSE_SPEECHPLAYER:BOOL=OFF
+        -DEXTRA_cmn:BOOL=ON
+        -DEXTRA_ru:BOOL=ON
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+      BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target espeak-ng
+      INSTALL_COMMAND
+        ${CMAKE_COMMAND} -E make_directory ${ESPEAK_NG_DIR}/include
+        && ${CMAKE_COMMAND} -E make_directory ${ESPEAK_NG_DIR}/lib
+        && ${CMAKE_COMMAND} -E copy_directory <SOURCE_DIR>/src/include/espeak ${ESPEAK_NG_DIR}/include/espeak
+        && ${CMAKE_COMMAND} -E copy_directory <SOURCE_DIR>/src/include/espeak-ng ${ESPEAK_NG_DIR}/include/espeak-ng
+        && ${CMAKE_COMMAND} -E copy_if_different <BINARY_DIR>/src/libespeak-ng/libespeak-ng.a ${PIPER_ESPEAK_LIB}
+        && ${CMAKE_COMMAND} -E copy_if_different <BINARY_DIR>/src/ucd-tools/libucd.a ${PIPER_UCD_LIB}
+      BUILD_BYPRODUCTS
+        ${PIPER_ESPEAK_LIB}
+        ${PIPER_UCD_LIB}
+    )
+    set(PIPER_ESPEAK_LIBRARIES ${PIPER_ESPEAK_LIB} ${PIPER_UCD_LIB})
+  else()
+    ExternalProject_Add(
+      espeak_ng_external
+      PREFIX "${CMAKE_CURRENT_BINARY_DIR}/e"
+      URL "https://github.com/rhasspy/espeak-ng/archive/0f65aa301e0d6bae5e172cc74197d32a6182200f.zip"
+      CMAKE_ARGS
+        -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+        -DCMAKE_INSTALL_PREFIX:PATH=${ESPEAK_NG_DIR}
+        -DUSE_ASYNC:BOOL=OFF
+        -DBUILD_SHARED_LIBS:BOOL=ON
+        -DUSE_MBROLA:BOOL=OFF
+        -DUSE_LIBSONIC:BOOL=OFF
+        -DUSE_LIBPCAUDIO:BOOL=OFF
+        -DUSE_KLATT:BOOL=OFF
+        -DUSE_SPEECHPLAYER:BOOL=OFF
+        -DEXTRA_cmn:BOOL=ON
+        -DEXTRA_ru:BOOL=ON
+        "-DCMAKE_C_FLAGS=-D_FILE_OFFSET_BITS=64 -fPIC -std=gnu17"
+        -DCMAKE_CXX_FLAGS=-fPIC
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+    )
+    set(PIPER_ESPEAK_LIBRARIES espeak-ng)
+  endif()
   add_dependencies(piper espeak_ng_external)
+else()
+  set(PIPER_ESPEAK_LIBRARIES espeak-ng)
 endif()
 
 # ---- Link dependencies ----
 
 target_link_libraries(piper
-  espeak-ng
+  ${PIPER_ESPEAK_LIBRARIES}
   ${PIPER_ONNXRUNTIME_LIBRARIES}
   ${CMAKE_DL_LIBS}
 )
@@ -263,7 +320,7 @@ target_link_directories(piper PUBLIC
   ${PIPER_ONNXRUNTIME_LIB_DIR}
 )
 
-if(UNIX AND NOT APPLE AND PIPER_ONNXRUNTIME_LIB_DIR)
+if(UNIX AND NOT APPLE AND NOT ANDROID AND PIPER_ONNXRUNTIME_LIB_DIR)
   set_property(TARGET piper APPEND PROPERTY BUILD_RPATH "${PIPER_ONNXRUNTIME_LIB_DIR}")
 endif()
 

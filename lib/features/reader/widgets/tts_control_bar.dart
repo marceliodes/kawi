@@ -115,6 +115,12 @@ class _TtsControlBarState extends ConsumerState<TtsControlBar> {
     final hasSentences = ttsState.totalSentences > 0;
     final currentSpeed = ttsState.speechRate;
 
+    final isCompact = MediaQuery.sizeOf(context).width < 420.0;
+    final maxPillWidth = (MediaQuery.sizeOf(context).width - 24.0).clamp(
+      240.0,
+      560.0,
+    );
+
     return MouseRegion(
       onEnter: (_) => _expandAndResetTimer(),
       onHover: (_) => _expandAndResetTimer(),
@@ -122,19 +128,24 @@ class _TtsControlBarState extends ConsumerState<TtsControlBar> {
         onPointerDown: (_) => _expandAndResetTimer(),
         child: Material(
           color: Colors.transparent,
-          child: AnimatedSize(
-            duration: const Duration(milliseconds: 250),
-            curve: Curves.easeInOutCubic,
-            child: AnimatedContainer(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxPillWidth),
+            child: AnimatedSize(
               duration: const Duration(milliseconds: 250),
               curve: Curves.easeInOutCubic,
-              height: _isCollapsed ? 32.0 : 48.0,
-              padding: _isCollapsed
-                  ? const EdgeInsets.symmetric(horizontal: Spacing.xs, vertical: 2.0)
-                  : const EdgeInsets.symmetric(
-                      horizontal: Spacing.md,
-                      vertical: Spacing.xs,
-                    ),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 250),
+                curve: Curves.easeInOutCubic,
+                height: _isCollapsed ? 32.0 : 48.0,
+                padding: _isCollapsed
+                    ? const EdgeInsets.symmetric(
+                        horizontal: Spacing.xs,
+                        vertical: 2.0,
+                      )
+                    : EdgeInsets.symmetric(
+                        horizontal: isCompact ? 10.0 : Spacing.md,
+                        vertical: Spacing.xs,
+                      ),
               decoration: BoxDecoration(
                 color: theme.bgCard.withValues(alpha: 0.96),
                 borderRadius: BorderRadius.circular(_isCollapsed ? 16.0 : 32.0),
@@ -170,10 +181,12 @@ class _TtsControlBarState extends ConsumerState<TtsControlBar> {
                         isPlaying: isPlaying,
                         hasSentences: hasSentences,
                         currentSpeed: currentSpeed,
+                        isCompact: isCompact,
                       ),
               ),
             ),
           ),
+        ),
         ),
       ),
     );
@@ -245,206 +258,226 @@ class _TtsControlBarState extends ConsumerState<TtsControlBar> {
     required bool isPlaying,
     required bool hasSentences,
     required double currentSpeed,
+    required bool isCompact,
   }) {
-    return Row(
-      key: const ValueKey('tts_expanded_pill'),
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        // Previous Sentence Button
-        IconButton(
-          tooltip: 'Previous Sentence',
-          iconSize: 18,
-          padding: EdgeInsets.zero,
-          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-          icon: PhosphorIcon(
-            PhosphorIconsLight.skipBack,
-            color: hasSentences && ttsState.currentSentenceIndex > 0
-                ? theme.textPrimary
-                : theme.textMuted.withValues(alpha: 0.4),
-          ),
-          onPressed: hasSentences && ttsState.currentSentenceIndex > 0
-              ? ttsNotifier.previousSentence
-              : null,
-        ),
-        const SizedBox(width: Spacing.xxs),
+    final btnExtent = isCompact ? 28.0 : 32.0;
+    final btnIconSize = isCompact ? 16.0 : 18.0;
+    final playExtent = isCompact ? 34.0 : 38.0;
+    final playIconSize = isCompact ? 20.0 : 22.0;
+    final trailingExtent = isCompact ? 24.0 : 28.0;
+    final gap = isCompact ? 2.0 : Spacing.xxs;
+    final divGap = isCompact ? 4.0 : Spacing.xs;
 
-        // Play / Pause Button
-        Container(
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: theme.textPrimary.withValues(alpha: 0.08),
-          ),
-          child: IconButton(
-            tooltip: !hasInstalledModels
-                ? 'No TTS engine downloaded.'
-                : (isPlaying ? 'Pause' : 'Play'),
-            iconSize: 22,
+    return FittedBox(
+      key: const ValueKey('tts_expanded_pill'),
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.center,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          // Previous Sentence Button
+          IconButton(
+            tooltip: 'Previous Sentence',
+            iconSize: btnIconSize,
             padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
+            constraints: BoxConstraints(minWidth: btnExtent, minHeight: btnExtent),
             icon: PhosphorIcon(
-              isPlaying
-                  ? PhosphorIconsFill.pause
-                  : PhosphorIconsFill.play,
-              color: !hasInstalledModels
+              PhosphorIconsLight.skipBack,
+              color: hasSentences && ttsState.currentSentenceIndex > 0
+                  ? theme.textPrimary
+                  : theme.textMuted.withValues(alpha: 0.4),
+            ),
+            onPressed: hasSentences && ttsState.currentSentenceIndex > 0
+                ? ttsNotifier.previousSentence
+                : null,
+          ),
+          SizedBox(width: gap),
+
+          // Play / Pause Button
+          Container(
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: theme.textPrimary.withValues(alpha: 0.08),
+            ),
+            child: IconButton(
+              tooltip: !hasInstalledModels
+                  ? 'No TTS engine downloaded.'
+                  : (isPlaying ? 'Pause' : 'Play'),
+              iconSize: playIconSize,
+              padding: EdgeInsets.zero,
+              constraints: BoxConstraints(
+                minWidth: playExtent,
+                minHeight: playExtent,
+              ),
+              icon: PhosphorIcon(
+                isPlaying ? PhosphorIconsFill.pause : PhosphorIconsFill.play,
+                color: !hasInstalledModels
+                    ? theme.textMuted.withValues(alpha: 0.4)
+                    : theme.textPrimary,
+              ),
+              onPressed: () {
+                AppLogger.d(
+                  '>>> [ACTIVE UI BAR] Clicked play button on screen <<<',
+                );
+                AppLogger.d(
+                  '>>> [TTS UI] PLAY BUTTON PRESSED (isPlaying=$isPlaying, hasSentences=$hasSentences, onPlay=${widget.onPlay != null}) <<<',
+                );
+                if (!hasInstalledModels) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('No TTS engine downloaded.'),
+                      duration: Duration(seconds: 2),
+                    ),
+                  );
+                  VoiceManagerScreen.show(context);
+                  return;
+                }
+                if (isPlaying) {
+                  ttsNotifier.pause();
+                } else {
+                  if (ttsState.isPaused) {
+                    ttsNotifier.play();
+                  } else if (hasSentences && !ttsState.isStopped) {
+                    ttsNotifier.play();
+                  } else if (widget.onPlay != null) {
+                    widget.onPlay!();
+                  } else {
+                    ttsNotifier.play();
+                  }
+                }
+              },
+            ),
+          ),
+          SizedBox(width: gap),
+
+          // Next Sentence Button
+          IconButton(
+            tooltip: 'Next Sentence',
+            iconSize: btnIconSize,
+            padding: EdgeInsets.zero,
+            constraints: BoxConstraints(minWidth: btnExtent, minHeight: btnExtent),
+            icon: PhosphorIcon(
+              PhosphorIconsLight.skipForward,
+              color:
+                  hasSentences &&
+                      ttsState.currentSentenceIndex + 1 < ttsState.totalSentences
+                  ? theme.textPrimary
+                  : theme.textMuted.withValues(alpha: 0.4),
+            ),
+            onPressed:
+                hasSentences &&
+                    ttsState.currentSentenceIndex + 1 < ttsState.totalSentences
+                ? ttsNotifier.nextSentence
+                : null,
+          ),
+          SizedBox(width: gap),
+
+          // Stop Button
+          IconButton(
+            tooltip: 'Stop',
+            iconSize: btnIconSize,
+            padding: EdgeInsets.zero,
+            constraints: BoxConstraints(minWidth: btnExtent, minHeight: btnExtent),
+            icon: PhosphorIcon(
+              PhosphorIconsLight.stop,
+              color: ttsState.isStopped
                   ? theme.textMuted.withValues(alpha: 0.4)
                   : theme.textPrimary,
             ),
-            onPressed: () {
-              AppLogger.d('>>> [ACTIVE UI BAR] Clicked play button on screen <<<');
-              AppLogger.d('>>> [TTS UI] PLAY BUTTON PRESSED (isPlaying=$isPlaying, hasSentences=$hasSentences, onPlay=${widget.onPlay != null}) <<<');
-              if (!hasInstalledModels) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('No TTS engine downloaded.'),
-                    duration: Duration(seconds: 2),
-                  ),
-                );
-                VoiceManagerScreen.show(context);
-                return;
-              }
-              if (isPlaying) {
-                ttsNotifier.pause();
-              } else {
-                if (ttsState.isPaused) {
-                  ttsNotifier.play();
-                } else if (hasSentences && !ttsState.isStopped) {
-                  ttsNotifier.play();
-                } else if (widget.onPlay != null) {
-                  widget.onPlay!();
-                } else {
-                  ttsNotifier.play();
-                }
-              }
-            },
+            onPressed: ttsState.isStopped ? null : ttsNotifier.stop,
           ),
-        ),
-        const SizedBox(width: Spacing.xxs),
 
-        // Next Sentence Button
-        IconButton(
-          tooltip: 'Next Sentence',
-          iconSize: 18,
-          padding: EdgeInsets.zero,
-          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-          icon: PhosphorIcon(
-            PhosphorIconsLight.skipForward,
-            color: hasSentences &&
-                    ttsState.currentSentenceIndex + 1 < ttsState.totalSentences
-                ? theme.textPrimary
-                : theme.textMuted.withValues(alpha: 0.4),
-          ),
-          onPressed: hasSentences &&
-                  ttsState.currentSentenceIndex + 1 < ttsState.totalSentences
-              ? ttsNotifier.nextSentence
-              : null,
-        ),
-        const SizedBox(width: Spacing.xxs),
+          if (hasSentences) ...[
+            SizedBox(width: divGap),
+            Container(width: 1, height: 16, color: theme.borderSubtle),
+            SizedBox(width: divGap),
 
-        // Stop Button
-        IconButton(
-          tooltip: 'Stop',
-          iconSize: 18,
-          padding: EdgeInsets.zero,
-          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-          icon: PhosphorIcon(
-            PhosphorIconsLight.stop,
-            color: ttsState.isStopped
-                ? theme.textMuted.withValues(alpha: 0.4)
-                : theme.textPrimary,
-          ),
-          onPressed: ttsState.isStopped ? null : ttsNotifier.stop,
-        ),
-
-        if (hasSentences) ...[
-          const SizedBox(width: Spacing.xs),
-          Container(
-            width: 1,
-            height: 16,
-            color: theme.borderSubtle,
-          ),
-          const SizedBox(width: Spacing.xs),
-
-          // Progress Indicator: Sentence X / Total
-          Text(
-            '${ttsState.currentSentenceIndex + 1}/${ttsState.totalSentences}',
-            style: AppTypography.micro.copyWith(
-              color: theme.textMuted,
-              fontWeight: FontWeight.w600,
-              fontSize: 11,
-            ),
-          ),
-        ],
-
-        const SizedBox(width: Spacing.xs),
-        Container(
-          width: 1,
-          height: 16,
-          color: theme.borderSubtle,
-        ),
-        const SizedBox(width: Spacing.xs),
-
-        // Speech Rate Toggle Button
-        InkWell(
-          borderRadius: BorderRadius.circular(12),
-          onTap: () {
-            final nextIndex = (TtsControlBar._speeds.indexWhere(
-                          (s) => (s - currentSpeed).abs() < 0.05,
-                        ) +
-                        1) %
-                TtsControlBar._speeds.length;
-            ttsNotifier.setRate(TtsControlBar._speeds[nextIndex]);
-          },
-          child: Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: Spacing.xs,
-              vertical: Spacing.xxs,
-            ),
-            child: Text(
-              '${currentSpeed.toStringAsFixed(currentSpeed.truncateToDouble() == currentSpeed ? 0 : 2)}x',
+            // Progress Indicator: Sentence X / Total
+            Text(
+              '${ttsState.currentSentenceIndex + 1}/${ttsState.totalSentences}',
+              maxLines: 1,
+              softWrap: false,
               style: AppTypography.micro.copyWith(
-                color: theme.textPrimary,
-                fontWeight: FontWeight.w700,
+                color: theme.textMuted,
+                fontWeight: FontWeight.w600,
                 fontSize: 11,
               ),
             ),
+          ],
+
+          SizedBox(width: divGap),
+          Container(width: 1, height: 16, color: theme.borderSubtle),
+          SizedBox(width: divGap),
+
+          // Speech Rate Toggle Button
+          InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: () {
+              final nextIndex =
+                  (TtsControlBar._speeds.indexWhere(
+                        (s) => (s - currentSpeed).abs() < 0.05,
+                      ) +
+                      1) %
+                  TtsControlBar._speeds.length;
+              ttsNotifier.setRate(TtsControlBar._speeds[nextIndex]);
+            },
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: isCompact ? 4.0 : Spacing.xs,
+                vertical: Spacing.xxs,
+              ),
+              child: Text(
+                '${currentSpeed.toStringAsFixed(currentSpeed.truncateToDouble() == currentSpeed ? 0 : 2)}x',
+                maxLines: 1,
+                softWrap: false,
+                style: AppTypography.micro.copyWith(
+                  color: theme.textPrimary,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 11,
+                ),
+              ),
+            ),
           ),
-        ),
 
-        const SizedBox(width: Spacing.xxs),
+          SizedBox(width: gap),
 
-        // Voice Manager / Settings Button
-        IconButton(
-          tooltip: 'Voice Settings',
-          iconSize: 18,
-          padding: EdgeInsets.zero,
-          constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-          icon: PhosphorIcon(
-            PhosphorIconsLight.waveform,
-            color: theme.accent,
+          // Voice Manager / Settings Button
+          IconButton(
+            tooltip: 'Voice Settings',
+            iconSize: btnIconSize,
+            padding: EdgeInsets.zero,
+            constraints: BoxConstraints(
+              minWidth: trailingExtent,
+              minHeight: trailingExtent,
+            ),
+            icon: PhosphorIcon(
+              PhosphorIconsLight.waveform,
+              color: theme.accent,
+            ),
+            onPressed: () {
+              VoiceManagerScreen.show(context);
+            },
           ),
-          onPressed: () {
-            VoiceManagerScreen.show(context);
-          },
-        ),
 
-        const SizedBox(width: Spacing.xxs),
+          SizedBox(width: gap),
 
-        // Close / Dismiss Control Bar Button
-        IconButton(
-          tooltip: 'Close TTS Bar',
-          iconSize: 16,
-          padding: EdgeInsets.zero,
-          constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-          icon: PhosphorIcon(
-            PhosphorIconsLight.x,
-            color: theme.textMuted,
+          // Close / Dismiss Control Bar Button
+          IconButton(
+            tooltip: 'Close TTS Bar',
+            iconSize: 16,
+            padding: EdgeInsets.zero,
+            constraints: BoxConstraints(
+              minWidth: trailingExtent,
+              minHeight: trailingExtent,
+            ),
+            icon: PhosphorIcon(PhosphorIconsLight.x, color: theme.textMuted),
+            onPressed: () {
+              ttsNotifier.stop();
+              widget.onClose();
+            },
           ),
-          onPressed: () {
-            ttsNotifier.stop();
-            widget.onClose();
-          },
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

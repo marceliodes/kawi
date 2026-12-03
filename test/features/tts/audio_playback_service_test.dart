@@ -7,6 +7,7 @@ import 'package:kawi/core/utils/wav_encoder.dart';
 import 'package:kawi/features/reader/models/reading_anchor.dart';
 import 'package:kawi/features/tts/models/tts_models.dart';
 import 'package:kawi/features/tts/services/audio_playback_service.dart';
+import 'package:kawi/features/tts/services/media_session_bridge.dart';
 import 'package:kawi/features/tts/services/tts_engine_bridge.dart';
 import 'package:kawi/features/tts/services/tts_isolate_worker.dart';
 
@@ -556,5 +557,123 @@ void main() {
       expect(seenIndices, equals([0, 1, 2]));
       slowService.stateNotifier.removeListener(trackIndex);
     });
+
+    test('MediaSessionBridge receives play/pause/stop states and handles interruptions', () async {
+      final fakeBridge = _FakeMediaSessionBridge();
+      final player = FakeAudioPlayer();
+      final service = AudioPlaybackService(
+        audioPlayer: player,
+        mediaSessionBridge: fakeBridge,
+      );
+      addTearDown(service.dispose);
+
+      await service.initialize();
+      service.setActiveVoice(
+        const TtsVoiceModel(
+          id: 'mock_voice',
+          name: 'Mock Voice',
+          engineType: TtsEngineType.mock,
+          isInstalled: true,
+        ),
+      );
+
+      service.speak('First sentence. Second sentence.');
+      for (var i = 0; i < 40; i++) {
+        if (service.currentState.isPlaying && player.isPlaying) break;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+
+      expect(fakeBridge.prepareCalls, greaterThanOrEqualTo(1));
+      expect(
+        fakeBridge.recordedStates,
+        contains(TtsPlaybackState.playing),
+      );
+
+      // Pause via OS media callback
+      fakeBridge.callbacks!.onPause();
+      for (var i = 0; i < 20; i++) {
+        if (service.currentState.isPaused) break;
+        await Future<void>.delayed(const Duration(milliseconds: 15));
+      }
+      expect(service.currentState.isPaused, isTrue);
+
+      // Resume via OS media callback
+      fakeBridge.callbacks!.onPlay();
+      for (var i = 0; i < 40; i++) {
+        if (service.currentState.isPlaying && player.isPlaying) break;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(service.currentState.isPlaying, isTrue);
+
+      // Stop releases audio session
+      fakeBridge.callbacks!.onStop();
+      for (var i = 0; i < 20; i++) {
+        if (service.currentState.isStopped) break;
+        await Future<void>.delayed(const Duration(milliseconds: 15));
+      }
+      expect(service.currentState.isStopped, isTrue);
+      expect(fakeBridge.releaseCalls, greaterThanOrEqualTo(1));
+    });
+
+    test('createPlatformMediaSessionBridge returns NoopMediaSessionBridge in tests', () {
+      final bridge = createPlatformMediaSessionBridge();
+      expect(bridge, isA<NoopMediaSessionBridge>());
+    });
   });
+}
+
+class _FakeMediaSessionBridge implements MediaSessionBridge {
+  MediaSessionCallbacks? callbacks;
+  int prepareCalls = 0;
+  int releaseCalls = 0;
+  final List<TtsPlaybackState> recordedStates = [];
+  final StreamController<void> _clickController =
+      StreamController<void>.broadcast();
+
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  void bindCallbacks(MediaSessionCallbacks callbacks) {
+    this.callbacks = callbacks;
+  }
+
+  @override
+  Future<void> prepareForPlayback() async {
+    prepareCalls++;
+  }
+
+  @override
+  Future<void> releaseAudioSession() async {
+    releaseCalls++;
+  }
+
+  @override
+  void updateMetadata({
+    required String id,
+    required String title,
+    required String album,
+    String? artist,
+    Uri? artUri,
+  }) {}
+
+  @override
+  void updatePlaybackState({
+    required TtsPlaybackState playbackState,
+    required int sentenceIndex,
+    required int totalSentences,
+  }) {
+    recordedStates.add(playbackState);
+  }
+
+  @override
+  Stream<void> get onNotificationClicked => _clickController.stream;
+
+  @override
+  void clearTransientInterruption() {}
+
+  @override
+  Future<void> dispose() async {
+    await _clickController.close();
+  }
 }

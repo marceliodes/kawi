@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import '../../../core/utils/logger.dart';
 import '../../reader/models/reading_anchor.dart';
 import '../models/tts_models.dart';
+import 'media_session_bridge.dart';
 import 'tts_isolate_worker.dart';
 import 'tts_text_normalizer.dart';
 
@@ -41,12 +42,56 @@ class _ReadyAudioChunk {
 class AudioPlaybackService {
   AudioPlaybackService({
     AudioPlayer? audioPlayer,
+    MediaSessionBridge? mediaSessionBridge,
     @visibleForTesting void Function(SendPort)? workerEntryPoint,
   }) : _audioPlayer = audioPlayer ?? AudioPlayer(),
-       _workerEntryPoint = workerEntryPoint ?? TtsIsolateWorker.entryPoint;
+       _mediaSessionBridge =
+           mediaSessionBridge ?? createPlatformMediaSessionBridge(),
+       _workerEntryPoint = workerEntryPoint ?? TtsIsolateWorker.entryPoint {
+    stateNotifier.addListener(_syncMediaSessionState);
+    _mediaSessionBridge.bindCallbacks(
+      MediaSessionCallbacks(
+        isPlaying: () => currentState.isPlaying,
+        onPlay: () {
+          if (_onExternalPlay != null) {
+            _onExternalPlay!();
+          } else {
+            play();
+          }
+        },
+        onPause: pause,
+        onStop: () {
+          if (_onExternalStop != null) {
+            _onExternalStop!();
+          } else {
+            stop();
+          }
+        },
+        onNext: () {
+          if (_onExternalNext != null) {
+            _onExternalNext!();
+          } else {
+            nextSentence();
+          }
+        },
+        onPrevious: () {
+          if (_onExternalPrevious != null) {
+            _onExternalPrevious!();
+          } else {
+            previousSentence();
+          }
+        },
+      ),
+    );
+  }
 
   final AudioPlayer _audioPlayer;
+  final MediaSessionBridge _mediaSessionBridge;
   final void Function(SendPort) _workerEntryPoint;
+  VoidCallback? _onExternalPlay;
+  VoidCallback? _onExternalStop;
+  VoidCallback? _onExternalNext;
+  VoidCallback? _onExternalPrevious;
   StreamSubscription<void>? _playerCompleteSubscription;
   bool _isAudioPlaying = false;
   bool _isWaitingForAudio = false;
@@ -64,6 +109,29 @@ class AudioPlaybackService {
       : _prebufferedQueue.keys.reduce((a, b) => a < b ? a : b);
 
   AudioPlayer get audioPlayer => _audioPlayer;
+  MediaSessionBridge get mediaSessionBridge => _mediaSessionBridge;
+
+  /// Binds higher-level session coordinator callbacks for OS media controls.
+  void bindSessionTransportCallbacks({
+    VoidCallback? onPlay,
+    VoidCallback? onStop,
+    VoidCallback? onNext,
+    VoidCallback? onPrevious,
+  }) {
+    _onExternalPlay = onPlay;
+    _onExternalStop = onStop;
+    _onExternalNext = onNext;
+    _onExternalPrevious = onPrevious;
+  }
+
+  void _syncMediaSessionState() {
+    final s = stateNotifier.value;
+    _mediaSessionBridge.updatePlaybackState(
+      playbackState: s.playbackState,
+      sentenceIndex: s.currentSentenceIndex,
+      totalSentences: s.totalSentences,
+    );
+  }
 
   Isolate? _isolate;
   SendPort? _toIsolatePort;
@@ -106,6 +174,25 @@ class AudioPlaybackService {
   }
 
   Future<void> _doInitialize() async {
+    if (!kIsWeb &&
+        Platform.isAndroid &&
+        !Platform.environment.containsKey('FLUTTER_TEST')) {
+      try {
+        await _audioPlayer.setAudioContext(
+          AudioContext(
+            android: const AudioContextAndroid(
+              stayAwake: true,
+              contentType: AndroidContentType.speech,
+              audioFocus: AndroidAudioFocus.none,
+            ),
+          ),
+        );
+      } catch (e) {
+        AppLogger.w('[AudioPlaybackService] Failed to set AudioContext: $e');
+      }
+    }
+    unawaited(_mediaSessionBridge.initialize());
+
     _playerCompleteSubscription = _audioPlayer.onPlayerComplete.listen((_) {
       _onAudioPlaybackComplete();
     });
@@ -589,8 +676,13 @@ class AudioPlaybackService {
       return;
     }
 
+    unawaited(_mediaSessionBridge.prepareForPlayback());
+
     if (currentState.isPaused) {
       _isAudioPlaying = true;
+      stateNotifier.value = currentState.copyWith(
+        playbackState: TtsPlaybackState.playing,
+      );
       try {
         _audioPlayer.resume();
       } catch (_) {}
@@ -604,6 +696,7 @@ class AudioPlaybackService {
 
   /// Pauses playback on the main thread and instructs the isolate.
   void pause() {
+    _mediaSessionBridge.clearTransientInterruption();
     _isAudioPlaying = false;
     _isWaitingForAudio = false;
     try {
@@ -614,6 +707,8 @@ class AudioPlaybackService {
 
   /// Stops playback on the main thread and instructs the isolate.
   void stop() {
+    _mediaSessionBridge.clearTransientInterruption();
+    unawaited(_mediaSessionBridge.releaseAudioSession());
     _bumpGenerationAndCleanupTempFiles();
     _awaitingSentenceIndex = 0;
     try {
@@ -713,6 +808,8 @@ class AudioPlaybackService {
     _isolate?.kill(priority: Isolate.immediate);
     _isolate = null;
     _audioBufferController.close();
+    stateNotifier.removeListener(_syncMediaSessionState);
+    unawaited(_mediaSessionBridge.dispose());
     telemetryNotifier.dispose();
     stateNotifier.dispose();
   }

@@ -6,6 +6,7 @@ import 'package:drift/drift.dart' hide Column;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
@@ -14,6 +15,8 @@ import '../../../core/database/database_provider.dart';
 import '../../../core/theme/reader_theme.dart';
 import '../../../core/theme/spacing.dart';
 import '../../../core/theme/typography.dart';
+import '../../../core/utils/app_data_directory.dart';
+import '../../../core/utils/bmp_encoder.dart';
 import '../../../core/utils/logger.dart';
 import '../constants/reader_layout_constants.dart';
 import '../models/document_models.dart';
@@ -31,8 +34,8 @@ import '../widgets/toc_drawer.dart';
 import '../widgets/typography_settings_sheet.dart';
 import '../widgets/tts_control_bar.dart';
 import '../providers/search_provider.dart';
-import '../../tts/models/tts_models.dart';
 import '../../tts/providers/tts_provider.dart';
+import '../../tts/providers/tts_session_provider.dart';
 import '../../tts/providers/voice_manager_provider.dart';
 import '../../tts/screens/voice_manager_screen.dart';
 import '../../tts/services/tts_text_normalizer.dart';
@@ -136,6 +139,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   double? _currentColumnHeight;
   late final AppDatabase _db;
   late final BookSearchController _searchNotifier;
+  late final TtsSessionNotifier _ttsSessionNotifier;
 
   bool get _isEpub => widget.document.isEpub;
 
@@ -145,11 +149,18 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     _db = ref.read(databaseProvider);
     _effectivePageCount = widget.document.pageCount;
     _searchNotifier = ref.read(searchControllerProvider.notifier);
+    _ttsSessionNotifier = ref.read(ttsSessionProvider.notifier);
     WidgetsBinding.instance.addObserver(this);
     _scrollController = ScrollController();
     _pageController = PageController();
     _itemScrollController = ItemScrollController();
     _itemPositionsListener = ItemPositionsListener.create();
+
+    Future.microtask(() {
+      if (mounted) {
+        _ttsSessionNotifier.markReaderMounted(widget.document.id, true);
+      }
+    });
 
     if (widget.document.isEpub) {
       Future.microtask(() {
@@ -165,11 +176,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     }
 
     _loadInitialProgress();
-    _reconcileEpubPageCount();
+    _reconcileDocumentMetadata();
   }
 
-  Future<void> _reconcileEpubPageCount() async {
-    if (!_isEpub) return;
+  Future<void> _reconcileDocumentMetadata() async {
     final file = File(widget.document.filePath);
     if (!file.existsSync()) return;
 
@@ -177,17 +187,48 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       final persisted = await _db.getDocumentById(widget.document.id);
       if (persisted == null || !mounted) return;
 
+      final existingCover = persisted.coverPath;
+      final needsCover =
+          !_isEpub &&
+          (existingCover == null ||
+              existingCover.isEmpty ||
+              !File(existingCover).existsSync());
+
       final meta = await DocumentExtractor.extractMetadata(
         widget.document.filePath,
-        includeCover: false,
+        includeCover: needsCover,
       );
       if (!mounted) return;
+
       if (meta.pageCount > 0 && meta.pageCount != _effectivePageCount) {
         await _db.updateDocumentPageCount(widget.document.id, meta.pageCount);
         if (!mounted) return;
         setState(() {
           _effectivePageCount = meta.pageCount;
         });
+        _ttsSessionNotifier.updateTotalChapters(
+          widget.document.id,
+          meta.pageCount,
+        );
+      }
+
+      if (needsCover && meta.hasCover) {
+        final dataDir = await getKawiDataDirectory();
+        final coversDir = Directory(p.join(dataDir.path, 'kawi', 'covers'));
+        if (!coversDir.existsSync()) {
+          coversDir.createSync(recursive: true);
+        }
+        final bmpBytes = BmpEncoder.encodeRgba(
+          meta.coverRgba!,
+          meta.coverWidth!,
+          meta.coverHeight!,
+        );
+        final targetCoverPath = p.join(
+          coversDir.path,
+          '${widget.document.id}.bmp',
+        );
+        await File(targetCoverPath).writeAsBytes(bmpBytes);
+        await _db.updateDocumentCover(widget.document.id, targetCoverPath);
       }
     } catch (_) {}
   }
@@ -202,6 +243,49 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
             .toCompanion(true)
             .copyWith(lastReadAt: Value(DateTime.now())),
       );
+
+      // If an active background TTS session is already running for this document,
+      // sync directly to its live chapter/sentence instead of stale DB progress.
+      final activeSession = ref.read(ttsSessionProvider);
+      final activeTts = ref.read(ttsStateProvider);
+      if (activeSession.activeDocument?.id == widget.document.id &&
+          (activeTts.isPlaying || activeTts.isPaused)) {
+        final maxIdx = _effectivePageCount > 0 ? _effectivePageCount - 1 : 0;
+        final syncedChapter = activeSession.activeChapterIndex.clamp(0, maxIdx);
+        _isRestoring = true;
+        setState(() {
+          _currentPageIndex = syncedChapter;
+          _currentChapterIndex = syncedChapter;
+          _currentPageIndexInChapter = 0;
+          _currentScrollOffset = 0.0;
+          _isTtsBarVisible = true;
+          _isUserDesyncedFromTts = false;
+        });
+        _activeChapterIndexNotifier.value = syncedChapter;
+        _resolveChapterTitle(syncedChapter);
+        final syncedAnchor = activeTts.currentSentenceStartAnchor;
+        if (_isEpub && syncedAnchor != null) {
+          ref
+              .read(activeReadingAnchorProvider.notifier)
+              .updateAnchor(
+                chapterIndex: syncedAnchor.chapterIndex,
+                paragraphIndex: syncedAnchor.paragraphIndex,
+                charOffset: syncedAnchor.charOffset,
+              );
+        }
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          final settings = ref.read(readerSettingsProvider);
+          if (!settings.isPaginated && syncedChapter > 0) {
+            _continuousInitialNodesChapter = syncedChapter;
+            _canvasKey.currentState?.scrollToPage(syncedChapter);
+          }
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _isRestoring = false;
+          });
+        });
+        return;
+      }
 
       // Retrieve saved progress
       final progress = await db.getProgressForDocument(widget.document.id);
@@ -268,6 +352,47 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      unawaited(_flushSaveProgress());
+    } else if (state == AppLifecycleState.resumed) {
+      _syncWithActiveTtsSessionOnResume();
+    }
+  }
+
+  void _syncWithActiveTtsSessionOnResume() {
+    if (!mounted) return;
+    final session = ref.read(ttsSessionProvider);
+    final ttsState = ref.read(ttsStateProvider);
+    if (session.activeDocument?.id != widget.document.id) return;
+    if (!ttsState.isPlaying && !ttsState.isPaused) return;
+
+    if (!_isTtsBarVisible) {
+      setState(() => _isTtsBarVisible = true);
+    }
+
+    if (_isUserDesyncedFromTts) return;
+
+    final maxIdx = _effectivePageCount > 0 ? _effectivePageCount - 1 : 0;
+    final targetChapter = session.activeChapterIndex.clamp(0, maxIdx);
+    if (targetChapter != _currentChapterIndex) {
+      _navigateToPage(targetChapter);
+    }
+    final resumeAnchor = ttsState.currentSentenceStartAnchor;
+    if (_isEpub && resumeAnchor != null) {
+      ref
+          .read(activeReadingAnchorProvider.notifier)
+          .updateAnchor(
+            chapterIndex: resumeAnchor.chapterIndex,
+            paragraphIndex: resumeAnchor.paragraphIndex,
+            charOffset: resumeAnchor.charOffset,
+          );
+    }
+  }
+
+  @override
   Future<AppExitResponse> didRequestAppExit() async {
     await _flushSaveProgress();
     return AppExitResponse.exit;
@@ -275,6 +400,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
   @override
   void dispose() {
+    try {
+      _ttsSessionNotifier.markReaderMounted(widget.document.id, false);
+    } catch (_) {}
     WidgetsBinding.instance.removeObserver(this);
     _flushSaveProgress();
     _autoHideTimer?.cancel();
@@ -805,100 +933,27 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     try {
       if (widget.document.isEpub) {
         final settings = ref.read(readerSettingsProvider);
+        final totalChapters = _effectivePageCount > 0 ? _effectivePageCount : 1;
+        final fallbackAnchor =
+            fromAnchor ??
+            (!settings.isPaginated
+                ? ref.read(activeReadingAnchorProvider)
+                : null);
 
-        // Structured anchor-aware path for EPUB chapters
-        List<DocumentNode> chapterNodes = const [];
-        try {
-          chapterNodes = await ref.read(
-            documentChapterNodesProvider((
-              filePath: widget.document.filePath,
-              chapterIndex: _currentPageIndex,
-            )).future,
-          );
-        } catch (_) {}
-
-        if (chapterNodes.isNotEmpty) {
-          final paragraphs = <TtsParagraphInput>[];
-          for (var i = 0; i < chapterNodes.length; i++) {
-            final node = chapterNodes[i];
-            final nodeText = (node is ParagraphNode)
-                ? node.plainText
-                : (node is HeadingNode ? node.plainText : '');
-            if (nodeText.trim().isNotEmpty) {
-              paragraphs.add(
-                TtsParagraphInput(
-                  chapterIndex: _currentPageIndex,
-                  paragraphIndex: i,
-                  text: nodeText,
-                ),
-              );
-            }
-          }
-
-          final chunks = TtsTextNormalizer.splitParagraphsWithAnchors(
-            paragraphs,
-          );
-          if (chunks.isNotEmpty) {
-            var startIndex = 0;
-            if (fromAnchor != null &&
-                fromAnchor.chapterIndex == _currentPageIndex) {
-              startIndex = TtsTextNormalizer.findChunkIndexForAnchor(
-                chunks,
-                fromAnchor,
-              );
-            } else if (fromSentence != null && fromSentence.trim().isNotEmpty) {
-              final needle = fromSentence
-                  .replaceAll(RegExp(r'\s+'), ' ')
-                  .trim()
-                  .toLowerCase();
-              var exactMatchIndex = -1;
-              for (var i = 0; i < chunks.length; i++) {
-                if (chunks[i].text.toLowerCase().contains(needle)) {
-                  exactMatchIndex = i;
-                  break;
-                }
-              }
-              if (exactMatchIndex != -1) {
-                startIndex = exactMatchIndex;
-              } else {
-                final needleWords = needle
-                    .replaceAll(RegExp(r'[“”"’‘\.,;:!?\(\)\[\]]'), ' ')
-                    .split(RegExp(r'\s+'))
-                    .where((w) => w.length > 1 || RegExp(r'^\d+$').hasMatch(w))
-                    .take(5)
-                    .toList();
-                if (needleWords.isNotEmpty) {
-                  for (var i = 0; i < chunks.length; i++) {
-                    final cText = chunks[i].text.toLowerCase();
-                    if (needleWords.every(cText.contains)) {
-                      startIndex = i;
-                      break;
-                    }
-                  }
-                }
-              }
-            } else if (!settings.isPaginated) {
-              final anchor = ref.read(activeReadingAnchorProvider);
-              if (anchor != null &&
-                  anchor.chapterIndex == _currentPageIndex &&
-                  (anchor.paragraphIndex > 0 || anchor.charOffset > 0)) {
-                startIndex = TtsTextNormalizer.findChunkIndexForAnchor(
-                  chunks,
-                  anchor,
-                );
-              }
-            }
-
-            final ttsNotifier = ref.read(ttsStateProvider.notifier);
+        final started = await _ttsSessionNotifier.startSession(
+          document: widget.document,
+          chapterIndex: _currentPageIndex,
+          totalChapters: totalChapters,
+          fromSentence: fromSentence,
+          fromAnchor: fallbackAnchor,
+        );
+        if (started) {
+          if (mounted) {
             setState(() {
               _isTtsBarVisible = true;
             });
-            AppLogger.d(
-              '>>> [TTS UI] calling ttsNotifier.speakChunks() with ${chunks.length} chunks (startIndex: $startIndex, EPUB chapter $_currentPageIndex) <<<',
-            );
-            ttsNotifier.speakChunks(chunks, startSentenceIndex: startIndex);
-            return;
           }
+          return;
         }
 
         String textToRead = '';
@@ -1124,15 +1179,21 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
             !TtsTextNormalizer.hasAlphanumeric(textToRead))
           return;
 
-        final ttsNotifier = ref.read(ttsStateProvider.notifier);
-        setState(() {
-          _isTtsBarVisible = true;
-        });
+        if (mounted) {
+          setState(() {
+            _isTtsBarVisible = true;
+          });
+        }
 
         AppLogger.d(
-          '>>> [TTS UI] calling ttsNotifier.speak() with ${textToRead.length} chars (EPUB chapter $_currentPageIndex) <<<',
+          '>>> [TTS UI] starting EPUB fallback session with ${textToRead.length} chars (chapter $_currentPageIndex) <<<',
         );
-        ttsNotifier.speak(textToRead);
+        await _ttsSessionNotifier.startSession(
+          document: widget.document,
+          chapterIndex: _currentPageIndex,
+          totalChapters: totalChapters,
+          preExtractedText: textToRead,
+        );
         return;
       }
 
@@ -1303,15 +1364,21 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       if (textToRead.isEmpty || !TtsTextNormalizer.hasAlphanumeric(textToRead))
         return;
 
-      final ttsNotifier = ref.read(ttsStateProvider.notifier);
-      setState(() {
-        _isTtsBarVisible = true;
-      });
+      if (mounted) {
+        setState(() {
+          _isTtsBarVisible = true;
+        });
+      }
 
       AppLogger.d(
-        '>>> [TTS UI] calling ttsNotifier.speak() with ${textToRead.length} chars <<<',
+        '>>> [TTS UI] starting session with ${textToRead.length} chars <<<',
       );
-      ttsNotifier.speak(textToRead);
+      await _ttsSessionNotifier.startSession(
+        document: widget.document,
+        chapterIndex: _currentPageIndex,
+        totalChapters: totalPageCount,
+        preExtractedText: textToRead,
+      );
     } catch (e, st) {
       AppLogger.e('Error starting TTS: $e', e, st);
     }
@@ -1381,23 +1448,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     final isTtsPlaying = ref.watch(ttsProvider.select((s) => s.isPlaying));
     final isEpub = widget.document.isEpub;
 
-    // Auto-advance to next chapter when TTS completes the current chapter
-    ref.listen<TtsState>(ttsStateProvider, (previous, next) {
-      if (previous?.playbackState != TtsPlaybackState.completed &&
-          next.playbackState == TtsPlaybackState.completed) {
-        if (_isTtsBarVisible) {
-          final totalChapters = _effectivePageCount > 0
-              ? _effectivePageCount
-              : 1;
-          if (_currentChapterIndex < totalChapters - 1) {
-            _navigateToNextChapter();
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) {
-                _startTts();
-              }
-            });
-          }
-        }
+    // Keep mounted reader viewport synced when the headless TTS session
+    // advances chapters (including after background/lock-screen playback).
+    ref.listen<TtsSessionState>(ttsSessionProvider, (previous, next) {
+      if (next.activeDocument?.id == widget.document.id &&
+          previous?.activeChapterIndex != next.activeChapterIndex &&
+          !_isUserDesyncedFromTts &&
+          next.activeChapterIndex != _currentChapterIndex) {
+        _navigateToPage(next.activeChapterIndex);
       }
     });
 
