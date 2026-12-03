@@ -126,14 +126,17 @@ class AppDatabase extends _$AppDatabase {
     );
   }
 
-  Future<void> deleteDocumentById(String id) async {
-    await (delete(documentShelves)..where((t) => t.documentId.equals(id))).go();
-    await (delete(
-      readingProgresses,
-    )..where((t) => t.documentId.equals(id))).go();
-    await (delete(bookmarks)..where((t) => t.documentId.equals(id))).go();
-    await (delete(highlights)..where((t) => t.documentId.equals(id))).go();
-    await (delete(documents)..where((t) => t.id.equals(id))).go();
+  Future<void> deleteDocumentById(String id) {
+    return transaction(() async {
+      await (delete(documentShelves)..where((t) => t.documentId.equals(id)))
+          .go();
+      await (delete(
+        readingProgresses,
+      )..where((t) => t.documentId.equals(id))).go();
+      await (delete(bookmarks)..where((t) => t.documentId.equals(id))).go();
+      await (delete(highlights)..where((t) => t.documentId.equals(id))).go();
+      await (delete(documents)..where((t) => t.id.equals(id))).go();
+    });
   }
 
   Future<void> insertShelf(ShelvesCompanion shelf) {

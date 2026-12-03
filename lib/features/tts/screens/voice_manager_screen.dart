@@ -21,6 +21,7 @@ class VoiceManagerScreen extends ConsumerWidget {
   const VoiceManagerScreen({super.key});
 
   static Future<void> show(BuildContext context) {
+    FocusManager.instance.primaryFocus?.unfocus();
     return showModalBottomSheet(
       context: context,
       isScrollControlled: true,

@@ -33,7 +33,9 @@ class TtsIsolateWorker {
 
   String? _activeVoiceId;
   TtsEngineType? _activeEngineType;
-  bool _isConfiguringVoice = false;
+  Future<void>? _initializingBridgeFuture;
+  String? _initializingVoiceId;
+  TtsEngineType? _initializingEngineType;
 
   int _playbackGeneration = 0;
   int? _synthesizingIndex;
@@ -185,7 +187,9 @@ class TtsIsolateWorker {
         _invalidateLookahead();
         _activeVoiceId = null;
         _activeEngineType = null;
-        _isConfiguringVoice = false;
+        _initializingBridgeFuture = null;
+        _initializingVoiceId = null;
+        _initializingEngineType = null;
         _engineBridge?.dispose();
         _engineBridge = null;
         _fromMainPort.close();
@@ -204,7 +208,9 @@ class TtsIsolateWorker {
     if (voice == null) {
       _activeVoiceId = null;
       _activeEngineType = null;
-      _isConfiguringVoice = false;
+      _initializingBridgeFuture = null;
+      _initializingVoiceId = null;
+      _initializingEngineType = null;
       await _engineBridge?.stop();
       _engineBridge?.dispose();
       _engineBridge = null;
@@ -236,7 +242,14 @@ class TtsIsolateWorker {
   }
 
   Future<void> _initializeEngineBridge(TtsVoiceModel voice) async {
-    if (_isConfiguringVoice) return;
+    if (_initializingBridgeFuture != null) {
+      if (_initializingVoiceId == voice.id &&
+          _initializingEngineType == voice.engineType) {
+        await _initializingBridgeFuture;
+        return;
+      }
+      await _initializingBridgeFuture;
+    }
     if (_engineBridge != null &&
         _engineBridge!.isInitialized &&
         _activeVoiceId == voice.id &&
@@ -244,7 +257,22 @@ class TtsIsolateWorker {
       return;
     }
 
-    _isConfiguringVoice = true;
+    _initializingVoiceId = voice.id;
+    _initializingEngineType = voice.engineType;
+    final future = _doInitializeEngineBridge(voice);
+    _initializingBridgeFuture = future;
+    try {
+      await future;
+    } finally {
+      if (identical(_initializingBridgeFuture, future)) {
+        _initializingBridgeFuture = null;
+        _initializingVoiceId = null;
+        _initializingEngineType = null;
+      }
+    }
+  }
+
+  Future<void> _doInitializeEngineBridge(TtsVoiceModel voice) async {
     _activeVoiceId = voice.id;
     _activeEngineType = voice.engineType;
 
@@ -274,8 +302,6 @@ class TtsIsolateWorker {
         e,
         st,
       );
-    } finally {
-      _isConfiguringVoice = false;
     }
   }
 
@@ -395,6 +421,7 @@ class TtsIsolateWorker {
       final targetIndex = _currentIndex;
       _synthesizingIndex = targetIndex;
       final synthWatch = kReleaseMode ? null : (Stopwatch()..start());
+      var didCallOnDone = false;
       try {
         await _engineBridge!.speak(
           currentSentence.text,
@@ -402,7 +429,9 @@ class TtsIsolateWorker {
           pitch: _state.pitch,
           isCancelled: () =>
               _playbackGeneration != activeGen || !_state.isPlaying,
-          onDone: () {},
+          onDone: () {
+            didCallOnDone = true;
+          },
           onAudioBuffer: (samples, sampleRate) {
             if (_playbackGeneration != activeGen) return;
             _toMainPort.send(
@@ -443,11 +472,24 @@ class TtsIsolateWorker {
             _pumpLookahead();
           },
         );
+        if (_playbackGeneration == activeGen &&
+            _state.isPlaying &&
+            !didCallOnDone &&
+            !_dispatchedIndices.contains(targetIndex)) {
+          if (_synthesizingIndex == targetIndex) {
+            _synthesizingIndex = null;
+          }
+          _state = _state.copyWith(playbackState: TtsPlaybackState.stopped);
+          _toMainPort.send(
+            const TtsErrorEvent('TTS synthesis produced no audio.'),
+          );
+        }
       } catch (e, st) {
         if (_playbackGeneration == activeGen) {
           if (_synthesizingIndex == targetIndex) {
             _synthesizingIndex = null;
           }
+          _state = _state.copyWith(playbackState: TtsPlaybackState.stopped);
           AppLogger.e(
             '>>> [TTS ISOLATE] ERROR in _engineBridge.speak(): $e <<<',
             e,

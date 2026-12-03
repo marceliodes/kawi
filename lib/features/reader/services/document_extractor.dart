@@ -73,11 +73,13 @@ class PageContent {
     required this.pageIndex,
     required this.plainText,
     required this.words,
+    this.imageBytes,
   });
 
   final int pageIndex;
   final String plainText;
   final List<WordBounds> words;
+  final Uint8List? imageBytes;
 }
 
 /// Headless document extraction gateway that delegates to the appropriate

@@ -8,6 +8,7 @@ import '../../../core/theme/reader_theme.dart';
 import '../../../core/theme/spacing.dart';
 import '../../../core/theme/typography.dart';
 import '../../reader/screens/reader_screen.dart';
+import '../../tts/providers/tts_session_provider.dart';
 import '../providers/library_provider.dart';
 import '../widgets/add_from_library_dialog.dart';
 import '../widgets/book_card.dart';
@@ -309,6 +310,8 @@ class LibraryScreen extends ConsumerWidget {
                             filter.shelfName ?? 'Shelf',
                           )
                         : null,
+                    onDeleteFromLibrary: () =>
+                        _confirmAndDeleteDocument(context, ref, doc),
                     onTap: () {
                       Navigator.of(context).push(
                         MaterialPageRoute(
@@ -371,6 +374,56 @@ class LibraryScreen extends ConsumerWidget {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Failed to remove document from shelf: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _confirmAndDeleteDocument(
+    BuildContext context,
+    WidgetRef ref,
+    DocumentEntry doc,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Remove from Library?'),
+        content: Text(
+          'Remove "${doc.title}" from Kawi? This will permanently delete the '
+          'imported book copy and all of its reading progress, bookmarks, and '
+          'highlights.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    try {
+      final activeTtsDocId = ref.read(ttsSessionProvider).activeDocument?.id;
+      if (activeTtsDocId == doc.id) {
+        await ref.read(ttsSessionProvider.notifier).stopSession();
+      }
+      await ref.read(ingestionServiceProvider).deleteDocument(doc);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Removed "${doc.title}" from Library')),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to remove document: $e')),
         );
       }
     }

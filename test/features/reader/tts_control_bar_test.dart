@@ -398,5 +398,70 @@ void main() {
       // Expands back to full pill
       expect(find.byKey(const ValueKey('tts_expanded_pill')), findsOneWidget);
     });
+
+    testWidgets(
+      'renders expanded pill at 360px width without overflow and collapses on scroll trigger',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final collapseTrigger = ValueNotifier<int>(0);
+        addTearDown(collapseTrigger.dispose);
+
+        final mockNotifier = MockTtsNotifier(
+          const TtsState(
+            playbackState: TtsPlaybackState.playing,
+            currentSentenceIndex: 11,
+            totalSentences: 120,
+            speechRate: 1.25,
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              ttsStateProvider.overrideWith(() => mockNotifier),
+              hasInstalledTtsModelsProvider.overrideWithValue(true),
+            ],
+            child: ReaderTheme(
+              data: ReaderThemeTokens.fromPreset(ReaderThemePreset.paper),
+              child: MaterialApp(
+                home: Scaffold(
+                  body: Center(
+                    child: TtsControlBar(
+                      onClose: () {},
+                      collapseTrigger: collapseTrigger,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(const ValueKey('tts_expanded_pill')), findsOneWidget);
+        expect(find.text('12/120'), findsOneWidget);
+        expect(find.text('1.25x'), findsOneWidget);
+
+        final pillHeight = tester
+            .getSize(find.byType(AnimatedContainer))
+            .height;
+        expect(pillHeight, greaterThanOrEqualTo(52.0));
+
+        // Trigger collapse as on reader scroll
+        collapseTrigger.value++;
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('tts_mini_capsule')), findsOneWidget);
+
+        // Tap mini capsule to expand again
+        await tester.tap(find.byKey(const ValueKey('tts_mini_capsule')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('tts_expanded_pill')), findsOneWidget);
+      },
+    );
   });
 }

@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:ffi/ffi.dart';
 
 import '../../../core/ffi/mupdf_bindings.dart';
+import '../../../core/utils/bmp_encoder.dart';
 import '../models/document_models.dart';
 import 'document_extractor.dart';
 import 'document_service.dart';
@@ -323,10 +324,21 @@ class MuPdfDocumentService implements DocumentService {
               calloc.free(wordsPtrPtr);
             }
 
+            Uint8List? pageImageBytes;
+            if (plainText.trim().isEmpty) {
+              pageImageBytes = _rasterizePageAsBmp(
+                bindings,
+                ctx,
+                doc,
+                pageIndex,
+              );
+            }
+
             return PageContent(
               pageIndex: pageIndex,
               plainText: plainText,
               words: words,
+              imageBytes: pageImageBytes,
             );
           } finally {
             bindings.fzDropStextPage(ctx, stextPage);
@@ -342,6 +354,78 @@ class MuPdfDocumentService implements DocumentService {
       }
     } finally {
       bindings.dropContext(ctx);
+    }
+  }
+
+  static const int _maxPageRasterDimPx = 1600;
+
+  /// Rasterizes a PDF page to an uncompressed 32-bit BMP using MuPDF's
+  /// 4-channel RGBA pixmap (`fzDeviceRgb` + `alpha: 1`) clamped to
+  /// [_maxPageRasterDimPx] on its longest side.
+  static Uint8List? _rasterizePageAsBmp(
+    MuPdfBindings bindings,
+    Pointer<FzContext> ctx,
+    Pointer<FzDocument> doc,
+    int pageIndex,
+  ) {
+    final ctm = calloc<FzMatrix>();
+    Pointer<FzPixmap> pixmap = nullptr;
+    try {
+      FzMatrix.setIdentity(ctm);
+      final cs = bindings.fzDeviceRgb(ctx);
+      if (cs == nullptr) return null;
+
+      pixmap = bindings.fzNewPixmapFromPageNumber(
+        ctx,
+        doc,
+        pageIndex,
+        ctm.ref,
+        cs,
+        1, // 4-channel RGBA (RGB + alpha) matching BmpEncoder.encodeRgba
+      );
+      if (pixmap == nullptr) return null;
+
+      final baseWidth = bindings.fzPixmapWidth(ctx, pixmap);
+      final baseHeight = bindings.fzPixmapHeight(ctx, pixmap);
+      final baseMaxDim = baseWidth > baseHeight ? baseWidth : baseHeight;
+      if (baseWidth <= 0 || baseHeight <= 0 || baseMaxDim <= 0) {
+        return null;
+      }
+
+      final targetScale = (_maxPageRasterDimPx / baseMaxDim).clamp(0.1, 2.0);
+      if ((targetScale - 1.0).abs() > 0.05) {
+        bindings.fzDropPixmap(ctx, pixmap);
+        pixmap = nullptr;
+        ctm.ref.a = targetScale;
+        ctm.ref.d = targetScale;
+        pixmap = bindings.fzNewPixmapFromPageNumber(
+          ctx,
+          doc,
+          pageIndex,
+          ctm.ref,
+          cs,
+          1,
+        );
+        if (pixmap == nullptr) return null;
+      }
+
+      final width = bindings.fzPixmapWidth(ctx, pixmap);
+      final height = bindings.fzPixmapHeight(ctx, pixmap);
+      final samplesPtr = bindings.fzPixmapSamples(ctx, pixmap);
+      if (samplesPtr == nullptr || width <= 0 || height <= 0) {
+        return null;
+      }
+
+      final sampleBytesCount = width * height * 4;
+      final rgba = Uint8List.fromList(
+        samplesPtr.asTypedList(sampleBytesCount),
+      );
+      return BmpEncoder.encodeRgba(rgba, width, height);
+    } finally {
+      if (pixmap != nullptr) {
+        bindings.fzDropPixmap(ctx, pixmap);
+      }
+      calloc.free(ctm);
     }
   }
 }

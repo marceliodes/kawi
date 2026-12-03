@@ -46,6 +46,33 @@ class Piper {
     return _lib!;
   }
 
+  /// Configures the filesystem path to the extracted `espeak-ng-data` directory.
+  static void setEspeakDataPath(String path) {
+    final pathPtr = path.toNativeUtf8().cast<Char>();
+    try {
+      lib.piper_set_espeak_data_path(pathPtr);
+    } finally {
+      malloc.free(pathPtr);
+    }
+  }
+
+  /// Configures a writable temporary directory for generated WAV files.
+  static void setTempDir(String path) {
+    final pathPtr = path.toNativeUtf8().cast<Char>();
+    try {
+      lib.piper_set_temp_dir(pathPtr);
+    } finally {
+      malloc.free(pathPtr);
+    }
+  }
+
+  /// Returns the last native error message recorded by Piper, if any.
+  static String get lastError {
+    final ptr = lib.piper_last_error();
+    if (ptr == nullptr) return '';
+    return ptr.cast<Utf8>().toDartString();
+  }
+
   /// Loads and caches the Piper voice model in native memory so subsequent
   /// [generateSpeech] calls reuse the persistent ONNX session.
   static void initModel(String path) {
@@ -54,8 +81,10 @@ class Piper {
     try {
       final result = lib.piper_init_model(pathPtr);
       if (result != 0) {
+        final err = lastError;
         throw Exception(
-          'Failed to initialize Piper model at $path (code: $result)',
+          'Failed to initialize Piper model at $path (code: $result)'
+          '${err.isNotEmpty ? ': $err' : ''}',
         );
       }
     } finally {
@@ -81,7 +110,11 @@ class Piper {
     try {
       wavFilePath = lib.piper_generate_speech(path, prompt);
       if (wavFilePath == nullptr) {
-        throw Exception('Failed to generate speech with Piper');
+        final err = lastError;
+        throw Exception(
+          'Failed to generate speech with Piper'
+          '${err.isNotEmpty ? ': $err' : ''}',
+        );
       }
 
       final outputPath = wavFilePath.cast<Utf8>().toDartString();

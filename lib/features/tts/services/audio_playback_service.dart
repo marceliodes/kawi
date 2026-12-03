@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import '../../../core/utils/logger.dart';
 import '../../reader/models/reading_anchor.dart';
 import '../models/tts_models.dart';
+import 'kokoro_model_storage.dart';
 import 'media_session_bridge.dart';
 import 'tts_isolate_worker.dart';
 import 'tts_text_normalizer.dart';
@@ -192,6 +193,9 @@ class AudioPlaybackService {
       }
     }
     unawaited(_mediaSessionBridge.initialize());
+    if (!kIsWeb && !Platform.environment.containsKey('FLUTTER_TEST')) {
+      unawaited(KokoroModelStorage().ensureEspeakData());
+    }
 
     _playerCompleteSubscription = _audioPlayer.onPlayerComplete.listen((_) {
       _onAudioPlaybackComplete();
@@ -497,6 +501,11 @@ class AudioPlaybackService {
       AppLogger.e('[AudioPlaybackService] AudioPlayer.play: $e', e, st);
       if (gen == _playbackGeneration && token == _activePlayToken) {
         _isAudioPlaying = false;
+        _isWaitingForAudio = false;
+        stateNotifier.value = stateNotifier.value.copyWith(
+          errorMessage: 'Audio playback failed: $e',
+          playbackState: TtsPlaybackState.stopped,
+        );
         stop();
       }
     }

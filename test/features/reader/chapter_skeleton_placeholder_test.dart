@@ -293,6 +293,81 @@ void main() {
     );
 
     testWidgets(
+      'promoting Text.rich to SelectableText.rich preserves exact paragraph height without line-wrap shift',
+      (tester) async {
+        final db = AppDatabase(NativeDatabase.memory());
+        addTearDown(db.close);
+
+        const sampleText =
+            'She stood at the edge of the quiet harbor wondering what to do '
+            'before the evening ferry arrived from the outer islands.';
+
+        final container = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            documentTocProvider.overrideWith(
+              (ref, path) => Future.value(const [
+                TocEntry(title: 'Chapter 1', pageIndex: 0),
+              ]),
+            ),
+            documentChapterNodesProvider.overrideWith((ref, arg) {
+              return Future.value(const [
+                ParagraphNode([TextSegment(sampleText)]),
+              ]);
+            }),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final theme = ReaderThemeTokens.fromPreset(ReaderThemePreset.paper);
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: ReaderTheme(
+              data: theme,
+              child: MaterialApp(
+                home: Scaffold(
+                  body: SizedBox(
+                    width: 360,
+                    height: 600,
+                    child: ReaderCanvas(
+                      documentId: 'doc-wrap-stable',
+                      filePath: '/test/wrap.epub',
+                      pageCount: 1,
+                      initialPageIndex: 0,
+                      initialScrollOffset: 0.0,
+                      settings: const ReaderSettings(),
+                      pageController: PageController(),
+                      onPageChanged: (_, _) {},
+                      onToggleChrome: () {},
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        expect(find.byType(SelectableText), findsNothing);
+        final textFinder = find.textContaining('what to do');
+        final initialSize = tester.getSize(textFinder);
+
+        final hover = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        await hover.addPointer(location: Offset.zero);
+        addTearDown(hover.removePointer);
+        await hover.moveTo(tester.getCenter(textFinder));
+        await tester.pump();
+
+        expect(find.byType(SelectableText), findsOneWidget);
+        final promotedSize = tester.getSize(find.byType(SelectableText));
+        expect(promotedSize.height, equals(initialSize.height));
+      },
+    );
+
+    testWidgets(
       'ReaderScreen updates top AppBar chapter subtitle via ValueListenableBuilder without rebuilding ReaderCanvas',
       (tester) async {
         final db = AppDatabase(NativeDatabase.memory());

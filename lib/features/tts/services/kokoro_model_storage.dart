@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
 import '../../../core/utils/app_data_directory.dart';
+import '../../../core/utils/logger.dart';
 
 /// Kawi-managed storage and downloader for Kokoro-82M-ONNX assets.
 ///
@@ -140,8 +141,12 @@ class KokoroModelStorage {
           Directory(outPath).createSync(recursive: true);
         }
       }
-    } catch (_) {
-      // Asset missing or invalid; phonemizer will report missing data if needed.
+    } catch (e, st) {
+      AppLogger.w(
+        '[KokoroModelStorage] Failed to extract espeak_ng_data.zip: $e',
+        e,
+        st,
+      );
     }
   }
 

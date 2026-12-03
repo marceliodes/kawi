@@ -653,6 +653,44 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
   }
 
   final Set<_EpubScopedNodeWidgetState> _activeNodeStates = {};
+  final Set<_PageContentWidgetState> _activePageStates = {};
+
+  /// Clears any active text selection, selection handles, and toolbars across
+  /// all paragraphs and PDF pages, and unfocuses the active text field.
+  void clearAllSelections() {
+    for (final state in _activeNodeStates.toList()) {
+      if (state.mounted) {
+        state.clearSelection();
+      }
+    }
+    for (final state in _activePageStates.toList()) {
+      if (state.mounted) {
+        state.clearSelection();
+      }
+    }
+    FocusManager.instance.primaryFocus?.unfocus();
+  }
+
+  void _notifySelectionActive(Object owner) {
+    for (final state in _activeNodeStates.toList()) {
+      if (!identical(state, owner) && state.mounted) {
+        state.clearSelection();
+      }
+    }
+    for (final state in _activePageStates.toList()) {
+      if (!identical(state, owner) && state.mounted) {
+        state.clearSelection();
+      }
+    }
+  }
+
+  void _registerPageState(_PageContentWidgetState state) {
+    _activePageStates.add(state);
+  }
+
+  void _unregisterPageState(_PageContentWidgetState state) {
+    _activePageStates.remove(state);
+  }
 
   void _registerNodeState(_EpubScopedNodeWidgetState state) {
     _activeNodeStates.add(state);
@@ -2806,6 +2844,85 @@ class _PageContentWidget extends ConsumerStatefulWidget {
 }
 
 class _PageContentWidgetState extends ConsumerState<_PageContentWidget> {
+  ReaderCanvasState? _parentCanvasState;
+  EditableTextState? _lastEditableTextState;
+  TextSelection? _activeSelection;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final canvas = context.findAncestorStateOfType<ReaderCanvasState>();
+    if (canvas != _parentCanvasState) {
+      _parentCanvasState?._unregisterPageState(this);
+      _parentCanvasState = canvas;
+      _parentCanvasState?._registerPageState(this);
+    }
+  }
+
+  @override
+  void dispose() {
+    _parentCanvasState?._unregisterPageState(this);
+    _parentCanvasState = null;
+    super.dispose();
+  }
+
+  EditableTextState? _findEditableTextState() {
+    EditableTextState? result;
+    void visitor(Element element) {
+      if (element is StatefulElement && element.state is EditableTextState) {
+        result = element.state as EditableTextState;
+        return;
+      }
+      element.visitChildren(visitor);
+    }
+
+    if (mounted) {
+      (context as Element).visitChildren(visitor);
+    }
+    return result;
+  }
+
+  void clearSelection({bool unfocus = true}) {
+    _activeSelection = null;
+    final editable = _lastEditableTextState ?? _findEditableTextState();
+    if (editable != null && editable.mounted) {
+      editable.hideToolbar();
+      editable.userUpdateTextEditingValue(
+        editable.textEditingValue.copyWith(
+          selection: const TextSelection.collapsed(offset: -1),
+        ),
+        SelectionChangedCause.tap,
+      );
+      if (unfocus && editable.widget.focusNode.hasFocus) {
+        editable.widget.focusNode.unfocus();
+      }
+    }
+  }
+
+  void _handlePageSelectionChanged(
+    TextSelection selection,
+    SelectionChangedCause? cause,
+  ) {
+    if (selection.isValid &&
+        !selection.isCollapsed &&
+        selection.start >= 0 &&
+        selection.end >= 0) {
+      _parentCanvasState?._notifySelectionActive(this);
+      _activeSelection = selection;
+    } else {
+      _activeSelection = null;
+      if (cause == SelectionChangedCause.tap) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          if (_activeSelection == null) {
+            clearSelection(unfocus: true);
+            _parentCanvasState?.requestFocus();
+          }
+        });
+      }
+    }
+  }
+
   void _scrollIntoMiddleThird() {
     if (!mounted || widget.isUserDesynced || widget.settings.isPaginated)
       return;
@@ -2916,7 +3033,30 @@ class _PageContentWidgetState extends ConsumerState<_PageContentWidget> {
                   ),
                 ),
 
-              if (text.isEmpty)
+              if (text.isEmpty &&
+                  content.imageBytes != null &&
+                  content.imageBytes!.isNotEmpty)
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    final canvasState = context
+                        .findAncestorStateOfType<ReaderCanvasState>();
+                    canvasState?.requestFocus();
+                    canvasState?.widget.onToggleChrome();
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: Spacing.sm),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(4),
+                      child: Image.memory(
+                        content.imageBytes!,
+                        fit: BoxFit.contain,
+                        gaplessPlayback: true,
+                      ),
+                    ),
+                  ),
+                )
+              else if (text.isEmpty)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: Spacing.lg),
                   child: Text(
@@ -2943,12 +3083,22 @@ class _PageContentWidgetState extends ConsumerState<_PageContentWidget> {
                   ),
                   textAlign: TextAlign.start,
                   onTap: () {
+                    final hadSelection =
+                        _activeSelection != null &&
+                        !_activeSelection!.isCollapsed;
+                    if (!hadSelection) {
+                      clearSelection();
+                    }
                     final canvasState = context
                         .findAncestorStateOfType<ReaderCanvasState>();
                     canvasState?.requestFocus();
-                    canvasState?.widget.onToggleChrome();
+                    if (!hadSelection) {
+                      canvasState?.widget.onToggleChrome();
+                    }
                   },
+                  onSelectionChanged: _handlePageSelectionChanged,
                   contextMenuBuilder: (context, editableTextState) {
+                    _lastEditableTextState = editableTextState;
                     return _buildReaderContextMenu(
                       context,
                       editableTextState,
@@ -3465,10 +3615,35 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
   bool _lastPointerWasSecondary = false;
   bool _isSelectableActive = false;
 
-  void _activateSelectable() {
+  void _activateSelectable({bool clearOthers = false}) {
+    if (clearOthers) {
+      _parentCanvasState?._notifySelectionActive(this);
+    }
     if (!_isSelectableActive && mounted) {
       setState(() {
         _isSelectableActive = true;
+      });
+    }
+  }
+
+  void clearSelection({bool unfocus = true}) {
+    _activeSelection = null;
+    final editable = _lastEditableTextState ?? _findEditableTextState();
+    if (editable != null && editable.mounted) {
+      editable.hideToolbar();
+      editable.userUpdateTextEditingValue(
+        editable.textEditingValue.copyWith(
+          selection: const TextSelection.collapsed(offset: -1),
+        ),
+        SelectionChangedCause.tap,
+      );
+      if (unfocus && editable.widget.focusNode.hasFocus) {
+        editable.widget.focusNode.unfocus();
+      }
+    }
+    if (widget.isContinuous && _isSelectableActive && mounted) {
+      setState(() {
+        _isSelectableActive = false;
       });
     }
   }
@@ -3546,6 +3721,7 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
         !selection.isCollapsed &&
         selection.start >= 0 &&
         selection.end >= 0) {
+      _parentCanvasState?._notifySelectionActive(this);
       _activeSelection = selection;
       final editable = _lastEditableTextState ?? _findEditableTextState();
       if (editable != null && !editable.widget.focusNode.hasFocus) {
@@ -3553,6 +3729,15 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
       }
     } else {
       _activeSelection = null;
+      if (cause == SelectionChangedCause.tap) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          if (_activeSelection == null) {
+            clearSelection(unfocus: true);
+            _parentCanvasState?.requestFocus();
+          }
+        });
+      }
     }
   }
 
@@ -3827,6 +4012,7 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
         ttsSentenceRange: isMatched ? ttsSentenceRange : null,
         ttsHighlightStyle: ttsHighlightStyle,
         onHighlightTapped: (hl) {
+          _parentCanvasState?.clearAllSelections();
           HighlightNoteDialog.show(
             context,
             selectedText: hl.highlightedText,
@@ -4046,12 +4232,16 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
       return useSelectable
           ? SelectableText.rich(
               span,
+              cursorWidth: 0.0,
               textAlign: TextAlign.start,
               strutStyle: strutStyle,
               textScaler: TextScaler.noScaling,
               onTap: () {
                 final hadSelection =
                     _activeSelection != null && !_activeSelection!.isCollapsed;
+                if (!hadSelection) {
+                  clearSelection();
+                }
                 final canvasState = context
                     .findAncestorStateOfType<ReaderCanvasState>();
                 canvasState?.requestFocus();
@@ -4062,11 +4252,14 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
               contextMenuBuilder: defaultContextMenuBuilder,
               onSelectionChanged: _handleSelectionChanged,
             )
-          : Text.rich(
-              span,
-              textAlign: TextAlign.start,
-              strutStyle: strutStyle,
-              textScaler: TextScaler.noScaling,
+          : Padding(
+              padding: const EdgeInsets.only(right: 1.0),
+              child: Text.rich(
+                span,
+                textAlign: TextAlign.start,
+                strutStyle: strutStyle,
+                textScaler: TextScaler.noScaling,
+              ),
             );
     }
 
@@ -4076,7 +4269,7 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
       onEnter: (_) => _activateSelectable(),
       child: Listener(
         onPointerDown: (event) {
-          _activateSelectable();
+          _activateSelectable(clearOthers: true);
           if (event.buttons == kSecondaryMouseButton) {
             _lastPointerWasSecondary = true;
             if (_activeSelection != null &&

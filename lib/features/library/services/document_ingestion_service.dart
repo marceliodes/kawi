@@ -349,4 +349,31 @@ class DocumentIngestionService {
     await _database.insertOrUpdateDocument(companion);
     return _database.getDocumentById(hash);
   }
+
+  /// Removes [document] and all its associated database records (progress,
+  /// shelves, bookmarks, highlights), then deletes its sandboxed book and cover
+  /// files on disk (ignoring missing files).
+  Future<void> deleteDocument(DocumentEntry document) async {
+    await _database.deleteDocumentById(document.id);
+
+    if (document.filePath.isNotEmpty) {
+      try {
+        final docFile = File(document.filePath);
+        if (docFile.existsSync()) {
+          await docFile.delete();
+        }
+      } catch (_) {}
+    }
+
+    final coverPath = document.coverPath;
+    if (coverPath != null && coverPath.isNotEmpty) {
+      try {
+        final coverFile = File(coverPath);
+        await FileImage(coverFile).evict();
+        if (coverFile.existsSync()) {
+          await coverFile.delete();
+        }
+      } catch (_) {}
+    }
+  }
 }

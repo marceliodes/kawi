@@ -89,6 +89,9 @@ struct Voice {
 // Get the path to the share directory containing espeak-ng-data
 std::filesystem::path get_share_path();
 
+// Get the path to the espeak-ng-data directory (custom override if set, else share/espeak-ng-data)
+std::filesystem::path get_espeak_data_path();
+
 // Convert a path to a heap-allocated C string
 char* get_c_str_path(std::filesystem::path datapath);
 

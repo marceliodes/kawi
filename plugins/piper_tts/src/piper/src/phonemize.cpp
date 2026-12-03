@@ -28,7 +28,7 @@ std::map<std::string, PhonemeMap> DEFAULT_PHONEME_MAP = {
 
 void phonemize_eSpeak(std::string text, eSpeakPhonemeConfig &config,
                       std::vector<std::vector<Phoneme>> &phonemes) {
-  std::filesystem::path datapath = get_share_path() / "espeak-ng-data";
+  std::filesystem::path datapath = get_espeak_data_path();
   const std::string datapathStr = datapath.string();
 
   int init_result = espeak_Initialize(AUDIO_OUTPUT_SYNCHRONOUS,

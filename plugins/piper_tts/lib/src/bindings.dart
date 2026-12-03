@@ -68,4 +68,38 @@ class piper_tts {
           'piper_free_string');
   late final _piper_free_string =
       _piper_free_stringPtr.asFunction<void Function(ffi.Pointer<ffi.Char>)>();
+
+  void piper_set_espeak_data_path(
+    ffi.Pointer<ffi.Char> path,
+  ) {
+    _piper_set_espeak_data_path(path);
+  }
+
+  late final _piper_set_espeak_data_pathPtr =
+      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Char>)>>(
+          'piper_set_espeak_data_path');
+  late final _piper_set_espeak_data_path = _piper_set_espeak_data_pathPtr
+      .asFunction<void Function(ffi.Pointer<ffi.Char>)>();
+
+  void piper_set_temp_dir(
+    ffi.Pointer<ffi.Char> path,
+  ) {
+    _piper_set_temp_dir(path);
+  }
+
+  late final _piper_set_temp_dirPtr =
+      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Char>)>>(
+          'piper_set_temp_dir');
+  late final _piper_set_temp_dir = _piper_set_temp_dirPtr
+      .asFunction<void Function(ffi.Pointer<ffi.Char>)>();
+
+  ffi.Pointer<ffi.Char> piper_last_error() {
+    return _piper_last_error();
+  }
+
+  late final _piper_last_errorPtr =
+      _lookup<ffi.NativeFunction<ffi.Pointer<ffi.Char> Function()>>(
+          'piper_last_error');
+  late final _piper_last_error =
+      _piper_last_errorPtr.asFunction<ffi.Pointer<ffi.Char> Function()>();
 }

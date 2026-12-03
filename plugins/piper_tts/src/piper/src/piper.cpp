@@ -38,6 +38,9 @@ namespace {
 std::mutex g_session_mutex;
 std::unique_ptr<piper::Voice> g_voice;
 std::string g_loaded_model_path;
+std::string g_espeak_data_path;
+std::string g_temp_dir;
+std::string g_last_error;
 std::atomic<uint64_t> g_wav_counter{0};
 
 std::string resolve_model_path(const char* modelPath) {
@@ -90,16 +93,21 @@ extern "C" {
 
 EXPORT int piper_init_model(const char* modelPath) {
   if (modelPath == nullptr || modelPath[0] == '\0') {
+    std::lock_guard<std::mutex> lock(g_session_mutex);
+    g_last_error = "Model path is null or empty";
     return -1;
   }
   try {
     std::lock_guard<std::mutex> lock(g_session_mutex);
+    g_last_error.clear();
     ensure_voice_loaded_locked(std::string(modelPath));
     return 0;
   } catch (const std::exception& e) {
+    g_last_error = e.what();
     fprintf(stderr, "piper_init_model failed: %s\n", e.what());
     return -1;
   } catch (...) {
+    g_last_error = "Unknown native error in piper_init_model";
     fprintf(stderr, "piper_init_model failed with unknown error\n");
     return -1;
   }
@@ -116,11 +124,14 @@ EXPORT void piper_clear_model(void) {
 
 EXPORT char* piper_generate_speech(const char* modelPath, const char* prompt) {
   if (prompt == nullptr) {
+    std::lock_guard<std::mutex> lock(g_session_mutex);
+    g_last_error = "Prompt is null";
     return nullptr;
   }
 
   try {
     std::lock_guard<std::mutex> lock(g_session_mutex);
+    g_last_error.clear();
     const std::string model_path = resolve_model_path(modelPath);
     ensure_voice_loaded_locked(model_path);
 
@@ -133,8 +144,13 @@ EXPORT char* piper_generate_speech(const char* modelPath, const char* prompt) {
     const uint64_t seq =
         g_wav_counter.fetch_add(1, std::memory_order_relaxed);
 
+    const std::filesystem::path temp_base =
+        !g_temp_dir.empty() ? std::filesystem::path(g_temp_dir)
+                            : std::filesystem::temp_directory_path();
+    std::error_code dir_ec;
+    std::filesystem::create_directories(temp_base, dir_ec);
     const std::filesystem::path output_path =
-        std::filesystem::temp_directory_path() /
+        temp_base /
         ("piper_output_" + std::to_string(millis) + "_" + std::to_string(seq) +
          ".wav");
 
@@ -151,9 +167,11 @@ EXPORT char* piper_generate_speech(const char* modelPath, const char* prompt) {
 
     return dup_c_string(output_path.string());
   } catch (const std::exception& e) {
+    g_last_error = e.what();
     fprintf(stderr, "piper_generate_speech failed: %s\n", e.what());
     return nullptr;
   } catch (...) {
+    g_last_error = "Unknown native error in piper_generate_speech";
     fprintf(stderr, "piper_generate_speech failed with unknown error\n");
     return nullptr;
   }
@@ -161,6 +179,20 @@ EXPORT char* piper_generate_speech(const char* modelPath, const char* prompt) {
 
 EXPORT void piper_free_string(char* str) {
   std::free(str);
+}
+
+EXPORT void piper_set_espeak_data_path(const char* path) {
+  std::lock_guard<std::mutex> lock(g_session_mutex);
+  g_espeak_data_path = (path != nullptr) ? std::string(path) : std::string();
+}
+
+EXPORT void piper_set_temp_dir(const char* path) {
+  std::lock_guard<std::mutex> lock(g_session_mutex);
+  g_temp_dir = (path != nullptr) ? std::string(path) : std::string();
+}
+
+EXPORT const char* piper_last_error(void) {
+  return g_last_error.c_str();
 }
 
 } // extern "C"
@@ -226,6 +258,17 @@ std::filesystem::path get_share_path() {
   }
 
   throw std::runtime_error("Failed to find espeak-ng-data directory");
+}
+
+std::filesystem::path get_espeak_data_path() {
+  if (!g_espeak_data_path.empty()) {
+    std::error_code ec;
+    std::filesystem::path custom(g_espeak_data_path);
+    if (std::filesystem::exists(custom, ec)) {
+      return custom;
+    }
+  }
+  return get_share_path() / "espeak-ng-data";
 }
 
 char* get_c_str_path(std::filesystem::path datapath) {

@@ -22,6 +22,7 @@ class BookCard extends ConsumerStatefulWidget {
     required this.document,
     this.onTap,
     this.onRemoveFromShelf,
+    this.onDeleteFromLibrary,
     this.shelfName,
     super.key,
   });
@@ -29,6 +30,7 @@ class BookCard extends ConsumerStatefulWidget {
   final DocumentEntry document;
   final VoidCallback? onTap;
   final VoidCallback? onRemoveFromShelf;
+  final VoidCallback? onDeleteFromLibrary;
   final String? shelfName;
 
   @override
@@ -132,6 +134,8 @@ class _BookCardState extends ConsumerState<BookCard> {
     }
 
     final showCoverImage = hasCoverFile && !isCoverBlack;
+    final hasMenuActions =
+        widget.onRemoveFromShelf != null || widget.onDeleteFromLibrary != null;
 
     return Material(
       color: Colors.transparent,
@@ -140,9 +144,17 @@ class _BookCardState extends ConsumerState<BookCard> {
         borderRadius: BorderRadius.circular(Radii.md),
         hoverColor: theme.hoverOverlay,
         onTap: widget.onTap,
-        onSecondaryTapUp: widget.onRemoveFromShelf != null
+        onSecondaryTapUp: hasMenuActions
             ? (details) =>
                   _showContextMenu(context, details.globalPosition, theme)
+            : null,
+        onLongPress: hasMenuActions
+            ? () {
+                final box = context.findRenderObject() as RenderBox?;
+                if (box == null || !box.hasSize) return;
+                final center = box.localToGlobal(box.size.center(Offset.zero));
+                _showContextMenu(context, center, theme);
+              }
             : null,
         child: Padding(
           padding: const EdgeInsets.all(Spacing.xs),
@@ -198,12 +210,13 @@ class _BookCardState extends ConsumerState<BookCard> {
                         ),
                       ),
                     ),
-                    if (widget.onRemoveFromShelf != null)
+                    if (hasMenuActions)
                       Positioned(
                         top: Spacing.xxs,
                         right: Spacing.xxs,
                         child: _CardMenuButton(
-                          onRemoveFromShelf: widget.onRemoveFromShelf!,
+                          onRemoveFromShelf: widget.onRemoveFromShelf,
+                          onDeleteFromLibrary: widget.onDeleteFromLibrary,
                           shelfName: widget.shelfName,
                         ),
                       ),
@@ -331,41 +344,70 @@ class _BookCardState extends ConsumerState<BookCard> {
         side: BorderSide(color: theme.borderSubtle),
       ),
       items: [
-        PopupMenuItem<String>(
-          value: 'remove',
-          child: Row(
-            children: [
-              const PhosphorIcon(
-                PhosphorIconsLight.folderMinus,
-                size: 16,
-                color: Colors.redAccent,
-              ),
-              const SizedBox(width: Spacing.xs),
-              Text(
-                widget.shelfName != null
-                    ? 'Remove from ${widget.shelfName}'
-                    : 'Remove from Shelf',
-                style: AppTypography.body.copyWith(
+        if (widget.onRemoveFromShelf != null)
+          PopupMenuItem<String>(
+            value: 'remove_shelf',
+            child: Row(
+              children: [
+                const PhosphorIcon(
+                  PhosphorIconsLight.folderMinus,
+                  size: 16,
                   color: Colors.redAccent,
-                  fontSize: 13,
                 ),
-              ),
-            ],
+                const SizedBox(width: Spacing.xs),
+                Text(
+                  widget.shelfName != null
+                      ? 'Remove from ${widget.shelfName}'
+                      : 'Remove from Shelf',
+                  style: AppTypography.body.copyWith(
+                    color: Colors.redAccent,
+                    fontSize: 13,
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
+        if (widget.onDeleteFromLibrary != null)
+          PopupMenuItem<String>(
+            value: 'delete_library',
+            child: Row(
+              children: [
+                const PhosphorIcon(
+                  PhosphorIconsLight.trash,
+                  size: 16,
+                  color: Colors.redAccent,
+                ),
+                const SizedBox(width: Spacing.xs),
+                Text(
+                  'Remove from Library',
+                  style: AppTypography.body.copyWith(
+                    color: Colors.redAccent,
+                    fontSize: 13,
+                  ),
+                ),
+              ],
+            ),
+          ),
       ],
     ).then((value) {
-      if (value == 'remove') {
+      if (value == 'remove_shelf') {
         widget.onRemoveFromShelf?.call();
+      } else if (value == 'delete_library') {
+        widget.onDeleteFromLibrary?.call();
       }
     });
   }
 }
 
 class _CardMenuButton extends StatelessWidget {
-  const _CardMenuButton({required this.onRemoveFromShelf, this.shelfName});
+  const _CardMenuButton({
+    this.onRemoveFromShelf,
+    this.onDeleteFromLibrary,
+    this.shelfName,
+  });
 
-  final VoidCallback onRemoveFromShelf;
+  final VoidCallback? onRemoveFromShelf;
+  final VoidCallback? onDeleteFromLibrary;
   final String? shelfName;
 
   @override
@@ -393,33 +435,57 @@ class _CardMenuButton extends StatelessWidget {
           side: BorderSide(color: theme.borderSubtle),
         ),
         onSelected: (val) {
-          if (val == 'remove') {
-            onRemoveFromShelf();
+          if (val == 'remove_shelf') {
+            onRemoveFromShelf?.call();
+          } else if (val == 'delete_library') {
+            onDeleteFromLibrary?.call();
           }
         },
         itemBuilder: (context) => [
-          PopupMenuItem<String>(
-            value: 'remove',
-            child: Row(
-              children: [
-                const PhosphorIcon(
-                  PhosphorIconsLight.folderMinus,
-                  size: 16,
-                  color: Colors.redAccent,
-                ),
-                const SizedBox(width: Spacing.xs),
-                Text(
-                  shelfName != null
-                      ? 'Remove from $shelfName'
-                      : 'Remove from Shelf',
-                  style: AppTypography.body.copyWith(
+          if (onRemoveFromShelf != null)
+            PopupMenuItem<String>(
+              value: 'remove_shelf',
+              child: Row(
+                children: [
+                  const PhosphorIcon(
+                    PhosphorIconsLight.folderMinus,
+                    size: 16,
                     color: Colors.redAccent,
-                    fontSize: 13,
                   ),
-                ),
-              ],
+                  const SizedBox(width: Spacing.xs),
+                  Text(
+                    shelfName != null
+                        ? 'Remove from $shelfName'
+                        : 'Remove from Shelf',
+                    style: AppTypography.body.copyWith(
+                      color: Colors.redAccent,
+                      fontSize: 13,
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
+          if (onDeleteFromLibrary != null)
+            PopupMenuItem<String>(
+              value: 'delete_library',
+              child: Row(
+                children: [
+                  const PhosphorIcon(
+                    PhosphorIconsLight.trash,
+                    size: 16,
+                    color: Colors.redAccent,
+                  ),
+                  const SizedBox(width: Spacing.xs),
+                  Text(
+                    'Remove from Library',
+                    style: AppTypography.body.copyWith(
+                      color: Colors.redAccent,
+                      fontSize: 13,
+                    ),
+                  ),
+                ],
+              ),
+            ),
         ],
       ),
     );

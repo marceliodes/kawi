@@ -119,6 +119,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
   String _voiceStyle = 'Default';
   String? _modelPath;
   String? _resolvedModelPath;
+  RootIsolateToken? _rootIsolateToken;
   PiperEngineBridge? _fallbackPiperBridge;
 
   /// Exposed for diagnostics and testing.
@@ -223,6 +224,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
   }) async {
     _voiceStyle = voice.voiceStyle ?? 'Default';
     _modelPath = voice.localPath;
+    _rootIsolateToken = rootIsolateToken;
 
     if (rootIsolateToken != null) {
       try {
@@ -336,6 +338,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
               name: 'Piper Fallback',
               engineType: TtsEngineType.piper,
             ),
+            rootIsolateToken: _rootIsolateToken,
           );
           await _fallbackPiperBridge!.speak(
             text,
@@ -351,10 +354,14 @@ class KokoroEngineBridge implements TtsEngineBridge {
           debugPrint(
             '[KokoroEngineBridge] Piper fallback synthesis failed: $piperErr',
           );
+          _isSpeaking = false;
+          rethrow;
         }
       }
     } else {
       debugPrint('[KokoroEngineBridge] Kokoro model file not ready.');
+      _isSpeaking = false;
+      throw StateError('Kokoro model file not found or incomplete.');
     }
 
     if (!_isSpeaking || isCancelled?.call() == true) return;
@@ -368,6 +375,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
       debugPrint(
         '[KokoroEngineBridge] No audio synthesized for sentence. Playback stopped.',
       );
+      throw StateError('Kokoro synthesis produced no audio.');
     }
   }
 
@@ -754,6 +762,50 @@ class PiperEngineBridge implements TtsEngineBridge {
   }
 
   static bool _nativeLibsLoaded = false;
+  static bool _runtimePathsConfigured = false;
+
+  Future<void> _configurePiperRuntimePaths() async {
+    if (_runtimePathsConfigured) return;
+
+    var hasEspeakData = false;
+    final storage = KokoroModelStorage();
+    await storage.ensureEspeakData();
+    final base = storage.kokoroBaseDir;
+    if (base.isNotEmpty) {
+      final espeakDir = Directory(p.join(base, 'espeak-ng-data'));
+      final phontabFile = File(p.join(espeakDir.path, 'phontab'));
+      if (espeakDir.existsSync() && phontabFile.existsSync()) {
+        Piper.setEspeakDataPath(espeakDir.path);
+        hasEspeakData = true;
+        AppLogger.d(
+          '>>> [PIPER BRIDGE] Configured espeak-ng-data path: ${espeakDir.path} <<<',
+        );
+      }
+    }
+
+    if (!hasEspeakData && Platform.isAndroid) {
+      throw StateError(
+        'espeak-ng-data not found at ${p.join(base, 'espeak-ng-data')}. '
+        'Asset extraction may have failed.',
+      );
+    }
+
+    Directory tempDir;
+    try {
+      tempDir = await getTemporaryDirectory();
+    } catch (_) {
+      tempDir = Directory.systemTemp;
+    }
+    if (!tempDir.existsSync()) {
+      tempDir.createSync(recursive: true);
+    }
+    Piper.setTempDir(tempDir.path);
+    AppLogger.d(
+      '>>> [PIPER BRIDGE] Configured Piper temp dir: ${tempDir.path} <<<',
+    );
+
+    _runtimePathsConfigured = true;
+  }
 
   static void _ensureNativeLibrariesLoaded() {
     if (_nativeLibsLoaded) return;
@@ -830,6 +882,13 @@ class PiperEngineBridge implements TtsEngineBridge {
     required TtsVoiceModel voice,
     RootIsolateToken? rootIsolateToken,
   }) async {
+    if (rootIsolateToken != null) {
+      try {
+        BackgroundIsolateBinaryMessenger.ensureInitialized(rootIsolateToken);
+      } catch (_) {
+        // May already be initialized in this isolate
+      }
+    }
     _ensureNativeLibrariesLoaded();
     _activeVoiceId = voice.id;
     _modelPath = voice.localPath;
@@ -838,6 +897,7 @@ class PiperEngineBridge implements TtsEngineBridge {
       if (_resolvedModelPath != null &&
           _resolvedModelPath!.isNotEmpty &&
           File(_resolvedModelPath!).existsSync()) {
+        await _configurePiperRuntimePaths();
         Piper.modelPath = _resolvedModelPath!;
         Piper.initModel(_resolvedModelPath!);
         AppLogger.d(
@@ -895,6 +955,7 @@ class PiperEngineBridge implements TtsEngineBridge {
 
     if (modelPath != null && File(modelPath).existsSync()) {
       try {
+        await _configurePiperRuntimePaths();
         Piper.modelPath = modelPath;
         AppLogger.d(
           '>>> [PIPER BRIDGE] Starting Piper speech generation with in-memory model session: $modelPath <<<',
@@ -926,6 +987,9 @@ class PiperEngineBridge implements TtsEngineBridge {
               return;
             }
           }
+          if (!_isSpeaking || isCancelled?.call() == true) {
+            return;
+          }
         } finally {
           try {
             if (file.existsSync()) {
@@ -934,21 +998,26 @@ class PiperEngineBridge implements TtsEngineBridge {
           } catch (_) {}
         }
       } catch (e, st) {
+        _isSpeaking = false;
         AppLogger.e(
           '>>> [PIPER BRIDGE] ERROR in Piper synthesis: $e\n$st <<<',
           e,
           st,
         );
+        rethrow;
       }
     } else {
+      _isSpeaking = false;
       AppLogger.w(
         '>>> [PIPER BRIDGE] Piper model file not found at: $modelPath <<<',
       );
+      throw StateError('Piper model file not found at: $modelPath');
     }
 
-    // If no audio was generated, do not advance sentences on a fallback timer
+    // If no audio was generated, surface an error instead of hanging indefinitely.
     _isSpeaking = false;
     AppLogger.w('[PiperEngineBridge] Piper generation produced no audio.');
+    throw StateError('Piper generation produced no audio.');
   }
 
   @override

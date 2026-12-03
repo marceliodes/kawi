@@ -27,6 +27,18 @@ EXPORT char* piper_generate_speech(const char* modelPath, const char* prompt);
 // Frees a string allocated by piper_generate_speech().
 EXPORT void piper_free_string(char* str);
 
+// Configures an explicit filesystem path to the espeak-ng-data directory.
+// Useful on Android/mobile where espeak-ng-data is extracted at runtime.
+EXPORT void piper_set_espeak_data_path(const char* path);
+
+// Configures an explicit writable temporary directory for generated WAV files.
+// Useful on Android where std::filesystem::temp_directory_path() may not be writable.
+EXPORT void piper_set_temp_dir(const char* path);
+
+// Returns a pointer to the last error message recorded by Piper (or empty string).
+// The returned pointer is owned by Piper and valid until the next Piper call.
+EXPORT const char* piper_last_error(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -122,6 +122,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   final ValueNotifier<String?> _chapterTitleNotifier = ValueNotifier<String?>(
     null,
   );
+  final ValueNotifier<int> _ttsBarCollapseTrigger = ValueNotifier<int>(0);
 
   int _currentPageIndexInChapter = 0;
   List<PageChunk> _currentChapterPages = const [];
@@ -410,6 +411,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     _pageController.dispose();
     _activeChapterIndexNotifier.dispose();
     _chapterTitleNotifier.dispose();
+    _ttsBarCollapseTrigger.dispose();
     _searchNotifier.clearSearch();
     super.dispose();
   }
@@ -743,6 +745,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     NavigationDrawerTab initialTab = NavigationDrawerTab.contents,
     bool autoFocusSearch = false,
   }) {
+    _canvasKey.currentState?.clearAllSelections();
     setState(() {
       _drawerInitialTab = initialTab;
       _drawerAutoFocusSearch = autoFocusSearch;
@@ -895,6 +898,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   }
 
   Future<void> _openSettingsModal([int initialTab = 0]) async {
+    _canvasKey.currentState?.clearAllSelections();
     await ReaderSettingsModal.show(
       context,
       initialTab: initialTab,
@@ -1381,6 +1385,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       );
     } catch (e, st) {
       AppLogger.e('Error starting TTS: $e', e, st);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('TTS failed to start: $e'),
+            duration: const Duration(seconds: 6),
+          ),
+        );
+      }
     }
   }
 
@@ -1456,6 +1468,22 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           !_isUserDesyncedFromTts &&
           next.activeChapterIndex != _currentChapterIndex) {
         _navigateToPage(next.activeChapterIndex);
+      }
+    });
+
+    ref.listen<String?>(ttsStateProvider.select((s) => s.errorMessage), (
+      previous,
+      next,
+    ) {
+      if (next != null && next.isNotEmpty && next != previous && mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(next),
+              duration: const Duration(seconds: 6),
+            ),
+          );
       }
     });
 
@@ -1653,11 +1681,20 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
                     // Main Reading Canvas
                     Positioned.fill(
-                      child: KeyedSubtree(
-                        key: ValueKey(
-                          '${widget.document.id}_${isEpub ? (settings.isPaginated ? "paginated" : "continuous") : "pdf"}',
-                        ),
-                        child: ReaderCanvas(
+                      child: NotificationListener<ScrollNotification>(
+                        onNotification: (notification) {
+                          if (isTtsPlaying &&
+                              notification is ScrollStartNotification &&
+                              notification.dragDetails != null) {
+                            _ttsBarCollapseTrigger.value++;
+                          }
+                          return false;
+                        },
+                        child: KeyedSubtree(
+                          key: ValueKey(
+                            '${widget.document.id}_${isEpub ? (settings.isPaginated ? "paginated" : "continuous") : "pdf"}',
+                          ),
+                          child: ReaderCanvas(
                           key: _canvasKey,
                           documentId: widget.document.id,
                           filePath: widget.document.filePath,
@@ -1726,6 +1763,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                           },
                         ),
                       ),
+                    ),
                     ),
 
                     // Auto-hiding Top Navigation Bar
@@ -1820,6 +1858,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                         child: Center(
                           child: TtsControlBar(
                             onPlay: _startTts,
+                            collapseTrigger: _ttsBarCollapseTrigger,
                             onClose: () {
                               setState(() => _isTtsBarVisible = false);
                             },
