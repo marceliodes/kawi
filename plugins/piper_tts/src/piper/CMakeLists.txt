@@ -280,6 +280,16 @@ if(NOT DEFINED ESPEAK_NG_DIR)
     )
     set(PIPER_ESPEAK_LIBRARIES ${PIPER_ESPEAK_LIB} ${PIPER_UCD_LIB})
   else()
+    if(MSVC)
+      set(_ESPEAK_MSVC_COMPAT_H "${CMAKE_CURRENT_BINARY_DIR}/espeak_msvc_compat.h")
+      file(WRITE "${_ESPEAK_MSVC_COMPAT_H}"
+        "#ifndef __has_include_next\n#define __has_include_next(header) 0\n#endif\n")
+      set(_ESPEAK_C_FLAGS "/FI${_ESPEAK_MSVC_COMPAT_H}")
+      set(_ESPEAK_CXX_FLAGS "/FI${_ESPEAK_MSVC_COMPAT_H}")
+    else()
+      set(_ESPEAK_C_FLAGS "-D_FILE_OFFSET_BITS=64 -fPIC -std=gnu17")
+      set(_ESPEAK_CXX_FLAGS "-fPIC")
+    endif()
     ExternalProject_Add(
       espeak_ng_external
       PREFIX "${CMAKE_CURRENT_BINARY_DIR}/e"
@@ -296,8 +306,8 @@ if(NOT DEFINED ESPEAK_NG_DIR)
         -DUSE_SPEECHPLAYER:BOOL=OFF
         -DEXTRA_cmn:BOOL=ON
         -DEXTRA_ru:BOOL=ON
-        "-DCMAKE_C_FLAGS=-D_FILE_OFFSET_BITS=64 -fPIC -std=gnu17"
-        -DCMAKE_CXX_FLAGS=-fPIC
+        "-DCMAKE_C_FLAGS=${_ESPEAK_C_FLAGS}"
+        "-DCMAKE_CXX_FLAGS=${_ESPEAK_CXX_FLAGS}"
         -DCMAKE_POSITION_INDEPENDENT_CODE=ON
     )
     set(PIPER_ESPEAK_LIBRARIES espeak-ng)
