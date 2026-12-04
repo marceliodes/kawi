@@ -11,38 +11,22 @@
     <a href="https://kawi.marcelio.web.id">Website</a> •
     <a href="#features">Features</a> •
     <a href="#platform-support">Platform Support</a> •
-    <a href="#building-from-source-linux">Build from Source</a> •
+    <a href="#building-from-source">Build from Source</a> •
     <a href="LICENSE">GNU AGPLv3</a>
   </p>
 </div>
 
 ---
 
-Kawi is a distraction-free, cross-platform document reader built with Flutter and native C/C++ engines. Everything runs locally on your machine—zero cloud accounts, zero telemetry, and decoupled reading/audio states so you can read, highlight, or browse your library without interrupting speech playback.
+Kawi is a distraction-free, cross-platform document reader designed for quiet focus. Everything runs locally on your machine—zero cloud accounts, zero telemetry, and decoupled reading and audio playback so you can browse, highlight, or turn pages without interrupting speech.
 
 ## Features
 
-- **Native Document Engines**
-  - **Reflowable EPUB:** Pure-Dart semantic AST engine (`epubx` + `package:html`) with lazy background-isolate chapter parsing, chapter drop caps, and dedicated standalone image pages.
-  - **Fixed-Layout PDF:** Native C FFI integration with `libmupdf` (1.24.10) for metadata, cover rendering, table of contents, and text extraction.
-- **Dual Reading Modes**
-  - **Paginated Mode:** Instant viewport slicing via `TextPainter`, keyboard/gesture page turns, and chapter-scoped progress.
-  - **Continuous Scroll Mode:** Smooth vertical flow with seamless multi-chapter chaining and skeleton shimmer placeholders.
-  - **Anchor Stability:** Switching fonts, margins, column width, or reading modes preserves your exact position via canonical `ReadingAnchor` coordinates.
-- **Offline Neural Text-to-Speech (TTS)**
-  - **Dual Local Engines:** **Piper** (VITS via vendored `plugins/piper_tts`) and **Kokoro 82M INT8** (via `flutter_kokoro_tts` + vendored `plugins/flutter_onnxruntime`), sharing **ONNX Runtime 1.18.1**.
-  - **Background Isolate Pipeline:** Phonemization (`espeak-ng`) and neural inference run in a dedicated worker isolate with CPU-aware thread sizing and adaptive lookahead pre-buffering.
-  - **Playback & Sync Controls:** Downloadable local Voice Manager, adjustable speech rate (`0.5x`–`2.5x`) and pitch (`0.5x`–`1.5x`), sentence-level highlighting (`Background` or `Underline`), auto-advance pages, *"Play from here"* text selection action, and an auto-collapsing floating control pill.
-- **Library & Study Tools**
-  - Local SQLite persistence via Drift (`documents`, `reading_progress`, `shelves`, `bookmarks`, `highlights`, `app_settings`).
-  - Drag-and-drop and system file-picker import with Typeset Book Jacket fallback covers and custom shelves.
-  - Persistent multi-color highlights (`Amber`, `Mint`, `Sky`, `Coral`, `Underline`) with notes and Obsidian/Logseq/Notion-compatible **Markdown annotation export**.
-  - Bookmarks and isolate-backed full-text in-book EPUB search.
-- **Typography, Themes & Desktop Polish**
-  - **6 Curated Themes:** `Paper`, `Cupertino Light`, `Gruvbox Light`, `Gruvbox Dark`, `Cupertino Dark`, and `OLED Black`.
-  - **3 Bundled SIL OFL Fonts:** `Literata`, `Inter`, and `Atkinson Hyperlegible`.
-  - **Unified Settings Modal:** `Display`, `Audio`, and `About` tabs with runtime diagnostics and license attributions.
-  - **Linux DE/WM Integration:** Automatically uses a GTK `HeaderBar` on GNOME (X11 & Wayland), native title bars on other floating DEs (KDE, Cinnamon, XFCE), and decoration-free windows on tiling WMs (Hyprland, Sway, i3).
+- **Clean, Distraction-Free Reading:** Crisp typography and smooth paginated or continuous-scroll layouts for both EPUB and PDF books, keeping your exact reading place when you resize the window or adjust layout settings.
+- **Offline Neural Text-to-Speech:** Natural-sounding voices (Piper & Kokoro) that read aloud completely offline with live sentence highlighting, adjustable speed and pitch, *"Play from here"* text selection, and an auto-collapsing control bar.
+- **Personal Library & Reading Tracking:** Organize books into custom shelves, import via drag-and-drop or file picker, track reading progress across sessions, and search text and metadata in seconds.
+- **Highlights, Notes & Bookmarks:** Mark passages in multiple colors, attach notes, save bookmarks, and export annotations directly to Markdown (ready for Obsidian, Logseq, and Notion).
+- **Reading Customization:** Adjust curated themes (Paper, Cupertino Light/Dark, Gruvbox Light/Dark, OLED Black), bundled fonts (Literata, Inter, Atkinson Hyperlegible), line spacing, and margins to fit your eyes.
 
 ## Platform Support
 
@@ -53,9 +37,11 @@ Kawi is a distraction-free, cross-platform document reader built with Flutter an
 | **Windows (x64)** | Experimental | CI-built `mupdf.dll` and portable `.zip` release; Inno Setup `.exe` installer deferred. |
 | **macOS (Universal)** | Deferred | Runner, `flutter_onnxruntime`, and FFI loader scaffolding present; CI builds and `.dmg` packaging deferred post-v0.9.0. |
 
-## Building from Source (Linux)
+## Building from Source
 
-### 1. System Dependencies
+### Linux
+
+#### 1. System Dependencies
 
 Install the Flutter SDK (Dart `^3.13.4`; tested with Flutter `3.50.1`), C/C++ build tools, GTK/audio dependencies, `espeak-ng`, and `xdg-utils`:
 
@@ -77,7 +63,7 @@ sudo pacman -S --needed \
   espeak-ng xdg-utils autoconf automake libtool
 ```
 
-### 2. Shared ONNX Runtime (1.18.1)
+#### 2. Shared ONNX Runtime (1.18.1)
 
 Both `plugins/flutter_onnxruntime` and `plugins/piper_tts` share **ONNX Runtime 1.18.1** (`libonnxruntime.so.1.18.1`). Because the vendored binary directory is gitignored, download and extract Microsoft's Linux x64 release into `plugins/flutter_onnxruntime/linux/onnxruntime/`:
 
@@ -92,7 +78,7 @@ rm /tmp/onnxruntime-linux-x64-1.18.1.tgz
 
 > **Note:** `plugins/piper_tts` will also fall back to a system-installed `onnxruntime` package if present, though using the vendored `1.18.1` archive above ensures version parity with Kokoro and Piper.
 
-### 3. Build, Test & Run
+#### 3. Build, Test & Run
 
 ```bash
 # Install Dart/Flutter dependencies
@@ -111,7 +97,7 @@ flutter build linux --release
 
 The standalone release bundle is output to `build/linux/x64/release/bundle/`.
 
-### 4. Optional: Desktop Entry & Icons (Linux)
+#### 4. Optional: Desktop Entry & Icons (Linux)
 
 Desktop integration assets live in `linux/packaging/`:
 
@@ -127,6 +113,61 @@ install -Dm644 linux/packaging/icons/kawi-icon.svg \
 ```
 
 *(Ensure `kawi` from `build/linux/x64/release/bundle/kawi` is on your `PATH`, or update `Exec=` in the installed `.desktop` file to point to the bundle executable.)*
+
+### Windows (Experimental)
+
+#### 1. Prerequisites
+
+- **Visual Studio 2022 or 2026** with the **Desktop development with C++** workload (MSVC x64 toolset)
+- **Git** and **CMake** (included with Visual Studio or installed separately)
+- **Flutter SDK** (`stable` channel, Dart `^3.13.4`; tested with Flutter `3.50.1`)
+
+#### 2. Prebuilt MuPDF Library
+
+From an **x64 Native Tools Command Prompt** (or a PowerShell session initialized with MSVC x64 tools), run the Windows MuPDF build script to compile `native/prebuilt/windows/x64/mupdf.dll`:
+
+```powershell
+./scripts/build_mupdf_windows.ps1
+```
+
+*(Alternatively, place your prebuilt `mupdf.dll` in `native/prebuilt/windows/x64/mupdf.dll` and matching headers under `native/include/mupdf/`.)*
+
+#### 3. Build the Executable
+
+```powershell
+flutter pub get
+flutter build windows --release
+```
+
+#### 4. Running & Portable Packaging
+
+The release executable is output to:
+
+```text
+build\windows\x64\runner\Release\kawi.exe
+```
+
+For portable use or distribution, ensure the required runtime DLLs (`mupdf.dll`, `onnxruntime.dll`, `piper.dll`, `espeak-ng.dll`, plus the MSVC runtime DLLs if targeting machines without Visual Studio) and the `share\espeak-ng-data` directory are located in the same folder as `kawi.exe`.
+
+### Android (ARM64)
+
+#### 1. Prerequisites
+
+- **Java 17**, **Android SDK**, and **Android NDK** (e.g., `ndk;27.0.12077973` with `ANDROID_NDK_HOME` exported)
+- **Flutter SDK** (`stable` channel)
+
+#### 2. Build Native MuPDF & Release APK
+
+```bash
+# Cross-compile libmupdf.so for arm64-v8a
+./scripts/build_mupdf_android.sh
+
+# Build the release APK
+flutter pub get
+flutter build apk --release --target-platform android-arm64
+```
+
+The compiled APK is output to `build/app/outputs/flutter-apk/app-release.apk`.
 
 ## License & Credits
 
