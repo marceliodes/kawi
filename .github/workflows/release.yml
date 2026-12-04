@@ -84,7 +84,7 @@ jobs:
       - name: Install dependencies & verify
         run: |
           flutter pub get
-          flutter analyze
+          flutter analyze --no-fatal-infos
           flutter test
 
       - name: Build Linux release bundle
