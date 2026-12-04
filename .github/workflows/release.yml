@@ -305,6 +305,20 @@ jobs:
             Copy-Item $MuPdfDll "$ReleaseDir\mupdf.dll" -Force
           }
 
+          # Fallback copy for espeak-ng DLLs and espeak-ng-data if not already staged
+          if (-not (Test-Path "$ReleaseDir\espeak-ng.dll")) {
+            Get-ChildItem "build\windows\x64\plugins\piper_tts" -Recurse -Filter "*.dll" -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -like "*espeak*" } |
+              ForEach-Object { Copy-Item $_.FullName $ReleaseDir -Force }
+          }
+          if (-not (Test-Path "$ReleaseDir\share\espeak-ng-data")) {
+            $EspeakData = Get-ChildItem "build\windows\x64\plugins\piper_tts" -Recurse -Directory -Filter "espeak-ng-data" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($EspeakData) {
+              New-Item -ItemType Directory -Force -Path "$ReleaseDir\share" | Out-Null
+              Copy-Item $EspeakData.FullName "$ReleaseDir\share\espeak-ng-data" -Recurse -Force
+            }
+          }
+
           # Bundle VC++ Redistributable runtime DLLs if available
           $RedistRoot = "${env:VCToolsRedistDir}x64\Microsoft.VC143.CRT"
           if (-not (Test-Path $RedistRoot)) {

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:isolate';
 
 import 'package:audioplayers/audioplayers.dart';
@@ -10,6 +11,12 @@ import 'package:kawi/features/tts/services/audio_playback_service.dart';
 import 'package:kawi/features/tts/services/media_session_bridge.dart';
 import 'package:kawi/features/tts/services/tts_engine_bridge.dart';
 import 'package:kawi/features/tts/services/tts_isolate_worker.dart';
+
+File _slowBridgeLockFile() =>
+    File('${Directory.systemTemp.path}/kawi_tts_underrun_lock_$pid');
+
+File _slowBridgeEnteredFile() =>
+    File('${Directory.systemTemp.path}/kawi_tts_underrun_entered_$pid');
 
 class _SlowSecondSentenceBridge extends MockTtsEngineBridge {
   @override
@@ -23,7 +30,18 @@ class _SlowSecondSentenceBridge extends MockTtsEngineBridge {
     AudioBytesCallback? onAudioBytes,
   }) async {
     if (text.contains('Sentence 1')) {
-      await Future<void>.delayed(const Duration(milliseconds: 260));
+      final lockFile = _slowBridgeLockFile();
+      final enteredFile = _slowBridgeEnteredFile();
+      if (lockFile.existsSync()) {
+        enteredFile.writeAsStringSync('1');
+        final deadline = DateTime.now().add(const Duration(seconds: 10));
+        while (lockFile.existsSync() && DateTime.now().isBefore(deadline)) {
+          if (isCancelled?.call() == true) return;
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+      } else {
+        await Future<void>.delayed(const Duration(milliseconds: 260));
+      }
       if (isCancelled?.call() == true) return;
     }
     return super.speak(
@@ -50,6 +68,7 @@ class FakeAudioPlayer extends Fake implements AudioPlayer {
   Source? lastSource;
   bool isPlaying = false;
   bool isPaused = false;
+  int playCount = 0;
   final StreamController<void> _completeController =
       StreamController<void>.broadcast();
   final StreamController<Duration> _positionController =
@@ -79,6 +98,7 @@ class FakeAudioPlayer extends Fake implements AudioPlayer {
     }
     isPlaying = true;
     isPaused = false;
+    playCount++;
   }
 
   @override
@@ -107,6 +127,7 @@ class FakeAudioPlayer extends Fake implements AudioPlayer {
   }
 
   void triggerComplete() {
+    isPlaying = false;
     _completeController.add(null);
   }
 
@@ -358,8 +379,12 @@ void main() {
 
       // Trigger audio player completion on sentence 0
       fakePlayer.triggerComplete();
-      for (var i = 0; i < 30; i++) {
-        if (service.currentState.currentSentenceIndex == 1) break;
+      for (var i = 0; i < 60; i++) {
+        if (service.currentState.currentSentenceIndex == 1 &&
+            fakePlayer.isPlaying &&
+            fakePlayer.playCount >= 2) {
+          break;
+        }
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
 
@@ -373,6 +398,15 @@ void main() {
     });
 
     test('slow synthesis underrun plays Sentence 0 -> 1 -> 2 strictly in order with synced TtsState', () async {
+      final lockFile = _slowBridgeLockFile();
+      final enteredFile = _slowBridgeEnteredFile();
+      if (enteredFile.existsSync()) enteredFile.deleteSync();
+      lockFile.writeAsStringSync('locked');
+      addTearDown(() {
+        if (lockFile.existsSync()) lockFile.deleteSync();
+        if (enteredFile.existsSync()) enteredFile.deleteSync();
+      });
+
       final slowPlayer = FakeAudioPlayer();
       final slowService = AudioPlaybackService(
         audioPlayer: slowPlayer,
@@ -492,36 +526,46 @@ void main() {
 
       slowService.speakChunks(chunks);
 
-      // Wait for Sentence 0 to begin playing while Sentence 1 is still synthesizing (260ms)
-      for (var i = 0; i < 30; i++) {
+      // Wait for Sentence 0 to begin playing AND Sentence 1 to enter slow synthesis
+      for (var i = 0; i < 200; i++) {
         if (slowPlayer.isPlaying &&
-            slowService.currentState.currentSentenceIndex == 0) {
+            slowPlayer.playCount >= 1 &&
+            slowService.currentState.currentSentenceIndex == 0 &&
+            enteredFile.existsSync()) {
           break;
         }
         await Future<void>.delayed(const Duration(milliseconds: 15));
       }
       expect(slowPlayer.isPlaying, isTrue);
+      expect(slowPlayer.playCount, equals(1));
+      expect(enteredFile.existsSync(), isTrue);
       expect(slowService.currentState.currentSentenceIndex, equals(0));
       expect(
         slowService.currentState.currentSentenceText,
         equals('Sentence 0.'),
       );
 
-      // Complete Sentence 0 immediately to force an underrun while Sentence 1 is synthesizing
+      // Complete Sentence 0 while Sentence 1 is deterministically gated to force an underrun
       slowPlayer.triggerComplete();
       await Future<void>.delayed(const Duration(milliseconds: 50));
 
       // Playback must wait cleanly without skipping to Sentence 2
+      expect(slowPlayer.isPlaying, isFalse);
       expect(slowService.currentState.currentSentenceIndex, equals(0));
 
-      // Wait for Sentence 1 to finish synthesizing and begin playing
+      // Release Sentence 1 synthesis gate and wait for Sentence 1 audio playback to start
+      if (lockFile.existsSync()) lockFile.deleteSync();
+
       for (var i = 0; i < 200; i++) {
         if (slowService.currentState.currentSentenceIndex == 1 &&
-            slowPlayer.isPlaying) {
+            slowPlayer.isPlaying &&
+            slowPlayer.playCount >= 2) {
           break;
         }
-        await Future<void>.delayed(const Duration(milliseconds: 25));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
       }
+      expect(slowPlayer.isPlaying, isTrue);
+      expect(slowPlayer.playCount, equals(2));
       expect(slowService.currentState.currentSentenceIndex, equals(1));
       expect(
         slowService.currentState.currentSentenceText,
@@ -532,17 +576,19 @@ void main() {
         const ReadingAnchor(chapterIndex: 0, paragraphIndex: 0, charOffset: 12),
       );
 
-      // Wait briefly for Sentence 2 prebuffer or complete Sentence 1 -> Sentence 2
-      await Future<void>.delayed(const Duration(milliseconds: 60));
+      // Complete Sentence 1 -> Sentence 2 (only after Sentence 1 play() has finished)
       slowPlayer.triggerComplete();
 
       for (var i = 0; i < 200; i++) {
         if (slowService.currentState.currentSentenceIndex == 2 &&
-            slowPlayer.isPlaying) {
+            slowPlayer.isPlaying &&
+            slowPlayer.playCount >= 3) {
           break;
         }
-        await Future<void>.delayed(const Duration(milliseconds: 25));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
       }
+      expect(slowPlayer.isPlaying, isTrue);
+      expect(slowPlayer.playCount, equals(3));
       expect(slowService.currentState.currentSentenceIndex, equals(2));
       expect(
         slowService.currentState.currentSentenceText,

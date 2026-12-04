@@ -9,42 +9,32 @@ set(PROJECT_NAME "piper_tts")
 project(${PROJECT_NAME} LANGUAGES CXX)
 
 # Invoke the build for native code shared with the other target platforms.
-add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../src/piper" "${CMAKE_CURRENT_BINARY_DIR}/shared")
+# EXCLUDE_FROM_ALL prevents subproject install() rules from running during INSTALL.vcxproj.
+add_subdirectory(
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/piper"
+  "${CMAKE_CURRENT_BINARY_DIR}/shared"
+  EXCLUDE_FROM_ALL
+)
 
-# List of absolute paths to libraries that should be bundled with the plugin.
+# Ensure ALL_BUILD still builds piper and espeak_ng_external despite EXCLUDE_FROM_ALL.
+add_custom_target(piper_tts_build ALL DEPENDS piper)
+
+# Copy espeak-ng DLL(s) and espeak-ng-data into the runner output directory without
+# using plugin-level install() rules that reference $<TARGET_FILE_DIR:kawi>.
+add_custom_command(
+  TARGET piper
+  POST_BUILD
+  COMMAND ${CMAKE_COMMAND}
+    "-DSRC_DIR=${PIPER_ESPEAK_NG_DIR}"
+    "-DBUILD_SRC_DIR=${CMAKE_CURRENT_BINARY_DIR}/shared/e"
+    "-DDST_DIR=${CMAKE_BINARY_DIR}/runner/$<CONFIG>"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/stage_espeak.cmake"
+  COMMENT "Staging espeak-ng runtime DLLs and data into runner output directory"
+)
+
+# List of absolute paths to libraries that should be bundled by root windows/CMakeLists.txt.
 set(piper_tts_bundled_libraries
   $<TARGET_FILE:piper>
   "${PIPER_ONNXRUNTIME_DIR}/lib/onnxruntime.dll"
   PARENT_SCOPE
 )
-
-install(CODE "
-  set(_espeak_dlls)
-  if(EXISTS \"${PIPER_ESPEAK_NG_DIR}/bin\")
-    file(GLOB _espeak_bin_dlls \"${PIPER_ESPEAK_NG_DIR}/bin/*.dll\")
-    list(APPEND _espeak_dlls \${_espeak_bin_dlls})
-  endif()
-  if(EXISTS \"${PIPER_ESPEAK_NG_DIR}/lib\")
-    file(GLOB _espeak_lib_dlls \"${PIPER_ESPEAK_NG_DIR}/lib/*.dll\")
-    list(APPEND _espeak_dlls \${_espeak_lib_dlls})
-  endif()
-  if(NOT _espeak_dlls AND EXISTS \"${CMAKE_CURRENT_BINARY_DIR}/shared/e/src/espeak_ng_external-build/src/libespeak-ng/Release\")
-    file(GLOB _espeak_rel_dlls \"${CMAKE_CURRENT_BINARY_DIR}/shared/e/src/espeak_ng_external-build/src/libespeak-ng/Release/*.dll\")
-    list(APPEND _espeak_dlls \${_espeak_rel_dlls})
-  endif()
-  if(_espeak_dlls)
-    file(INSTALL DESTINATION \"\${CMAKE_INSTALL_PREFIX}\" TYPE FILE FILES \${_espeak_dlls})
-  else()
-    message(WARNING \"piper_tts: no espeak-ng DLLs found under ${PIPER_ESPEAK_NG_DIR}\")
-  endif()
-
-  if(EXISTS \"${PIPER_ESPEAK_NG_DIR}/share/espeak-ng-data\")
-    file(INSTALL DESTINATION \"\${CMAKE_INSTALL_PREFIX}/share\" TYPE DIRECTORY FILES \"${PIPER_ESPEAK_NG_DIR}/share/espeak-ng-data\")
-  elseif(EXISTS \"${CMAKE_CURRENT_BINARY_DIR}/shared/e/src/espeak_ng_external-build/espeak-ng-data\")
-    file(INSTALL DESTINATION \"\${CMAKE_INSTALL_PREFIX}/share\" TYPE DIRECTORY FILES \"${CMAKE_CURRENT_BINARY_DIR}/shared/e/src/espeak_ng_external-build/espeak-ng-data\")
-  elseif(EXISTS \"${CMAKE_CURRENT_BINARY_DIR}/shared/e/src/espeak_ng_external/espeak-ng-data\")
-    file(INSTALL DESTINATION \"\${CMAKE_INSTALL_PREFIX}/share\" TYPE DIRECTORY FILES \"${CMAKE_CURRENT_BINARY_DIR}/shared/e/src/espeak_ng_external/espeak-ng-data\")
-  else()
-    message(WARNING \"piper_tts: espeak-ng-data not found under ${PIPER_ESPEAK_NG_DIR}\")
-  endif()
-" COMPONENT Runtime)
