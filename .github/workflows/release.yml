@@ -272,9 +272,22 @@ jobs:
           Remove-Item -Recurse -Force $TempZip, $ExtractDir -ErrorAction SilentlyContinue
 
       - name: Build Windows release bundle
+        shell: pwsh
         run: |
           flutter pub get
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
           flutter build windows --release
+          $buildExit = $LASTEXITCODE
+          if ($buildExit -ne 0) {
+            $installScript = "build\windows\x64\cmake_install.cmake"
+            if (Test-Path $installScript) {
+              Write-Host "::group::cmake_install.cmake diagnostic output"
+              cmake -DBUILD_TYPE=Release -P $installScript
+              Write-Host "::endgroup::"
+            }
+            exit $buildExit
+          }
 
       - name: Bundle runtime DLLs & package portable .zip
         shell: pwsh

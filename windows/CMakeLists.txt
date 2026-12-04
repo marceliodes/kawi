@@ -84,11 +84,13 @@ install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}
 install(FILES "${FLUTTER_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
   COMPONENT Runtime)
 
-if(PLUGIN_BUNDLED_LIBRARIES)
-  install(FILES "${PLUGIN_BUNDLED_LIBRARIES}"
-    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
-    COMPONENT Runtime)
-endif()
+foreach(bundled_library ${PLUGIN_BUNDLED_LIBRARIES})
+  if(NOT "${bundled_library}" STREQUAL "")
+    install(FILES "${bundled_library}"
+      DESTINATION "${CMAKE_INSTALL_PREFIX}"
+      COMPONENT Runtime)
+  endif()
+endforeach(bundled_library)
 
 set(KAWI_MUPDF_PREBUILT "${CMAKE_CURRENT_SOURCE_DIR}/../native/prebuilt/windows/x64/mupdf.dll")
 if(EXISTS "${KAWI_MUPDF_PREBUILT}")
