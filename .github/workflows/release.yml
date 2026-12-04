@@ -55,7 +55,7 @@ jobs:
             libgtk-3-dev liblzma-dev libsqlite3-dev \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
             espeak-ng xdg-utils autoconf automake libtool \
-            file desktop-file-utils
+            file desktop-file-utils unzip
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -64,14 +64,22 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Download shared ONNX Runtime 1.18.1 (Linux x64)
+      - name: Download shared ONNX Runtime 1.18.1 from NuGet (Linux x64)
         run: |
-          mkdir -p plugins/flutter_onnxruntime/linux/onnxruntime
-          curl -fsSL -o /tmp/onnxruntime-linux-x64-1.18.1.tgz \
-            https://github.com/microsoft/onnxruntime/releases/download/v1.18.1/onnxruntime-linux-x64-1.18.1.tgz
-          tar -xzf /tmp/onnxruntime-linux-x64-1.18.1.tgz --strip-components=1 \
-            -C plugins/flutter_onnxruntime/linux/onnxruntime
-          rm -f /tmp/onnxruntime-linux-x64-1.18.1.tgz
+          rm -rf /tmp/ort-nuget plugins/flutter_onnxruntime/linux/onnxruntime
+          mkdir -p /tmp/ort-nuget \
+            plugins/flutter_onnxruntime/linux/onnxruntime/include \
+            plugins/flutter_onnxruntime/linux/onnxruntime/lib
+          curl -fsSL -o /tmp/ort.nupkg \
+            https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime/1.18.1
+          unzip -q /tmp/ort.nupkg -d /tmp/ort-nuget
+          cp -r /tmp/ort-nuget/build/native/include/* \
+            plugins/flutter_onnxruntime/linux/onnxruntime/include/
+          cp /tmp/ort-nuget/runtimes/linux-x64/native/libonnxruntime.so \
+            plugins/flutter_onnxruntime/linux/onnxruntime/lib/libonnxruntime.so.1.18.1
+          ln -sf libonnxruntime.so.1.18.1 \
+            plugins/flutter_onnxruntime/linux/onnxruntime/lib/libonnxruntime.so
+          rm -rf /tmp/ort.nupkg /tmp/ort-nuget
 
       - name: Install dependencies & verify
         run: |
@@ -88,6 +96,9 @@ jobs:
           test -f "${BUNDLE}/kawi"
           test -f "${BUNDLE}/lib/libmupdf.so"
           test -f "${BUNDLE}/lib/libonnxruntime.so.1.18.1"
+          if [ ! -e "${BUNDLE}/lib/libonnxruntime.so" ]; then
+            ln -sf libonnxruntime.so.1.18.1 "${BUNDLE}/lib/libonnxruntime.so"
+          fi
           test -f "${BUNDLE}/lib/libpiper.so"
           ls "${BUNDLE}/lib/libespeak-ng.so"* >/dev/null
           test -d "${BUNDLE}/share/espeak-ng-data"
@@ -154,20 +165,21 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install Android NDK and export ANDROID_NDK_HOME
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "ndk;27.0.12077973"
-          NDK_PATH="${ANDROID_HOME}/ndk/27.0.12077973"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          test -x "${SDKMANAGER}"
+          yes | "${SDKMANAGER}" --licenses >/dev/null || true
+          "${SDKMANAGER}" "ndk;27.0.12077973"
+          NDK_PATH="${SDK_ROOT}/ndk/27.0.12077973"
           test -d "${NDK_PATH}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=${NDK_PATH}" >> "$GITHUB_ENV"
 
       - name: Setup Flutter
@@ -190,7 +202,7 @@ jobs:
           flutter build apk --release --target-platform android-arm64
           mkdir -p dist
           cp build/app/outputs/flutter-apk/app-release.apk \
-            "dist/kawi-${VERSION}-android-arm64-v8a.apk"
+            "dist/kawi-${VERSION}-android-arm64.apk"
 
       - name: Upload Android artifact
         uses: actions/upload-artifact@v4
@@ -222,6 +234,42 @@ jobs:
       - name: Build Windows mupdf.dll
         shell: pwsh
         run: ./scripts/build_mupdf_windows.ps1
+
+      - name: Stage ONNX Runtime 1.18.1 from NuGet (Windows x64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $TempZip = Join-Path $env:TEMP "ort-win.zip"
+          $ExtractDir = Join-Path $env:TEMP "ort-nuget"
+          Remove-Item -Recurse -Force $TempZip, $ExtractDir -ErrorAction SilentlyContinue
+
+          Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime/1.18.1" -OutFile $TempZip
+          Expand-Archive -Path $TempZip -DestinationPath $ExtractDir -Force
+
+          $Targets = @(
+            "build\windows\x64\plugins\flutter_onnxruntime\onnxruntime\onnxruntime-win-x64-1.18.1",
+            "build\windows\x64\plugins\piper_tts\shared\lib\onnxruntime-win-x64-1.18.1"
+          )
+
+          foreach ($Target in $Targets) {
+            $IncDir = Join-Path $Target "include"
+            $LibDir = Join-Path $Target "lib"
+            New-Item -ItemType Directory -Force -Path $IncDir, $LibDir | Out-Null
+            Copy-Item -Path (Join-Path $ExtractDir "build\native\include\*") -Destination $IncDir -Recurse -Force
+            Copy-Item -Path (Join-Path $ExtractDir "runtimes\win-x64\native\*") -Destination $LibDir -Recurse -Force
+
+            if (-not (Test-Path (Join-Path $IncDir "onnxruntime_cxx_api.h"))) {
+              throw "Missing onnxruntime_cxx_api.h in $IncDir"
+            }
+            if (-not (Test-Path (Join-Path $LibDir "onnxruntime.dll"))) {
+              throw "Missing onnxruntime.dll in $LibDir"
+            }
+            if (-not (Test-Path (Join-Path $LibDir "onnxruntime.lib"))) {
+              throw "Missing onnxruntime.lib in $LibDir"
+            }
+          }
+
+          Remove-Item -Recurse -Force $TempZip, $ExtractDir -ErrorAction SilentlyContinue
 
       - name: Build Windows release bundle
         run: |
