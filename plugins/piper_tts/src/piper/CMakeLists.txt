@@ -37,6 +37,7 @@ add_library(
 
 if(MSVC)
   target_compile_options(piper PRIVATE /utf-8)
+  target_compile_definitions(piper PRIVATE NOMINMAX)
 else()
   target_compile_options(piper PRIVATE -Wall -Wextra)
 endif()

@@ -10,6 +10,7 @@ import 'package:kawi/core/theme/reader_theme_preset.dart';
 import 'package:kawi/core/theme/reader_theme_tokens.dart';
 import 'package:kawi/core/theme/theme_provider.dart';
 import 'package:kawi/core/theme/typography.dart';
+import 'package:kawi/core/utils/app_info_service.dart';
 import 'package:kawi/features/reader/models/document_models.dart';
 import 'package:kawi/features/reader/models/reader_settings.dart';
 import 'package:kawi/features/reader/providers/document_content_provider.dart';
@@ -463,7 +464,10 @@ void main() {
 
         // Hero header
         expect(find.text('Kawi'), findsOneWidget);
-        expect(find.text('v0.1.0+1'), findsOneWidget);
+        expect(
+          find.text(KawiAppInfo.fallback().displayVersion),
+          findsOneWidget,
+        );
         expect(
           find.text('Modern e-book reader with offline, natural TTS.'),
           findsOneWidget,

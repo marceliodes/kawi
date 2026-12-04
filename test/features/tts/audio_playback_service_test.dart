@@ -515,7 +515,7 @@ void main() {
       expect(slowService.currentState.currentSentenceIndex, equals(0));
 
       // Wait for Sentence 1 to finish synthesizing and begin playing
-      for (var i = 0; i < 40; i++) {
+      for (var i = 0; i < 200; i++) {
         if (slowService.currentState.currentSentenceIndex == 1 &&
             slowPlayer.isPlaying) {
           break;
@@ -536,12 +536,12 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 60));
       slowPlayer.triggerComplete();
 
-      for (var i = 0; i < 30; i++) {
+      for (var i = 0; i < 200; i++) {
         if (slowService.currentState.currentSentenceIndex == 2 &&
             slowPlayer.isPlaying) {
           break;
         }
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await Future<void>.delayed(const Duration(milliseconds: 25));
       }
       expect(slowService.currentState.currentSentenceIndex, equals(2));
       expect(

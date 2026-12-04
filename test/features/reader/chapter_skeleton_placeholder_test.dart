@@ -599,14 +599,20 @@ void main() {
       },
     );
 
-    test('EpubService batch-parses nearby chapters and populates byte-size hints', () async {
-      EpubService.clearCache();
-      final epubPath = File('test_assets/alice.epub').absolute.path;
-      await EpubService.instance.openEpub(epubPath);
+    test(
+      'EpubService batch-parses nearby chapters and populates byte-size hints',
+      () async {
+        EpubService.clearCache();
+        final epubPath = File('test_assets/alice.epub').absolute.path;
+        await EpubService.instance.openEpub(epubPath);
 
-      expect(EpubService.instance.getChapterByteSize(epubPath, 0), greaterThan(0));
-      await EpubService.instance.extractChapterNodes(epubPath, 2);
-      expect(EpubService.instance.getCachedChapterNodes(epubPath, 3), isNotNull);
-    });
+        expect(EpubService.instance.getChapterByteSize(epubPath, 0), greaterThan(0));
+        await EpubService.instance.extractChapterNodes(epubPath, 2);
+        expect(EpubService.instance.getCachedChapterNodes(epubPath, 3), isNotNull);
+      },
+      skip: !File('test_assets/alice.epub').existsSync()
+          ? 'test_assets/alice.epub not present'
+          : null,
+    );
   });
 }

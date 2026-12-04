@@ -215,7 +215,15 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
         });
       }
       widget.onUserNavigated?.call();
-      goToNextPage();
+      if (isPanZoom) {
+        goToNextPage();
+      } else {
+        // Defer past PointerSignalResolver.resolve so PageView's Scrollable does
+        // not immediately cancel animateToPage with pointerScroll(dx).
+        Future.microtask(() {
+          if (mounted) goToNextPage();
+        });
+      }
     } else if (_accumulatedTrackpadDelta <= -_kTrackpadSwipeThreshold) {
       // Swipe right (scrollDelta < 0 or panDelta > 0) navigates to the previous page
       _accumulatedTrackpadDelta = 0.0;
@@ -232,7 +240,13 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
         });
       }
       widget.onUserNavigated?.call();
-      goToPreviousPage();
+      if (isPanZoom) {
+        goToPreviousPage();
+      } else {
+        Future.microtask(() {
+          if (mounted) goToPreviousPage();
+        });
+      }
     }
   }
 

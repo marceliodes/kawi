@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:clock/clock.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -501,80 +502,83 @@ void main() {
     testWidgets(
       'Swipe left (dx > 0) navigates to next page and swipe right (dx < 0) navigates to previous page in EPUB',
       (tester) async {
-        final container = ProviderContainer(
-          overrides: [
-            databaseProvider.overrideWithValue(db),
-            hasInstalledTtsModelsProvider.overrideWithValue(true),
-            chapterPagesProvider.overrideWith((ref, arg) async => epubChunks),
-            documentChapterNodesProvider.overrideWith(
-              (ref, arg) async => epubChunks.map((p) => p.nodes.first).toList(),
-            ),
-            readerSettingsProvider.overrideWith(
-              () => _TestReaderSettingsNotifier(
-                const ReaderSettings(
-                  mode: ReadingMode.paginated,
-                  fontSize: 16.0,
-                  lineHeight: 1.5,
+        await withClock(tester.binding.clock, () async {
+          final container = ProviderContainer(
+            overrides: [
+              databaseProvider.overrideWithValue(db),
+              hasInstalledTtsModelsProvider.overrideWithValue(true),
+              chapterPagesProvider.overrideWith((ref, arg) async => epubChunks),
+              documentChapterNodesProvider.overrideWith(
+                (ref, arg) async =>
+                    epubChunks.map((p) => p.nodes.first).toList(),
+              ),
+              readerSettingsProvider.overrideWith(
+                () => _TestReaderSettingsNotifier(
+                  const ReaderSettings(
+                    mode: ReadingMode.paginated,
+                    fontSize: 16.0,
+                    lineHeight: 1.5,
+                  ),
                 ),
               ),
+            ],
+          );
+          addTearDown(container.dispose);
+
+          await tester.pumpWidget(
+            _createTestApp(container: container, document: testEpubDoc),
+          );
+          await tester.pumpAndSettle();
+
+          expect(find.text('Page 1 of 3'), findsOneWidget);
+
+          final canvasCenter = tester.getCenter(find.byType(ReaderCanvas));
+
+          // Small swipe (< 50px threshold): should NOT trigger page turn
+          await tester.sendEventToBinding(
+            PointerScrollEvent(
+              position: canvasCenter,
+              scrollDelta: const Offset(30.0, 0.0),
             ),
-          ],
-        );
-        addTearDown(container.dispose);
+          );
+          await tester.pump();
+          expect(find.text('Page 1 of 3'), findsOneWidget);
 
-        await tester.pumpWidget(
-          _createTestApp(container: container, document: testEpubDoc),
-        );
-        await tester.pumpAndSettle();
+          // Accumulate remaining delta to reach threshold (30 + 25 = 55 >= 50)
+          await tester.sendEventToBinding(
+            PointerScrollEvent(
+              position: canvasCenter,
+              scrollDelta: const Offset(25.0, 0.0),
+            ),
+          );
+          // Allow the 200ms smooth page turn animation to reach completion and settle (total 250ms < 380ms)
+          await tester.pumpAndSettle(const Duration(milliseconds: 50));
+          expect(find.text('Page 2 of 3'), findsOneWidget);
 
-        expect(find.text('Page 1 of 3'), findsOneWidget);
+          // Immediately send inertial fling events within cooldown (at t~250ms < 380ms cooldown)
+          // Must absorb them and NOT turn another page!
+          await tester.sendEventToBinding(
+            PointerScrollEvent(
+              position: canvasCenter,
+              scrollDelta: const Offset(60.0, 0.0),
+            ),
+          );
+          await tester.pump();
+          expect(find.text('Page 2 of 3'), findsOneWidget);
 
-        final canvasCenter = tester.getCenter(find.byType(ReaderCanvas));
+          // Wait remaining time for cooldown (380ms) to elapse (total > 400ms)
+          await tester.pump(const Duration(milliseconds: 200));
 
-        // Small swipe (< 50px threshold): should NOT trigger page turn
-        await tester.sendEventToBinding(
-          PointerScrollEvent(
-            position: canvasCenter,
-            scrollDelta: const Offset(30.0, 0.0),
-          ),
-        );
-        await tester.pump();
-        expect(find.text('Page 1 of 3'), findsOneWidget);
-
-        // Accumulate remaining delta to reach threshold (30 + 25 = 55 >= 50)
-        await tester.sendEventToBinding(
-          PointerScrollEvent(
-            position: canvasCenter,
-            scrollDelta: const Offset(25.0, 0.0),
-          ),
-        );
-        // Allow the 200ms smooth page turn animation to reach completion and settle (total 250ms < 380ms)
-        await tester.pumpAndSettle(const Duration(milliseconds: 50));
-        expect(find.text('Page 2 of 3'), findsOneWidget);
-
-        // Immediately send inertial fling events within cooldown (at t~250ms < 380ms cooldown)
-        // Must absorb them and NOT turn another page!
-        await tester.sendEventToBinding(
-          PointerScrollEvent(
-            position: canvasCenter,
-            scrollDelta: const Offset(60.0, 0.0),
-          ),
-        );
-        await tester.pump();
-        expect(find.text('Page 2 of 3'), findsOneWidget);
-
-        // Wait remaining time for cooldown (380ms) to elapse (total > 400ms)
-        await tester.pump(const Duration(milliseconds: 200));
-
-        // Now swipe right (dx < 0) exceeding 50px threshold to navigate back to Page 1
-        await tester.sendEventToBinding(
-          PointerScrollEvent(
-            position: canvasCenter,
-            scrollDelta: const Offset(-55.0, 0.0),
-          ),
-        );
-        await tester.pumpAndSettle();
-        expect(find.text('Page 1 of 3'), findsOneWidget);
+          // Now swipe right (dx < 0) exceeding 50px threshold to navigate back to Page 1
+          await tester.sendEventToBinding(
+            PointerScrollEvent(
+              position: canvasCenter,
+              scrollDelta: const Offset(-55.0, 0.0),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('Page 1 of 3'), findsOneWidget);
+        });
       },
     );
 
@@ -755,58 +759,60 @@ void main() {
     testWidgets(
       'Touchpad horizontal swipe works in paginated PDF reader mode',
       (tester) async {
-        final container = ProviderContainer(
-          overrides: [
-            databaseProvider.overrideWithValue(db),
-            hasInstalledTtsModelsProvider.overrideWithValue(true),
-            documentPageContentProvider.overrideWith(
-              (ref, arg) => Future.value(mockPdfPageContent(arg.pageIndex)),
-            ),
-            readerSettingsProvider.overrideWith(
-              () => _TestReaderSettingsNotifier(
-                const ReaderSettings(
-                  mode: ReadingMode.paginated,
-                  fontSize: 16.0,
-                  lineHeight: 1.5,
+        await withClock(tester.binding.clock, () async {
+          final container = ProviderContainer(
+            overrides: [
+              databaseProvider.overrideWithValue(db),
+              hasInstalledTtsModelsProvider.overrideWithValue(true),
+              documentPageContentProvider.overrideWith(
+                (ref, arg) => Future.value(mockPdfPageContent(arg.pageIndex)),
+              ),
+              readerSettingsProvider.overrideWith(
+                () => _TestReaderSettingsNotifier(
+                  const ReaderSettings(
+                    mode: ReadingMode.paginated,
+                    fontSize: 16.0,
+                    lineHeight: 1.5,
+                  ),
                 ),
               ),
+            ],
+          );
+          addTearDown(container.dispose);
+
+          await tester.pumpWidget(
+            _createTestApp(container: container, document: testPdfDoc),
+          );
+          await tester.pumpAndSettle();
+
+          expect(find.textContaining('PDF Page 1 content line.'), findsOneWidget);
+          final canvasCenter = tester.getCenter(find.byType(ReaderCanvas));
+
+          // Swipe left (dx > 0) with >= 50px threshold
+          await tester.sendEventToBinding(
+            PointerScrollEvent(
+              position: canvasCenter,
+              scrollDelta: const Offset(60.0, 0.0),
             ),
-          ],
-        );
-        addTearDown(container.dispose);
+          );
+          await tester.pumpAndSettle();
 
-        await tester.pumpWidget(
-          _createTestApp(container: container, document: testPdfDoc),
-        );
-        await tester.pumpAndSettle();
+          expect(find.textContaining('PDF Page 2 content line.'), findsOneWidget);
 
-        expect(find.textContaining('PDF Page 1 content line.'), findsOneWidget);
-        final canvasCenter = tester.getCenter(find.byType(ReaderCanvas));
+          // Wait for cooldown (380ms)
+          await tester.pump(const Duration(milliseconds: 400));
 
-        // Swipe left (dx > 0) with >= 50px threshold
-        await tester.sendEventToBinding(
-          PointerScrollEvent(
-            position: canvasCenter,
-            scrollDelta: const Offset(60.0, 0.0),
-          ),
-        );
-        await tester.pumpAndSettle();
+          // Swipe right (dx < 0) with <= -50px threshold
+          await tester.sendEventToBinding(
+            PointerScrollEvent(
+              position: canvasCenter,
+              scrollDelta: const Offset(-60.0, 0.0),
+            ),
+          );
+          await tester.pumpAndSettle();
 
-        expect(find.textContaining('PDF Page 2 content line.'), findsOneWidget);
-
-        // Wait for cooldown (380ms)
-        await tester.pump(const Duration(milliseconds: 400));
-
-        // Swipe right (dx < 0) with <= -50px threshold
-        await tester.sendEventToBinding(
-          PointerScrollEvent(
-            position: canvasCenter,
-            scrollDelta: const Offset(-60.0, 0.0),
-          ),
-        );
-        await tester.pumpAndSettle();
-
-        expect(find.textContaining('PDF Page 1 content line.'), findsOneWidget);
+          expect(find.textContaining('PDF Page 1 content line.'), findsOneWidget);
+        });
       },
     );
   });
