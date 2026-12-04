@@ -1,0 +1,311 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version_label:
+        description: 'Optional version label for manual build artifacts (defaults to pubspec.yaml version)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  resolve-version:
+    name: Resolve Release Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine version string
+        id: ver
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          elif [[ -n "${{ github.event.inputs.version_label }}" ]]; then
+            VERSION="${{ github.event.inputs.version_label }}"
+            VERSION="${VERSION#v}"
+          else
+            VERSION="$(grep -E '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Resolved version: ${VERSION}"
+
+  linux:
+    name: Linux (x64)
+    needs: resolve-version
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang cmake ninja-build pkg-config \
+            libgtk-3-dev liblzma-dev libsqlite3-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            espeak-ng xdg-utils autoconf automake libtool \
+            file desktop-file-utils
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: 'stable'
+          cache: true
+
+      - name: Download shared ONNX Runtime 1.18.1 (Linux x64)
+        run: |
+          mkdir -p plugins/flutter_onnxruntime/linux/onnxruntime
+          curl -fsSL -o /tmp/onnxruntime-linux-x64-1.18.1.tgz \
+            https://github.com/microsoft/onnxruntime/releases/download/v1.18.1/onnxruntime-linux-x64-1.18.1.tgz
+          tar -xzf /tmp/onnxruntime-linux-x64-1.18.1.tgz --strip-components=1 \
+            -C plugins/flutter_onnxruntime/linux/onnxruntime
+          rm -f /tmp/onnxruntime-linux-x64-1.18.1.tgz
+
+      - name: Install dependencies & verify
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+
+      - name: Build Linux release bundle
+        run: flutter build linux --release
+
+      - name: Verify bundled native libraries
+        run: |
+          BUNDLE="build/linux/x64/release/bundle"
+          test -f "${BUNDLE}/kawi"
+          test -f "${BUNDLE}/lib/libmupdf.so"
+          test -f "${BUNDLE}/lib/libonnxruntime.so.1.18.1"
+          test -f "${BUNDLE}/lib/libpiper.so"
+          ls "${BUNDLE}/lib/libespeak-ng.so"* >/dev/null
+          test -d "${BUNDLE}/share/espeak-ng-data"
+
+      - name: Package portable .tar.gz
+        env:
+          VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          mkdir -p dist
+          PKG_DIR="kawi-${VERSION}-linux-x64"
+          rm -rf "/tmp/${PKG_DIR}"
+          cp -a build/linux/x64/release/bundle "/tmp/${PKG_DIR}"
+          tar -czf "dist/${PKG_DIR}.tar.gz" -C /tmp "${PKG_DIR}"
+
+      - name: Package .AppImage
+        env:
+          VERSION: ${{ needs.resolve-version.outputs.version }}
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          APPDIR="/tmp/Kawi.AppDir"
+          rm -rf "${APPDIR}"
+          mkdir -p "${APPDIR}/usr/bin"
+          cp -a build/linux/x64/release/bundle/. "${APPDIR}/usr/bin/"
+
+          cat << 'EOF' > "${APPDIR}/AppRun"
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "${HERE}/usr/bin/kawi" "$@"
+          EOF
+          chmod +x "${APPDIR}/AppRun"
+
+          install -Dm644 linux/packaging/id.web.marcelio.kawi.desktop \
+            "${APPDIR}/id.web.marcelio.kawi.desktop"
+          install -Dm644 linux/packaging/icons/id.web.marcelio.kawi-256.png \
+            "${APPDIR}/id.web.marcelio.kawi.png"
+          ln -sf id.web.marcelio.kawi.png "${APPDIR}/.DirIcon"
+
+          for size in 64 128 256 512; do
+            install -Dm644 "linux/packaging/icons/id.web.marcelio.kawi-${size}.png" \
+              "${APPDIR}/usr/share/icons/hicolor/${size}x${size}/apps/id.web.marcelio.kawi.png"
+          done
+          install -Dm644 linux/packaging/icons/kawi-icon.svg \
+            "${APPDIR}/usr/share/icons/hicolor/scalable/apps/id.web.marcelio.kawi.svg"
+
+          curl -fsSL -o /tmp/appimagetool-x86_64.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /tmp/appimagetool-x86_64.AppImage
+
+          ARCH=x86_64 /tmp/appimagetool-x86_64.AppImage --no-appstream \
+            "${APPDIR}" "dist/kawi-${VERSION}-linux-x64.AppImage"
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kawi-linux-x64
+          path: dist/*
+
+  android:
+    name: Android (arm64-v8a)
+    needs: resolve-version
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK and export ANDROID_NDK_HOME
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "ndk;27.0.12077973"
+          NDK_PATH="${ANDROID_HOME}/ndk/27.0.12077973"
+          test -d "${NDK_PATH}"
+          echo "ANDROID_NDK_HOME=${NDK_PATH}" >> "$GITHUB_ENV"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: 'stable'
+          cache: true
+
+      - name: Build Android arm64-v8a libmupdf.so
+        env:
+          JOBS: '4'
+        run: ./scripts/build_mupdf_android.sh
+
+      - name: Build Android arm64-v8a release APK
+        env:
+          VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          flutter pub get
+          flutter build apk --release --target-platform android-arm64
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-release.apk \
+            "dist/kawi-${VERSION}-android-arm64-v8a.apk"
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kawi-android-arm64
+          path: dist/*
+
+  windows:
+    name: Windows (x64, Experimental)
+    needs: resolve-version
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC x64 developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: 'stable'
+          cache: true
+
+      - name: Build Windows mupdf.dll
+        shell: pwsh
+        run: ./scripts/build_mupdf_windows.ps1
+
+      - name: Build Windows release bundle
+        run: |
+          flutter pub get
+          flutter build windows --release
+
+      - name: Bundle runtime DLLs & package portable .zip
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          $ReleaseDir = "build\windows\x64\runner\Release"
+          if (-not (Test-Path "$ReleaseDir\kawi.exe")) {
+            throw "kawi.exe not found in $ReleaseDir"
+          }
+
+          # Ensure mupdf.dll is in the Release folder
+          $MuPdfDll = "native\prebuilt\windows\x64\mupdf.dll"
+          if ((Test-Path $MuPdfDll) -and (-not (Test-Path "$ReleaseDir\mupdf.dll"))) {
+            Copy-Item $MuPdfDll "$ReleaseDir\mupdf.dll" -Force
+          }
+
+          # Bundle VC++ Redistributable runtime DLLs if available
+          $RedistRoot = "${env:VCToolsRedistDir}x64\Microsoft.VC143.CRT"
+          if (-not (Test-Path $RedistRoot)) {
+            $RedistRoot = Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2022\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+          }
+          if ($RedistRoot -and (Test-Path $RedistRoot)) {
+            foreach ($dll in @("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")) {
+              $src = Join-Path $RedistRoot $dll
+              if (Test-Path $src) {
+                Copy-Item $src (Join-Path $ReleaseDir $dll) -Force
+              }
+            }
+          }
+
+          foreach ($required in @("kawi.exe", "mupdf.dll", "piper.dll", "onnxruntime.dll", "espeak-ng.dll")) {
+            if (-not (Test-Path (Join-Path $ReleaseDir $required))) {
+              Write-Warning "Expected runtime binary missing from Release dir: $required"
+            }
+          }
+
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $ZipPath = "dist\kawi-$env:VERSION-windows-x64-experimental.zip"
+          Compress-Archive -Path "$ReleaseDir\*" -DestinationPath $ZipPath -Force
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kawi-windows-x64
+          path: dist/*
+
+  release:
+    name: Checksums & GitHub Release
+    needs: [resolve-version, linux, android, windows]
+    if: always() && needs.linux.result == 'success' && needs.android.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: kawi-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: release-assets
+        run: |
+          ls -la
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Upload combined checksummed artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kawi-release-${{ needs.resolve-version.outputs.version }}
+          path: release-assets/*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: ${{ startsWith(github.ref_name, 'v0.') || contains(github.ref_name, '-') }}
+          generate_release_notes: true
+          files: release-assets/*

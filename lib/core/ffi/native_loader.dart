@@ -38,7 +38,9 @@ DynamicLibrary loadNativeLibrary(String name) {
   }
 
   if (Platform.isWindows) {
+    final exeDir = File(Platform.resolvedExecutable).parent.path;
     final localCandidates = [
+      '$exeDir/$name.dll',
       'native/prebuilt/windows/x86_64/$name.dll',
       'native/prebuilt/windows/x64/$name.dll',
       '$name.dll',

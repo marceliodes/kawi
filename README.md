@@ -48,10 +48,10 @@ Kawi is a distraction-free, cross-platform document reader built with Flutter an
 
 | Platform | Status | Notes |
 |---|---|---|
-| **Linux (x64)** | Active (Primary) | Includes prebuilt `native/prebuilt/linux/x64/libmupdf.so`, vendored `piper_tts`, and shared ONNX Runtime `1.18.1`. |
-| **Windows (x64)** | In Progress | Runner, FFI loader, and plugin scaffolding wired; `mupdf.dll` and `.exe`/`.zip` releases planned for CI (Phase 8). |
-| **macOS (Universal)** | In Progress | Runner, `flutter_onnxruntime`, and FFI loader wired; `piper_tts` macOS target and CI `libmupdf.dylib`/`.dmg` planned (Phase 8). |
-| **Android (ARM64)** | In Progress | Runner, Gradle config, and FFI/plugin wiring present; `MediaSession` background service (Phase 7) and CI `.apk` (Phase 8) planned. |
+| **Linux (x64)** | Active (Primary) | Includes prebuilt `native/prebuilt/linux/x64/libmupdf.so`, vendored `piper_tts`, and shared ONNX Runtime `1.18.1`. Distributed as `.tar.gz` and `.AppImage`. |
+| **Android (ARM64)** | Active | `arm64-v8a` release `.apk` with CI-built `libmupdf.so`, `MediaSessionCompat` foreground audio service, and lock-screen controls. |
+| **Windows (x64)** | Experimental | CI-built `mupdf.dll` and portable `.zip` release; Inno Setup `.exe` installer deferred. |
+| **macOS (Universal)** | Deferred | Runner, `flutter_onnxruntime`, and FFI loader scaffolding present; CI builds and `.dmg` packaging deferred post-v0.9.0. |
 
 ## Building from Source (Linux)
 
@@ -131,5 +131,6 @@ install -Dm644 linux/packaging/icons/kawi-icon.svg \
 ## License & Credits
 
 - **License:** [GNU Affero General Public License v3.0 (GNU AGPLv3)](LICENSE)
+- **Credits:** [Third-Party Attributions](CREDITS.md)
 - **Website:** [https://kawi.marcelio.web.id](https://kawi.marcelio.web.id)
 - **Author:** Marcelio Adivio

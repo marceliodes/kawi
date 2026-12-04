@@ -53,6 +53,9 @@ add_subdirectory(${FLUTTER_MANAGED_DIR})
 add_subdirectory("runner")
 
 
+# Align ONNX Runtime version across flutter_onnxruntime and piper_tts
+set(ONNXRUNTIME_VERSION "1.18.1" CACHE STRING "Shared ONNX Runtime version" FORCE)
+
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.
 include(flutter/generated_plugins.cmake)
@@ -83,6 +86,13 @@ install(FILES "${FLUTTER_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
 
 if(PLUGIN_BUNDLED_LIBRARIES)
   install(FILES "${PLUGIN_BUNDLED_LIBRARIES}"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+endif()
+
+set(KAWI_MUPDF_PREBUILT "${CMAKE_CURRENT_SOURCE_DIR}/../native/prebuilt/windows/x64/mupdf.dll")
+if(EXISTS "${KAWI_MUPDF_PREBUILT}")
+  install(FILES "${KAWI_MUPDF_PREBUILT}"
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
     COMPONENT Runtime)
 endif()

@@ -3,7 +3,7 @@ description: >-
   Fast, lightweight, distraction-free cross-platform document reader
   with real-time, offline streaming Text-to-Speech.
 publish_to: 'none'
-version: 0.1.0+1
+version: 0.9.0+1
 
 environment:
   sdk: ^3.13.4

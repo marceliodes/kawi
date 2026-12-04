@@ -1,6 +1,11 @@
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
 #include <pthread.h>
+#endif
 #include "mupdf/fitz.h"
 
 #ifdef _WIN32
@@ -11,6 +16,35 @@
 
 // --- Multi-threaded Locking ---
 
+#ifdef _WIN32
+static CRITICAL_SECTION kawi_locks[FZ_LOCK_MAX];
+static INIT_ONCE kawi_locks_once = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK kawi_init_locks_win32(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    int i;
+    (void)once;
+    (void)param;
+    (void)ctx;
+    for (i = 0; i < FZ_LOCK_MAX; i++) {
+        InitializeCriticalSection(&kawi_locks[i]);
+    }
+    return TRUE;
+}
+
+static void kawi_lock(void *user, int lock) {
+    (void)user;
+    if (lock >= 0 && lock < FZ_LOCK_MAX) {
+        EnterCriticalSection(&kawi_locks[lock]);
+    }
+}
+
+static void kawi_unlock(void *user, int lock) {
+    (void)user;
+    if (lock >= 0 && lock < FZ_LOCK_MAX) {
+        LeaveCriticalSection(&kawi_locks[lock]);
+    }
+}
+#else
 static pthread_mutex_t kawi_locks[FZ_LOCK_MAX];
 static pthread_once_t kawi_locks_once = PTHREAD_ONCE_INIT;
 
@@ -34,6 +68,7 @@ static void kawi_unlock(void *user, int lock) {
         pthread_mutex_unlock(&kawi_locks[lock]);
     }
 }
+#endif
 
 // --- Context Lifecycle ---
 
@@ -41,7 +76,11 @@ KAWI_EXPORT fz_context *kawi_new_context(void) {
     fz_locks_context locks;
     fz_context *ctx = NULL;
 
+#ifdef _WIN32
+    InitOnceExecuteOnce(&kawi_locks_once, kawi_init_locks_win32, NULL, NULL);
+#else
     pthread_once(&kawi_locks_once, kawi_init_locks);
+#endif
 
     locks.user = NULL;
     locks.lock = kawi_lock;
