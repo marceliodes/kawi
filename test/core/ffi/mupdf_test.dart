@@ -76,11 +76,15 @@ void main() {
       skip: !hasSamplePdf ? 'test_assets/sample.pdf not present' : null,
     );
 
-    test('memory check: 50 open/extract/close cycles without leak', () async {
-      for (var i = 0; i < 50; i++) {
-        final page = await DocumentExtractor.extractPageText(pdfPath, i % 6);
-        expect(page.words, isNotEmpty);
-      }
-    });
+    test(
+      'memory check: 50 open/extract/close cycles without leak',
+      () async {
+        for (var i = 0; i < 50; i++) {
+          final page = await DocumentExtractor.extractPageText(pdfPath, i % 6);
+          expect(page.words, isNotEmpty);
+        }
+      },
+      skip: !hasSamplePdf ? 'test_assets/sample.pdf not present' : null,
+    );
   });
 }
