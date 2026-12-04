@@ -16,14 +16,12 @@ add_subdirectory(
   EXCLUDE_FROM_ALL
 )
 
-# Ensure ALL_BUILD still builds piper and espeak_ng_external despite EXCLUDE_FROM_ALL.
-add_custom_target(piper_tts_build ALL DEPENDS piper)
-
-# Copy espeak-ng DLL(s) and espeak-ng-data into the runner output directory without
-# using plugin-level install() rules that reference $<TARGET_FILE_DIR:kawi>.
-add_custom_command(
-  TARGET piper
-  POST_BUILD
+# Ensure ALL_BUILD builds piper + espeak_ng_external despite EXCLUDE_FROM_ALL,
+# and stage espeak-ng DLL(s) and espeak-ng-data into the runner output directory
+# without using plugin-level install() rules that reference $<TARGET_FILE_DIR:kawi>.
+add_custom_target(
+  piper_tts_stage_assets ALL
+  DEPENDS piper
   COMMAND ${CMAKE_COMMAND}
     "-DSRC_DIR=${PIPER_ESPEAK_NG_DIR}"
     "-DBUILD_SRC_DIR=${CMAKE_CURRENT_BINARY_DIR}/shared/e"
