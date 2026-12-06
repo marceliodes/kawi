@@ -11,8 +11,10 @@ import 'package:html/parser.dart' as html_parser;
 import 'package:path/path.dart' as p;
 import 'package:xml/xml.dart' as xml;
 
+import '../../../core/utils/logger.dart';
 import '../models/document_models.dart';
 import 'document_extractor.dart';
+import 'epub_xml_sanitizer.dart';
 
 /// Represents a single resolved linear reading entry from an EPUB OPF spine.
 class EpubSpineEntry {
@@ -80,7 +82,7 @@ class EpubParser {
           containerFile.content as List<int>,
           allowMalformed: true,
         );
-        final doc = xml.XmlDocument.parse(containerContent);
+        final doc = EpubXmlSanitizer.parseXmlResilient(containerContent);
         final rootfile = doc.findAllElements('rootfile').firstOrNull;
         opfPath = rootfile?.getAttribute('full-path') ?? '';
       } catch (_) {}
@@ -103,7 +105,7 @@ class EpubParser {
     );
     xml.XmlDocument opfDoc;
     try {
-      opfDoc = xml.XmlDocument.parse(opfContent);
+      opfDoc = EpubXmlSanitizer.parseXmlResilient(opfContent);
     } catch (_) {
       return null;
     }
@@ -337,8 +339,18 @@ class EpubParser {
   }
 
   /// Opens an EPUB book without unpacking chapter content or images (fast/lazy loading).
-  static Future<EpubBookRef> openBook(Uint8List bytes) {
-    return EpubReader.openBook(bytes);
+  static Future<EpubBookRef> openBook(Uint8List bytes) async {
+    try {
+      return await EpubReader.openBook(bytes);
+    } catch (e, st) {
+      AppLogger.w(
+        '[EpubParser] EpubReader.openBook failed ($e); retrying with EpubXmlSanitizer.',
+        e,
+        st,
+      );
+      final sanitizedBytes = EpubXmlSanitizer.sanitizeEpubArchiveBytes(bytes);
+      return EpubReader.openBook(sanitizedBytes);
+    }
   }
 
   /// Parses raw EPUB binary [bytes] into a fully-unpacked [EpubBook].
@@ -346,8 +358,68 @@ class EpubParser {
   /// Deprecated: Do not use on initial chapter/book open to prevent eager
   /// decompression of all chapters and images. Use [openBook] and lazy extraction instead.
   @Deprecated('Use openBook for lazy loading without eager decompression')
-  static Future<EpubBook> parseBook(Uint8List bytes) {
-    return EpubReader.readBook(bytes);
+  static Future<EpubBook> parseBook(Uint8List bytes) async {
+    try {
+      return await EpubReader.readBook(bytes);
+    } catch (e, st) {
+      AppLogger.w(
+        '[EpubParser] EpubReader.readBook failed ($e); retrying with EpubXmlSanitizer.',
+        e,
+        st,
+      );
+      final sanitizedBytes = EpubXmlSanitizer.sanitizeEpubArchiveBytes(bytes);
+      return EpubReader.readBook(sanitizedBytes);
+    }
+  }
+
+  static final RegExp _scriptStyleTagRegex = RegExp(
+    r'<(script|style)\b[^>]*>[\s\S]*?</\1>',
+    caseSensitive: false,
+  );
+  static final RegExp _htmlTagRegex = RegExp(r'<[^>]+>');
+  static final RegExp _entityRegex = RegExp(r'&(?:#\d+|#x[0-9a-fA-F]+|[a-zA-Z]+);');
+
+  /// Estimates a realistic reading page count from raw HTML chapter strings
+  /// using a ~275 words/page density (falling back to ~1500 chars/page).
+  static int estimatePageCountFromHtmlContents(Iterable<String> htmlChapters) {
+    var totalWords = 0;
+    var totalChars = 0;
+
+    for (final html in htmlChapters) {
+      if (html.isEmpty) continue;
+      final stripped = html
+          .replaceAll(_scriptStyleTagRegex, ' ')
+          .replaceAll(_htmlTagRegex, ' ')
+          .replaceAll(_entityRegex, ' ');
+
+      var inWord = false;
+      for (final unit in stripped.codeUnits) {
+        final isWs =
+            unit == 0x20 ||
+            unit == 0x0A ||
+            unit == 0x0D ||
+            unit == 0x09 ||
+            unit == 0x0C ||
+            unit == 0xA0;
+        if (isWs) {
+          inWord = false;
+        } else {
+          totalChars++;
+          if (!inWord) {
+            totalWords++;
+            inWord = true;
+          }
+        }
+      }
+    }
+
+    if (totalWords > 0) {
+      return (totalWords / 275).ceil().clamp(1, 100000);
+    }
+    if (totalChars > 0) {
+      return (totalChars / 1500).ceil().clamp(1, 100000);
+    }
+    return 1;
   }
 
   /// Extracts standard [DocumentMetadata] from a lazily opened [EpubBookRef].
@@ -359,7 +431,27 @@ class EpubParser {
     final author = bookRef.Author?.trim();
 
     final spineEntries = await resolveSpineEntries(bookRef);
-    final pageCount = spineEntries.isNotEmpty ? spineEntries.length : 1;
+    final chapterCount = spineEntries.isNotEmpty ? spineEntries.length : 1;
+
+    final htmlChapters = <String>[];
+    for (final entry in spineEntries) {
+      try {
+        final fileRef = entry.fileRef;
+        if (fileRef is ArchiveFile) {
+          htmlChapters.add(
+            utf8.decode(fileRef.content as List<int>, allowMalformed: true),
+          );
+        } else if (fileRef != null) {
+          final content = await (fileRef as dynamic).readContentAsText();
+          if (content is String) {
+            htmlChapters.add(content);
+          }
+        }
+      } catch (_) {}
+    }
+    final pageCount = htmlChapters.isNotEmpty
+        ? estimatePageCountFromHtmlContents(htmlChapters)
+        : chapterCount;
 
     Uint8List? coverRgba;
     int? coverWidth;
@@ -380,6 +472,7 @@ class EpubParser {
       title: (title != null && title.isNotEmpty) ? title : null,
       author: (author != null && author.isNotEmpty) ? author : null,
       pageCount: pageCount,
+      chapterCount: chapterCount,
       coverRgba: coverRgba,
       coverWidth: coverWidth,
       coverHeight: coverHeight,
@@ -399,9 +492,28 @@ class EpubParser {
       book.Content?.Html?.keys,
     );
     final chapters = book.Chapters ?? const [];
-    final pageCount = spineHrefs.isNotEmpty
+    final chapterCount = spineHrefs.isNotEmpty
         ? spineHrefs.length
         : (chapters.isNotEmpty ? chapters.length : 1);
+
+    final htmlMap = book.Content?.Html;
+    final htmlChapters = <String>[];
+    if (htmlMap != null && htmlMap.isNotEmpty) {
+      if (spineHrefs.isNotEmpty) {
+        for (final href in spineHrefs) {
+          final content = htmlMap[href]?.Content;
+          if (content != null) htmlChapters.add(content);
+        }
+      }
+      if (htmlChapters.isEmpty) {
+        for (final file in htmlMap.values) {
+          if (file.Content != null) htmlChapters.add(file.Content!);
+        }
+      }
+    }
+    final pageCount = htmlChapters.isNotEmpty
+        ? estimatePageCountFromHtmlContents(htmlChapters)
+        : chapterCount;
 
     Uint8List? coverRgba;
     int? coverWidth;
@@ -418,6 +530,7 @@ class EpubParser {
       title: (title != null && title.isNotEmpty) ? title : null,
       author: (author != null && author.isNotEmpty) ? author : null,
       pageCount: pageCount,
+      chapterCount: chapterCount,
       coverRgba: coverRgba,
       coverWidth: coverWidth,
       coverHeight: coverHeight,
@@ -753,8 +866,8 @@ class EpubParser {
       if (navFile != null) {
         try {
           final navDir = p.posix.dirname(navPath);
-          final doc = xml.XmlDocument.parse(
-            utf8.decode(navFile.content as List<int>),
+          final doc = EpubXmlSanitizer.parseXmlResilient(
+            utf8.decode(navFile.content as List<int>, allowMalformed: true),
           );
           final navEls = doc.findAllElements('nav');
           xml.XmlElement? tocNav;
@@ -801,8 +914,8 @@ class EpubParser {
       if (ncxFile != null) {
         try {
           final ncxDir = p.posix.dirname(ncxPath);
-          final doc = xml.XmlDocument.parse(
-            utf8.decode(ncxFile.content as List<int>),
+          final doc = EpubXmlSanitizer.parseXmlResilient(
+            utf8.decode(ncxFile.content as List<int>, allowMalformed: true),
           );
           final navMap = doc.findAllElements('navMap').firstOrNull;
           if (navMap != null) {

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/database/database_provider.dart';
 import '../models/tts_models.dart';
+import '../services/kokoro_model_storage.dart';
 import '../services/tts_engine_bridge.dart';
 import '../services/voice_manager_service.dart';
 import 'tts_provider.dart';
@@ -182,6 +183,17 @@ class VoiceManagerNotifier extends Notifier<VoiceManagerState> {
     }
   }
 
+  void cancelDownload() {
+    if (state.downloadingModelId == null) return;
+    _service.cancelActiveDownload();
+    state = state.copyWith(
+      clearDownloading: true,
+      downloadProgress: 0.0,
+      downloadStatus: '',
+      errorMessage: null,
+    );
+  }
+
   Future<void> downloadVoice(TtsVoiceModel voice) async {
     if (state.downloadingModelId != null) return;
 
@@ -195,6 +207,7 @@ class VoiceManagerNotifier extends Notifier<VoiceManagerState> {
       if (voice.engineType == TtsEngineType.kokoro) {
         await _service.downloadKokoroModel(
           onProgress: (progress, status) {
+            if (!ref.mounted || state.downloadingModelId != voice.id) return;
             state = state.copyWith(
               downloadProgress: progress,
               downloadStatus: status,
@@ -205,6 +218,7 @@ class VoiceManagerNotifier extends Notifier<VoiceManagerState> {
         await _service.downloadPiperModel(
           voice,
           onProgress: (progress, status) {
+            if (!ref.mounted || state.downloadingModelId != voice.id) return;
             state = state.copyWith(
               downloadProgress: progress,
               downloadStatus: status,
@@ -213,7 +227,12 @@ class VoiceManagerNotifier extends Notifier<VoiceManagerState> {
         );
       }
 
-      state = state.copyWith(clearDownloading: true);
+      if (!ref.mounted) return;
+      state = state.copyWith(
+        clearDownloading: true,
+        downloadProgress: 0.0,
+        downloadStatus: '',
+      );
       await refresh();
 
       // Auto-select downloaded voice if no active voice
@@ -225,9 +244,20 @@ class VoiceManagerNotifier extends Notifier<VoiceManagerState> {
           selectVoice(updatedVoice);
         }
       }
-    } catch (e) {
+    } on DownloadCancelledException {
+      if (!ref.mounted) return;
       state = state.copyWith(
         clearDownloading: true,
+        downloadProgress: 0.0,
+        downloadStatus: '',
+        errorMessage: null,
+      );
+    } catch (e) {
+      if (!ref.mounted) return;
+      state = state.copyWith(
+        clearDownloading: true,
+        downloadProgress: 0.0,
+        downloadStatus: '',
         errorMessage: 'Download failed: $e',
       );
     }

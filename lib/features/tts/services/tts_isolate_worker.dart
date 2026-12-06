@@ -36,6 +36,7 @@ class TtsIsolateWorker {
   Future<void>? _initializingBridgeFuture;
   String? _initializingVoiceId;
   TtsEngineType? _initializingEngineType;
+  String? _lastInitError;
 
   int _playbackGeneration = 0;
   int? _synthesizingIndex;
@@ -275,6 +276,7 @@ class TtsIsolateWorker {
   Future<void> _doInitializeEngineBridge(TtsVoiceModel voice) async {
     _activeVoiceId = voice.id;
     _activeEngineType = voice.engineType;
+    _lastInitError = null;
 
     try {
       if (!_hasInjectedBridge) {
@@ -297,6 +299,7 @@ class TtsIsolateWorker {
     } catch (e, st) {
       _activeVoiceId = null;
       _activeEngineType = null;
+      _lastInitError = e.toString();
       AppLogger.e(
         '>>> [TTS ISOLATE] Engine bridge initialization FAILED: $e <<<',
         e,
@@ -367,7 +370,11 @@ class TtsIsolateWorker {
     }
 
     if (_engineBridge == null || !_engineBridge!.isInitialized) {
-      _toMainPort.send(const TtsErrorEvent('Failed to initialize TTS engine.'));
+      final detail = _lastInitError;
+      final message = (detail != null && detail.isNotEmpty)
+          ? 'Failed to initialize TTS engine: $detail'
+          : 'Failed to initialize TTS engine.';
+      _toMainPort.send(TtsErrorEvent(message));
       return;
     }
 

@@ -143,8 +143,9 @@ class KokoroEngineBridge implements TtsEngineBridge {
 
   Future<void> _initializePiperFallback(
     TtsVoiceModel voice,
-    RootIsolateToken? rootIsolateToken,
-  ) async {
+    RootIsolateToken? rootIsolateToken, {
+    Object? kokoroError,
+  }) async {
     _fallbackPiperBridge = PiperEngineBridge();
     try {
       await _fallbackPiperBridge!.initialize(
@@ -162,6 +163,10 @@ class KokoroEngineBridge implements TtsEngineBridge {
         st,
       );
       _initialized = false;
+      if (kokoroError != null) {
+        throw kokoroError;
+      }
+      rethrow;
     }
   }
 
@@ -195,12 +200,34 @@ class KokoroEngineBridge implements TtsEngineBridge {
     return null;
   }
 
+  String _resolveEspeakDataPath() {
+    final baseDir = _modelManager.kokoroBaseDir;
+    if (baseDir.isNotEmpty) {
+      final phontab = File(p.join(baseDir, 'espeak-ng-data', 'phontab'));
+      if (phontab.existsSync()) {
+        return baseDir;
+      }
+    }
+    if (Platform.isWindows) {
+      final exeDir = p.dirname(Platform.resolvedExecutable);
+      final exePhontab = File(p.join(exeDir, 'espeak-ng-data', 'phontab'));
+      if (exePhontab.existsSync()) {
+        return exeDir;
+      }
+    }
+    return baseDir;
+  }
+
   Future<void> _ensureOrtSession() async {
     if (_session != null) return;
 
     await _modelManager.download();
     await _modelManager.ensureEspeakData();
-    _phonemizer.initialize(dataPath: _modelManager.kokoroBaseDir);
+    final espeakDataPath = _resolveEspeakDataPath();
+    AppLogger.d(
+      '>>> [KOKORO BRIDGE] Initializing Phonemizer (dataPath: $espeakDataPath) <<<',
+    );
+    _phonemizer.initialize(dataPath: espeakDataPath);
 
     final config = computeOnnxThreadConfig();
     _threadConfig = config;
@@ -251,14 +278,14 @@ class KokoroEngineBridge implements TtsEngineBridge {
         '>>> [KOKORO BRIDGE] Persistent ONNX session initialized successfully <<<',
       );
     } catch (e, st) {
-      AppLogger.w(
+      AppLogger.e(
         '[KokoroEngineBridge] Initialization failed ($e). Falling back to Piper.',
         e,
         st,
       );
       isKokoroSupported = false;
       await _disposeSession();
-      await _initializePiperFallback(voice, rootIsolateToken);
+      await _initializePiperFallback(voice, rootIsolateToken, kokoroError: e);
     }
   }
 

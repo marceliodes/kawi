@@ -19,6 +19,7 @@
 
 #include <memory>
 #include <sstream>
+#include <thread>
 
 // Include our implementation headers
 #include "src/session_manager.h"
@@ -55,7 +56,7 @@ void FlutterOnnxruntimePlugin::RegisterWithRegistrar(flutter::PluginRegistrarWin
   registrar->AddPlugin(std::move(plugin));
 }
 
-FlutterOnnxruntimePlugin::FlutterOnnxruntimePlugin() : impl_(std::make_unique<FlutterOnnxruntimePluginImpl>()) {}
+FlutterOnnxruntimePlugin::FlutterOnnxruntimePlugin() : impl_(std::make_shared<FlutterOnnxruntimePluginImpl>()) {}
 
 FlutterOnnxruntimePlugin::~FlutterOnnxruntimePlugin() {}
 
@@ -538,40 +539,53 @@ void FlutterOnnxruntimePlugin::HandleCreateSession(
       }
     }
 
-    // Create the session
-    std::string session_id = impl_->sessionManager_->createSession(model_path.c_str(), session_options);
+    // Create the session off the Windows UI thread to prevent freezing.
+    auto impl = impl_;
+    std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>> shared_result(std::move(result));
+    std::thread([impl, shared_result, model_path = std::move(model_path),
+                 session_options = std::move(session_options)]() mutable {
+      try {
+        std::string session_id = impl->sessionManager_->createSession(model_path.c_str(), session_options);
 
-    if (session_id.empty()) {
-      result->Error("SESSION_CREATION_ERROR", "Failed to create ONNX Runtime session", nullptr);
-      return;
-    }
+        if (session_id.empty()) {
+          shared_result->Error("SESSION_CREATION_ERROR", "Failed to create ONNX Runtime session", nullptr);
+          return;
+        }
 
-    // Get input and output names
-    std::vector<std::string> input_names = impl_->sessionManager_->getInputNames(session_id);
-    std::vector<std::string> output_names = impl_->sessionManager_->getOutputNames(session_id);
+        // Get input and output names
+        std::vector<std::string> input_names = impl->sessionManager_->getInputNames(session_id);
+        std::vector<std::string> output_names = impl->sessionManager_->getOutputNames(session_id);
 
-    // Prepare response
-    flutter::EncodableMap response;
-    response[flutter::EncodableValue("sessionId")] = flutter::EncodableValue(session_id);
+        // Prepare response
+        flutter::EncodableMap response;
+        response[flutter::EncodableValue("sessionId")] = flutter::EncodableValue(session_id);
 
-    // Convert input names to Flutter list
-    flutter::EncodableList input_names_list;
-    for (const auto &name : input_names) {
-      input_names_list.push_back(flutter::EncodableValue(name));
-    }
-    response[flutter::EncodableValue("inputNames")] = flutter::EncodableValue(input_names_list);
+        // Convert input names to Flutter list
+        flutter::EncodableList input_names_list;
+        for (const auto &name : input_names) {
+          input_names_list.push_back(flutter::EncodableValue(name));
+        }
+        response[flutter::EncodableValue("inputNames")] = flutter::EncodableValue(input_names_list);
 
-    // Convert output names to Flutter list
-    flutter::EncodableList output_names_list;
-    for (const auto &name : output_names) {
-      output_names_list.push_back(flutter::EncodableValue(name));
-    }
-    response[flutter::EncodableValue("outputNames")] = flutter::EncodableValue(output_names_list);
+        // Convert output names to Flutter list
+        flutter::EncodableList output_names_list;
+        for (const auto &name : output_names) {
+          output_names_list.push_back(flutter::EncodableValue(name));
+        }
+        response[flutter::EncodableValue("outputNames")] = flutter::EncodableValue(output_names_list);
 
-    // Add status for compatibility
-    response[flutter::EncodableValue("status")] = flutter::EncodableValue("success");
+        // Add status for compatibility
+        response[flutter::EncodableValue("status")] = flutter::EncodableValue("success");
 
-    result->Success(flutter::EncodableValue(response));
+        shared_result->Success(flutter::EncodableValue(response));
+      } catch (const Ort::Exception &e) {
+        shared_result->Error("ORT_ERROR", e.what(), nullptr);
+      } catch (const std::exception &e) {
+        shared_result->Error("PLUGIN_ERROR", e.what(), nullptr);
+      } catch (...) {
+        shared_result->Error("INTERNAL_ERROR", "Unknown error occurred", nullptr);
+      }
+    }).detach();
   } catch (const Ort::Exception &e) {
     result->Error("ORT_ERROR", e.what(), nullptr);
   } catch (const std::exception &e) {
@@ -737,54 +751,64 @@ void FlutterOnnxruntimePlugin::HandleRunInference(
       }
     }
 
-    // Build a vector of Ort::Value references for Session::Run
-    std::vector<Ort::Value> input_tensors;
-    input_tensors.reserve(cloned_inputs.size());
-    for (auto &ci : cloned_inputs) {
-      input_tensors.push_back(std::move(ci.value));
-    }
+    // Run inference off the Windows UI thread to prevent freezing.
+    auto impl = impl_;
+    std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>> shared_result(std::move(result));
+    std::thread([impl, shared_result, session_id = std::move(session_id),
+                 cloned_inputs = std::move(cloned_inputs),
+                 input_names = std::move(input_names),
+                 output_names = std::move(output_names),
+                 run_options = std::move(run_options)]() mutable {
+      try {
+        // Build a vector of Ort::Value references for Session::Run
+        std::vector<Ort::Value> input_tensors;
+        input_tensors.reserve(cloned_inputs.size());
+        for (auto &ci : cloned_inputs) {
+          input_tensors.push_back(std::move(ci.value));
+        }
 
-    // Run inference using SessionManager with input names
-    // Note: cloned_inputs (with backing buffers) stays alive through this scope
-    std::vector<Ort::Value> output_tensors;
-    if (!input_tensors.empty()) {
-      output_tensors = impl_->sessionManager_->runInference(session_id, input_tensors, input_names, &run_options);
-    }
+        // Run inference using SessionManager with input names
+        // Note: cloned_inputs (with backing buffers) stays alive through this scope
+        std::vector<Ort::Value> output_tensors;
+        if (!input_tensors.empty()) {
+          output_tensors = impl->sessionManager_->runInference(session_id, input_tensors, input_names, &run_options);
+        }
 
-    // Process outputs
-    flutter::EncodableMap outputs_map;
+        // Process outputs
+        flutter::EncodableMap outputs_map;
 
-    // For each output tensor, store it using TensorManager
-    for (size_t i = 0; i < output_tensors.size(); i++) {
-      // Create a tensor ID
-      std::string value_id = impl_->tensorManager_->generateTensorId();
+        // For each output tensor, store it using TensorManager
+        for (size_t i = 0; i < output_tensors.size(); i++) {
+          std::string value_id = impl->tensorManager_->generateTensorId();
+          impl->tensorManager_->storeTensor(value_id, std::move(output_tensors[i]));
 
-      // Store the tensor - this transfers ownership
-      // TensorManager::storeTensor returns void (not bool)
-      impl_->tensorManager_->storeTensor(value_id, std::move(output_tensors[i]));
+          std::string tensor_type = impl->tensorManager_->getTensorType(value_id);
+          std::vector<int64_t> shape = impl->tensorManager_->getTensorShape(value_id);
 
-      // Get the tensor type and shape
-      std::string tensor_type = impl_->tensorManager_->getTensorType(value_id);
-      std::vector<int64_t> shape = impl_->tensorManager_->getTensorShape(value_id);
+          flutter::EncodableList shape_list;
+          for (const auto &dim : shape) {
+            shape_list.push_back(static_cast<int64_t>(dim));
+          }
 
-      // Add the value ID to the outputs map
-      flutter::EncodableList shape_list;
-      for (const auto &dim : shape) {
-        shape_list.push_back(static_cast<int64_t>(dim));
+          flutter::EncodableList output_info;
+          output_info.push_back(flutter::EncodableValue(value_id));
+          output_info.push_back(flutter::EncodableValue(tensor_type));
+          output_info.push_back(flutter::EncodableValue(shape_list));
+
+          if (i < output_names.size()) {
+            outputs_map[flutter::EncodableValue(output_names[i])] = flutter::EncodableValue(output_info);
+          }
+        }
+
+        shared_result->Success(flutter::EncodableValue(outputs_map));
+      } catch (const Ort::Exception &e) {
+        shared_result->Error("INFERENCE_ERROR", e.what(), nullptr);
+      } catch (const std::exception &e) {
+        shared_result->Error("PLUGIN_ERROR", e.what(), nullptr);
+      } catch (...) {
+        shared_result->Error("INTERNAL_ERROR", "Unknown error occurred", nullptr);
       }
-
-      // Create output info (value_id, type, shape)
-      flutter::EncodableList output_info;
-      output_info.push_back(flutter::EncodableValue(value_id));
-      output_info.push_back(flutter::EncodableValue(tensor_type));
-      output_info.push_back(flutter::EncodableValue(shape_list));
-
-      if (i < output_names.size()) {
-        outputs_map[flutter::EncodableValue(output_names[i])] = flutter::EncodableValue(output_info);
-      }
-    }
-
-    result->Success(flutter::EncodableValue(outputs_map));
+    }).detach();
   } catch (const Ort::Exception &e) {
     result->Error("INFERENCE_ERROR", e.what(), nullptr);
   } catch (const std::exception &e) {

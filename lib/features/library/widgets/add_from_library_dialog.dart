@@ -10,17 +10,26 @@ import '../../../core/theme/reader_theme.dart';
 import '../../../core/theme/spacing.dart';
 import '../../../core/theme/typography.dart';
 
+enum _LibraryPickerMode { addToShelf, markCompleted }
+
 class AddFromLibraryDialog extends ConsumerStatefulWidget {
   const AddFromLibraryDialog({
     required this.shelfId,
     required this.shelfName,
     this.onImportFromDisk,
     super.key,
-  });
+  }) : _mode = _LibraryPickerMode.addToShelf;
+
+  const AddFromLibraryDialog.markCompleted({super.key})
+    : shelfId = '',
+      shelfName = 'Completed',
+      onImportFromDisk = null,
+      _mode = _LibraryPickerMode.markCompleted;
 
   final String shelfId;
   final String shelfName;
   final VoidCallback? onImportFromDisk;
+  final _LibraryPickerMode _mode;
 
   @override
   ConsumerState<AddFromLibraryDialog> createState() =>
@@ -32,6 +41,9 @@ class _AddFromLibraryDialogState extends ConsumerState<AddFromLibraryDialog> {
   late Future<List<DocumentEntry>> _availableDocsFuture;
   bool _isAdding = false;
 
+  bool get _isCompletedMode =>
+      widget._mode == _LibraryPickerMode.markCompleted;
+
   @override
   void initState() {
     super.initState();
@@ -40,7 +52,9 @@ class _AddFromLibraryDialogState extends ConsumerState<AddFromLibraryDialog> {
 
   void _loadAvailableDocuments() {
     final db = ref.read(databaseProvider);
-    _availableDocsFuture = db.getDocumentsNotInShelf(widget.shelfId);
+    _availableDocsFuture = _isCompletedMode
+        ? db.getUncompletedDocuments()
+        : db.getDocumentsNotInShelf(widget.shelfId);
   }
 
   @override
@@ -66,14 +80,18 @@ class _AddFromLibraryDialogState extends ConsumerState<AddFromLibraryDialog> {
               Row(
                 children: [
                   PhosphorIcon(
-                    PhosphorIconsLight.books,
+                    _isCompletedMode
+                        ? PhosphorIconsLight.checkCircle
+                        : PhosphorIconsLight.books,
                     size: 24,
                     color: theme.accent,
                   ),
                   const SizedBox(width: Spacing.xs),
                   Expanded(
                     child: Text(
-                      'Add to "${widget.shelfName}"',
+                      _isCompletedMode
+                          ? 'Mark as Completed'
+                          : 'Add to "${widget.shelfName}"',
                       style: AppTypography.headline.copyWith(
                         color: theme.textPrimary,
                       ),
@@ -132,7 +150,9 @@ class _AddFromLibraryDialogState extends ConsumerState<AddFromLibraryDialog> {
                             ),
                             const SizedBox(height: Spacing.sm),
                             Text(
-                              'All documents are already in this shelf',
+                              _isCompletedMode
+                                  ? 'All documents are already completed'
+                                  : 'All documents are already in this shelf',
                               style: AppTypography.body.copyWith(
                                 color: theme.textPrimary,
                                 fontWeight: FontWeight.w600,
@@ -352,8 +372,12 @@ class _AddFromLibraryDialogState extends ConsumerState<AddFromLibraryDialog> {
                         : () async {
                             setState(() => _isAdding = true);
                             final db = ref.read(databaseProvider);
-                            for (final id in _selectedIds) {
-                              await db.addDocumentToShelf(id, widget.shelfId);
+                            if (_isCompletedMode) {
+                              await db.markDocumentsAsCompleted(_selectedIds);
+                            } else {
+                              for (final id in _selectedIds) {
+                                await db.addDocumentToShelf(id, widget.shelfId);
+                              }
                             }
                             if (context.mounted) {
                               Navigator.of(context).pop(_selectedIds.length);
@@ -382,9 +406,13 @@ class _AddFromLibraryDialogState extends ConsumerState<AddFromLibraryDialog> {
                             ),
                           )
                         : Text(
-                            _selectedIds.isEmpty
-                                ? 'Add to Shelf'
-                                : 'Add (${_selectedIds.length})',
+                            _isCompletedMode
+                                ? (_selectedIds.isEmpty
+                                      ? 'Mark Completed'
+                                      : 'Mark Completed (${_selectedIds.length})')
+                                : (_selectedIds.isEmpty
+                                      ? 'Add to Shelf'
+                                      : 'Add (${_selectedIds.length})'),
                           ),
                   ),
                 ],

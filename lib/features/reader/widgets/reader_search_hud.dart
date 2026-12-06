@@ -112,7 +112,7 @@ class _ReaderSearchHudState extends ConsumerState<ReaderSearchHud> {
           borderRadius: BorderRadius.circular(12),
           color: theme.bgCard,
           child: Container(
-            width: 390,
+            constraints: const BoxConstraints(maxWidth: 390),
             height: 44,
             padding: const EdgeInsets.symmetric(horizontal: Spacing.xs),
             decoration: BoxDecoration(

@@ -47,6 +47,23 @@ final documentTocProvider = FutureProvider.family<List<TocEntry>, String>((
   return DocumentExtractor.extractTableOfContents(filePath);
 });
 
+/// Returns the spine chapter count for an EPUB file, or `null` if unavailable.
+final epubChapterCountProvider = FutureProvider.family<int?, String>((
+  ref,
+  filePath,
+) async {
+  if (!filePath.toLowerCase().endsWith('.epub')) return null;
+  try {
+    final meta = await DocumentExtractor.extractMetadata(
+      filePath,
+      includeCover: false,
+    );
+    return meta.chapterCount;
+  } catch (_) {
+    return null;
+  }
+});
+
 /// Resolves the chapter title for a specific chapter index from the TOC.
 final documentChapterTitleProvider =
     FutureProvider.family<String?, ({String filePath, int chapterIndex})>((

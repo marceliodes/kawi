@@ -201,16 +201,20 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       );
       if (!mounted) return;
 
-      if (meta.pageCount > 0 && meta.pageCount != _effectivePageCount) {
-        await _db.updateDocumentPageCount(widget.document.id, meta.pageCount);
+      final chapterCount = meta.chapterCount ?? meta.pageCount;
+      if (chapterCount > 0 && chapterCount != _effectivePageCount) {
         if (!mounted) return;
         setState(() {
-          _effectivePageCount = meta.pageCount;
+          _effectivePageCount = chapterCount;
         });
         _ttsSessionNotifier.updateTotalChapters(
           widget.document.id,
-          meta.pageCount,
+          chapterCount,
         );
+      }
+
+      if (meta.pageCount > 0 && meta.pageCount != persisted.pageCount) {
+        await _db.updateDocumentPageCount(widget.document.id, meta.pageCount);
       }
 
       if (needsCover && meta.hasCover) {
@@ -428,6 +432,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     }
   }
 
+  void _hideChrome() {
+    if (_isChromeVisible) {
+      setState(() => _isChromeVisible = false);
+    }
+  }
+
+  bool get _isMobileViewport => MediaQuery.sizeOf(context).width < 600;
+
   void _onPageOrScrollChanged(int pageIndex, double offset) {
     if (_isRestoring) return;
 
@@ -455,6 +467,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
       _resolveChapterTitle(pageIndex);
       _debounceSaveProgress(pageIndex, offset);
+      if (_isMobileViewport) {
+        _hideChrome();
+      }
     } else if (offsetChanged) {
       _currentScrollOffset = offset;
       _debounceSaveProgress(pageIndex, offset);
@@ -480,6 +495,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       0.0,
       pageIndexInChapter: pageIndexInChapter,
     );
+    if (_isMobileViewport) {
+      _hideChrome();
+    }
   }
 
   void _navigateToNextChapter() {
@@ -787,6 +805,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       } catch (_) {}
     }
     if (!mounted) return;
+    final tocTitle = entry.title.trim();
+    if (tocTitle.isNotEmpty) {
+      _currentChapterTitle = tocTitle;
+      _chapterTitleNotifier.value = tocTitle;
+    }
     await _navigateToAnchor(
       ReadingAnchor(
         chapterIndex: entry.pageIndex,
@@ -1665,6 +1688,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                   }
                 }
 
+                final isMobile = constraints.maxWidth < 600;
+                final bottomPadding = MediaQuery.paddingOf(context).bottom;
+                final ttsBarBottom = isMobile
+                    ? bottomPadding + (_isChromeVisible ? 72 : Spacing.lg)
+                    : Spacing.xl + bottomPadding + 16;
+                final jumpChipBottom = isMobile
+                    ? ttsBarBottom + 76
+                    : Spacing.xl + bottomPadding + 76;
+
                 return Stack(
                   children: [
                     // Top edge hover detector to reveal chrome
@@ -1683,10 +1715,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                     Positioned.fill(
                       child: NotificationListener<ScrollNotification>(
                         onNotification: (notification) {
-                          if (isTtsPlaying &&
-                              notification is ScrollStartNotification &&
+                          if (notification is ScrollStartNotification &&
                               notification.dragDetails != null) {
-                            _ttsBarCollapseTrigger.value++;
+                            if (isMobile) {
+                              _hideChrome();
+                            }
+                            if (isTtsPlaying) {
+                              _ttsBarCollapseTrigger.value++;
+                            }
                           }
                           return false;
                         },
@@ -1771,27 +1807,54 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                       top: 0,
                       left: 0,
                       right: 0,
-                      child: AnimatedSlide(
-                        duration: const Duration(milliseconds: 200),
-                        curve: Curves.easeInOut,
-                        offset: _isChromeVisible
-                            ? Offset.zero
-                            : const Offset(0, -1),
-                        child: AnimatedOpacity(
+                      child: IgnorePointer(
+                        ignoring: !_isChromeVisible,
+                        child: AnimatedSlide(
                           duration: const Duration(milliseconds: 200),
-                          opacity: _isChromeVisible ? 1.0 : 0.0,
-                          child: _buildTopAppBar(theme, isTtsPlaying),
+                          curve: Curves.easeInOut,
+                          offset: _isChromeVisible
+                              ? Offset.zero
+                              : const Offset(0, -1),
+                          child: AnimatedOpacity(
+                            duration: const Duration(milliseconds: 200),
+                            opacity: _isChromeVisible ? 1.0 : 0.0,
+                            child: isMobile
+                                ? _buildMobileTopBar(theme)
+                                : _buildTopAppBar(theme, isTtsPlaying),
+                          ),
                         ),
                       ),
                     ),
 
+                    // Auto-hiding Mobile Bottom Bar (< 600px)
+                    if (isMobile)
+                      Positioned(
+                        bottom: 0,
+                        left: 0,
+                        right: 0,
+                        child: IgnorePointer(
+                          ignoring: !_isChromeVisible,
+                          child: AnimatedSlide(
+                            duration: const Duration(milliseconds: 200),
+                            curve: Curves.easeInOut,
+                            offset: _isChromeVisible
+                                ? Offset.zero
+                                : const Offset(0, 1),
+                            child: AnimatedOpacity(
+                              duration: const Duration(milliseconds: 200),
+                              opacity: _isChromeVisible ? 1.0 : 0.0,
+                              child: _buildMobileBottomBar(theme, isTtsPlaying),
+                            ),
+                          ),
+                        ),
+                      ),
+
                     // Jump to speaking sentence chip
                     if (_isUserDesyncedFromTts && isTtsPlaying)
-                      Positioned(
-                        bottom:
-                            Spacing.xl +
-                            MediaQuery.paddingOf(context).bottom +
-                            76,
+                      AnimatedPositioned(
+                        duration: const Duration(milliseconds: 200),
+                        curve: Curves.easeInOut,
+                        bottom: jumpChipBottom,
                         left: 0,
                         right: 0,
                         child: Center(
@@ -1848,11 +1911,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
                     // Floating Media Control Bar for TTS
                     if (_isTtsBarVisible || isTtsPlaying)
-                      Positioned(
-                        bottom:
-                            Spacing.xl +
-                            MediaQuery.paddingOf(context).bottom +
-                            16,
+                      AnimatedPositioned(
+                        duration: const Duration(milliseconds: 200),
+                        curve: Curves.easeInOut,
+                        bottom: ttsBarBottom,
                         left: 0,
                         right: 0,
                         child: Center(
@@ -1869,8 +1931,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                     // Floating Search HUD (Ctrl+F)
                     if (_isSearchHudVisible)
                       Positioned(
-                        top: _isChromeVisible ? 64 : 16,
-                        right: 24,
+                        top:
+                            (isMobile
+                                ? MediaQuery.paddingOf(context).top
+                                : 0) +
+                            (_isChromeVisible ? 64 : 16),
+                        left: isMobile ? Spacing.md : null,
+                        right: isMobile ? Spacing.md : 24,
                         child: ReaderSearchHud(
                           onClose: () {
                             setState(() {
@@ -2004,46 +2071,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
             ),
 
           // Bookmark Toggle Button
-          ValueListenableBuilder<int>(
-            valueListenable: _activeChapterIndexNotifier,
-            builder: (context, activeChapterIdx, _) {
-              final bookmarksAsync = ref.watch(
-                bookmarksStreamProvider(widget.document.id),
-              );
-              final settings = ref.watch(readerSettingsProvider);
-              final activeAnchor = ref.watch(activeReadingAnchorProvider);
-              final activeBookmark = findBookmarkForActivePage(
-                bookmarks: bookmarksAsync.value ?? const [],
-                chapterIndex: activeChapterIdx,
-                activePageChunk:
-                    (_currentChapterPages.isNotEmpty &&
-                        _currentPageIndexInChapter >= 0 &&
-                        _currentPageIndexInChapter <
-                            _currentChapterPages.length)
-                    ? _currentChapterPages[_currentPageIndexInChapter]
-                    : null,
-                activeAnchor: activeAnchor,
-                isPaginated: settings.isPaginated,
-                isEpub: widget.document.isEpub,
-              );
-              final isBookmarked = activeBookmark != null;
-
-              return IconButton(
-                tooltip: isBookmarked
-                    ? 'Remove Bookmark (Ctrl+D)'
-                    : 'Add Bookmark (Ctrl+D)',
-                icon: PhosphorIcon(
-                  isBookmarked
-                      ? PhosphorIconsFill.bookmarkSimple
-                      : PhosphorIconsLight.bookmarkSimple,
-                  size: 20,
-                  color: isBookmarked ? theme.accent : theme.textPrimary,
-                ),
-                onPressed: () =>
-                    _toggleBookmark(existingBookmark: activeBookmark),
-              );
-            },
-          ),
+          _buildBookmarkButton(theme),
 
           // Dedicated Read Aloud (TTS) Button
           IconButton(
@@ -2074,6 +2102,205 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildMobileTopBar(ReaderThemeData theme) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: theme.bgCard.withValues(alpha: 0.96),
+        border: Border(bottom: BorderSide(color: theme.borderSubtle)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.04),
+            blurRadius: 8,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: SafeArea(
+        bottom: false,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: Spacing.sm,
+            vertical: Spacing.xs,
+          ),
+          child: Row(
+            children: [
+              IconButton(
+                tooltip: 'Back to Library',
+                icon: PhosphorIcon(
+                  PhosphorIconsLight.arrowLeft,
+                  size: 20,
+                  color: theme.textPrimary,
+                ),
+                onPressed: () => Navigator.of(context).pop(),
+              ),
+              const SizedBox(width: Spacing.xxs),
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      widget.document.title,
+                      style: AppTypography.headline.copyWith(
+                        color: theme.textPrimary,
+                        fontSize: 14,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                    ),
+                    ValueListenableBuilder<String?>(
+                      valueListenable: _chapterTitleNotifier,
+                      builder: (context, chapterTitle, _) {
+                        return ValueListenableBuilder<int>(
+                          valueListenable: _activeChapterIndexNotifier,
+                          builder: (context, activeChapterIdx, _) {
+                            return Text(
+                              (chapterTitle != null && chapterTitle.isNotEmpty)
+                                  ? chapterTitle
+                                  : (widget.document.isEpub
+                                        ? 'Chapter ${activeChapterIdx + 1}'
+                                        : 'Page ${activeChapterIdx + 1}'),
+                              style: AppTypography.micro.copyWith(
+                                color: theme.textMuted,
+                                fontSize: 11,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
+                            );
+                          },
+                        );
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: Spacing.xxs),
+              _buildBookmarkButton(theme),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMobileBottomBar(ReaderThemeData theme, bool isTtsPlaying) {
+    final hasInstalledModels = ref.watch(hasInstalledTtsModelsProvider);
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: theme.bgCard.withValues(alpha: 0.96),
+        border: Border(top: BorderSide(color: theme.borderSubtle)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.04),
+            blurRadius: 8,
+            offset: const Offset(0, -2),
+          ),
+        ],
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: Spacing.sm,
+            vertical: Spacing.xxs,
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            children: [
+              IconButton(
+                tooltip: 'Table of Contents',
+                icon: PhosphorIcon(
+                  PhosphorIconsLight.sidebarSimple,
+                  size: 22,
+                  color: theme.textPrimary,
+                ),
+                onPressed: _toggleNavigationDrawer,
+              ),
+              IconButton(
+                tooltip: 'Find in book (Ctrl+F)',
+                icon: PhosphorIcon(
+                  PhosphorIconsLight.magnifyingGlass,
+                  size: 22,
+                  color: widget.document.isEpub
+                      ? theme.textPrimary
+                      : theme.textMuted.withValues(alpha: 0.35),
+                ),
+                onPressed: widget.document.isEpub ? _openSearchDrawer : null,
+              ),
+              IconButton(
+                tooltip: 'Read aloud',
+                icon: PhosphorIcon(
+                  _isTtsBarVisible || isTtsPlaying
+                      ? PhosphorIconsFill.speakerHigh
+                      : PhosphorIconsLight.speakerHigh,
+                  size: 22,
+                  color: !hasInstalledModels
+                      ? theme.textMuted.withValues(alpha: 0.35)
+                      : (_isTtsBarVisible || isTtsPlaying
+                            ? theme.accent
+                            : theme.textPrimary),
+                ),
+                onPressed: _toggleTtsPlayback,
+              ),
+              IconButton(
+                tooltip: 'Settings',
+                icon: PhosphorIcon(
+                  PhosphorIconsLight.faders,
+                  size: 22,
+                  color: theme.textPrimary,
+                ),
+                onPressed: _openSettingsModal,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBookmarkButton(ReaderThemeData theme) {
+    return ValueListenableBuilder<int>(
+      valueListenable: _activeChapterIndexNotifier,
+      builder: (context, activeChapterIdx, _) {
+        final bookmarksAsync = ref.watch(
+          bookmarksStreamProvider(widget.document.id),
+        );
+        final settings = ref.watch(readerSettingsProvider);
+        final activeAnchor = ref.watch(activeReadingAnchorProvider);
+        final activeBookmark = findBookmarkForActivePage(
+          bookmarks: bookmarksAsync.value ?? const [],
+          chapterIndex: activeChapterIdx,
+          activePageChunk:
+              (_currentChapterPages.isNotEmpty &&
+                  _currentPageIndexInChapter >= 0 &&
+                  _currentPageIndexInChapter < _currentChapterPages.length)
+              ? _currentChapterPages[_currentPageIndexInChapter]
+              : null,
+          activeAnchor: activeAnchor,
+          isPaginated: settings.isPaginated,
+          isEpub: widget.document.isEpub,
+        );
+        final isBookmarked = activeBookmark != null;
+
+        return IconButton(
+          tooltip: isBookmarked
+              ? 'Remove Bookmark (Ctrl+D)'
+              : 'Add Bookmark (Ctrl+D)',
+          icon: PhosphorIcon(
+            isBookmarked
+                ? PhosphorIconsFill.bookmarkSimple
+                : PhosphorIconsLight.bookmarkSimple,
+            size: 20,
+            color: isBookmarked ? theme.accent : theme.textPrimary,
+          ),
+          onPressed: () => _toggleBookmark(existingBookmark: activeBookmark),
+        );
+      },
     );
   }
 }

@@ -11,6 +11,7 @@ import '../../../core/database/app_database.dart';
 import '../../../core/services/platform_window_service.dart';
 import '../../../core/utils/app_data_directory.dart';
 import '../../../core/utils/bmp_encoder.dart';
+import '../../../core/utils/logger.dart';
 import '../../reader/services/document_extractor.dart';
 import '../../reader/services/epub_service.dart';
 
@@ -191,15 +192,21 @@ class DocumentIngestionService {
       parentWindow = await PlatformWindowService.getWindowHandle();
     }
 
-    final files = await FilePicker.pickFiles(
-      dialogTitle: 'Import Documents',
-      type: FileType.custom,
-      allowedExtensions: ['epub', 'pdf', 'mobi', 'azw'],
-      linuxOptions: FilePickerLinuxOptions(
-        parentWindow: parentWindow,
-        lockParentWindow: true,
-      ),
-    );
+    final List<PlatformFile> files;
+    try {
+      files = await FilePicker.pickFiles(
+        dialogTitle: 'Import Documents',
+        type: FileType.custom,
+        allowedExtensions: ['epub', 'pdf', 'mobi', 'azw'],
+        linuxOptions: FilePickerLinuxOptions(
+          parentWindow: parentWindow,
+          lockParentWindow: true,
+        ),
+      );
+    } catch (e, st) {
+      AppLogger.e('[DocumentIngestionService] File picker failed: $e', e, st);
+      rethrow;
+    }
 
     if (files.isEmpty) {
       return const [];

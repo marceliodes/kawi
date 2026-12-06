@@ -1,8 +1,62 @@
+import 'dart:ffi';
+import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:ffi/ffi.dart';
 import 'package:file_picker_platform_interface/file_picker_platform_interface.dart';
 
 import 'file_picker_windows_options.dart';
+import 'windows_platform_file.dart';
+
+const int _ofnAllowMultiselect = 0x00000200;
+const int _ofnExplorer = 0x00080000;
+const int _ofnFileMustExist = 0x00001000;
+const int _ofnPathMustExist = 0x00000800;
+const int _ofnNoChangeDir = 0x00000008;
+const int _maxFileBufferChars = 65536;
+
+final class _OpenFileNameW extends Struct {
+  @Uint32()
+  external int lStructSize;
+  external Pointer<Void> hwndOwner;
+  external Pointer<Void> hInstance;
+  external Pointer<Utf16> lpstrFilter;
+  external Pointer<Utf16> lpstrCustomFilter;
+  @Uint32()
+  external int nMaxCustFilter;
+  @Uint32()
+  external int nFilterIndex;
+  external Pointer<Utf16> lpstrFile;
+  @Uint32()
+  external int nMaxFile;
+  external Pointer<Utf16> lpstrFileTitle;
+  @Uint32()
+  external int nMaxFileTitle;
+  external Pointer<Utf16> lpstrInitialDir;
+  external Pointer<Utf16> lpstrTitle;
+  @Uint32()
+  external int flags;
+  @Uint16()
+  external int nFileOffset;
+  @Uint16()
+  external int nFileExtension;
+  external Pointer<Utf16> lpstrDefExt;
+  @IntPtr()
+  external int lCustData;
+  external Pointer<Void> lpfnHook;
+  external Pointer<Utf16> lpTemplateName;
+  external Pointer<Void> pvReserved;
+  @Uint32()
+  external int dwReserved;
+  @Uint32()
+  external int flagsEx;
+}
+
+typedef _GetOpenFileNameWNative = Int32 Function(Pointer<_OpenFileNameW> lpofn);
+typedef _GetOpenFileNameWDart = int Function(Pointer<_OpenFileNameW> lpofn);
+typedef _CommDlgExtendedErrorNative = Uint32 Function();
+typedef _CommDlgExtendedErrorDart = int Function();
 
 /// An implementation of [FilePickerPlatform] for Windows.
 class FilePickerWindows extends FilePickerPlatform {
@@ -51,7 +105,201 @@ class FilePickerWindows extends FilePickerPlatform {
     LinuxOptions linuxOptions = const LinuxOptions(),
     WebOptions webOptions = const WebOptions(),
   }) async {
-    return [];
+    return _pickFilesInternal(
+      dialogTitle: dialogTitle,
+      initialDirectory: initialDirectory,
+      type: type,
+      allowedExtensions: allowedExtensions,
+      allowMultiple: true,
+      windowsOptions: windowsOptions,
+    );
+  }
+
+  Future<List<PlatformFile>> _pickFilesInternal({
+    String? dialogTitle,
+    String? initialDirectory,
+    required FileType type,
+    List<String>? allowedExtensions,
+    required bool allowMultiple,
+    required WindowsOptions windowsOptions,
+  }) async {
+    if (!Platform.isWindows) {
+      return const [];
+    }
+
+    final hwndValue = windowsOptions is FilePickerWindowsOptions
+        ? windowsOptions.parentWindowHandle
+        : null;
+    final filterSpec = _buildWin32FilterString(type, allowedExtensions);
+
+    final paths = await Isolate.run(
+      () => _openWin32FileDialog(
+        dialogTitle: dialogTitle,
+        initialDirectory: initialDirectory,
+        filterSpec: filterSpec,
+        allowMultiple: allowMultiple,
+        hwndValue: hwndValue,
+      ),
+    );
+
+    return paths
+        .where((path) => path.isNotEmpty)
+        .map(WindowsPlatformFile.fromPath)
+        .toList(growable: false);
+  }
+
+  static String _buildWin32FilterString(
+    FileType type,
+    List<String>? allowedExtensions,
+  ) {
+    switch (type) {
+      case FileType.custom:
+        final normalized = (allowedExtensions ?? const <String>[])
+            .map((e) => e.trim().replaceFirst(RegExp(r'^\.+'), ''))
+            .where((e) => e.isNotEmpty)
+            .map((e) => '*.$e')
+            .toList(growable: false);
+        if (normalized.isNotEmpty) {
+          final pattern = normalized.join(';');
+          return 'Supported Files ($pattern)\x00$pattern\x00All Files (*.*)\x00*.*\x00\x00';
+        }
+        return 'All Files (*.*)\x00*.*\x00\x00';
+      case FileType.image:
+        return 'Images (*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp)\x00*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp\x00All Files (*.*)\x00*.*\x00\x00';
+      case FileType.video:
+        return 'Videos (*.mp4;*.mkv;*.avi;*.mov;*.wmv;*.webm)\x00*.mp4;*.mkv;*.avi;*.mov;*.wmv;*.webm\x00All Files (*.*)\x00*.*\x00\x00';
+      case FileType.audio:
+        return 'Audio (*.mp3;*.wav;*.flac;*.aac;*.ogg;*.m4a)\x00*.mp3;*.wav;*.flac;*.aac;*.ogg;*.m4a\x00All Files (*.*)\x00*.*\x00\x00';
+      case FileType.media:
+        return 'Media (*.png;*.jpg;*.jpeg;*.mp4;*.mkv;*.mp3;*.wav)\x00*.png;*.jpg;*.jpeg;*.mp4;*.mkv;*.mp3;*.wav\x00All Files (*.*)\x00*.*\x00\x00';
+      case FileType.any:
+        return 'All Files (*.*)\x00*.*\x00\x00';
+    }
+  }
+
+  static List<String> _openWin32FileDialog({
+    String? dialogTitle,
+    String? initialDirectory,
+    required String filterSpec,
+    required bool allowMultiple,
+    int? hwndValue,
+  }) {
+    final comdlg32 = DynamicLibrary.open('comdlg32.dll');
+    final getOpenFileNameW = comdlg32
+        .lookupFunction<_GetOpenFileNameWNative, _GetOpenFileNameWDart>(
+          'GetOpenFileNameW',
+        );
+    final commDlgExtendedError = comdlg32
+        .lookupFunction<
+          _CommDlgExtendedErrorNative,
+          _CommDlgExtendedErrorDart
+        >('CommDlgExtendedError');
+
+    final ofn = calloc<_OpenFileNameW>();
+    final fileBuffer = calloc<Uint16>(_maxFileBufferChars);
+    final filterPtr = _allocDoubleNullUtf16(filterSpec);
+    Pointer<Utf16>? titlePtr;
+    Pointer<Utf16>? initialDirPtr;
+
+    try {
+      if (dialogTitle != null && dialogTitle.isNotEmpty) {
+        titlePtr = dialogTitle.toNativeUtf16();
+      }
+      if (initialDirectory != null && initialDirectory.isNotEmpty) {
+        initialDirPtr = initialDirectory.toNativeUtf16();
+      }
+
+      ofn.ref
+        ..lStructSize = sizeOf<_OpenFileNameW>()
+        ..hwndOwner = hwndValue != null && hwndValue != 0
+            ? Pointer<Void>.fromAddress(hwndValue)
+            : nullptr
+        ..hInstance = nullptr
+        ..lpstrFilter = filterPtr
+        ..lpstrCustomFilter = nullptr
+        ..nMaxCustFilter = 0
+        ..nFilterIndex = 1
+        ..lpstrFile = fileBuffer.cast<Utf16>()
+        ..nMaxFile = _maxFileBufferChars
+        ..lpstrFileTitle = nullptr
+        ..nMaxFileTitle = 0
+        ..lpstrInitialDir = initialDirPtr ?? nullptr
+        ..lpstrTitle = titlePtr ?? nullptr
+        ..flags =
+            _ofnExplorer |
+            _ofnFileMustExist |
+            _ofnPathMustExist |
+            _ofnNoChangeDir |
+            (allowMultiple ? _ofnAllowMultiselect : 0)
+        ..nFileOffset = 0
+        ..nFileExtension = 0
+        ..lpstrDefExt = nullptr
+        ..lCustData = 0
+        ..lpfnHook = nullptr
+        ..lpTemplateName = nullptr
+        ..pvReserved = nullptr
+        ..dwReserved = 0
+        ..flagsEx = 0;
+
+      final result = getOpenFileNameW(ofn);
+      if (result == 0) {
+        final errCode = commDlgExtendedError();
+        if (errCode != 0) {
+          throw StateError(
+            'Windows GetOpenFileNameW failed with CommDlgExtendedError 0x${errCode.toRadixString(16)}',
+          );
+        }
+        return const [];
+      }
+
+      return _parseSelectedFiles(fileBuffer, _maxFileBufferChars);
+    } finally {
+      calloc.free(ofn);
+      calloc.free(fileBuffer);
+      calloc.free(filterPtr);
+      if (titlePtr != null) calloc.free(titlePtr);
+      if (initialDirPtr != null) calloc.free(initialDirPtr);
+    }
+  }
+
+  static Pointer<Utf16> _allocDoubleNullUtf16(String spec) {
+    final units = spec.codeUnits;
+    final ptr = calloc<Uint16>(units.length + 2);
+    final list = ptr.asTypedList(units.length + 2);
+    list.setAll(0, units);
+    list[units.length] = 0;
+    list[units.length + 1] = 0;
+    return ptr.cast<Utf16>();
+  }
+
+  static List<String> _parseSelectedFiles(
+    Pointer<Uint16> buffer,
+    int maxLength,
+  ) {
+    final codeUnits = buffer.asTypedList(maxLength);
+    final segments = <String>[];
+    var start = 0;
+    for (var i = 0; i < maxLength; i++) {
+      if (codeUnits[i] == 0) {
+        if (i == start) {
+          break;
+        }
+        segments.add(String.fromCharCodes(codeUnits, start, i));
+        start = i + 1;
+      }
+    }
+
+    if (segments.isEmpty) return const [];
+    if (segments.length == 1) {
+      return [segments.first];
+    }
+
+    final directory = segments.first;
+    final separator = directory.endsWith('\\') ? '' : '\\';
+    return segments
+        .skip(1)
+        .map((fileName) => '$directory$separator$fileName')
+        .toList(growable: false);
   }
 
   @override

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,6 +10,7 @@ import 'package:kawi/core/theme/reader_theme_tokens.dart';
 import 'package:kawi/features/tts/models/tts_models.dart';
 import 'package:kawi/features/tts/providers/voice_manager_provider.dart';
 import 'package:kawi/features/tts/screens/voice_manager_screen.dart';
+import 'package:kawi/features/tts/services/kokoro_model_storage.dart';
 import 'package:kawi/features/tts/services/voice_manager_service.dart';
 
 class FakeVoiceManagerService extends VoiceManagerService {
@@ -60,7 +63,18 @@ class FakeVoiceManagerService extends VoiceManagerService {
 
   bool downloadCalled = false;
   bool downloadKokoroCalled = false;
+  bool cancelCalled = false;
   TtsVoiceModel? lastDownloaded;
+  Completer<void>? pendingDownloadCompleter;
+
+  @override
+  void cancelActiveDownload() {
+    cancelCalled = true;
+    final completer = pendingDownloadCompleter;
+    if (completer != null && !completer.isCompleted) {
+      completer.completeError(const DownloadCancelledException());
+    }
+  }
 
   @override
   Future<void> downloadKokoroModel({
@@ -68,6 +82,9 @@ class FakeVoiceManagerService extends VoiceManagerService {
   }) async {
     downloadKokoroCalled = true;
     onProgress?.call(0.5, 'Downloading...');
+    if (pendingDownloadCompleter != null) {
+      await pendingDownloadCompleter!.future;
+    }
     _voices = _voices.map((v) {
       if (v.engineType == TtsEngineType.kokoro) {
         return v.copyWith(isInstalled: true);
@@ -84,6 +101,9 @@ class FakeVoiceManagerService extends VoiceManagerService {
     downloadCalled = true;
     lastDownloaded = model;
     onProgress?.call(0.5, 'Downloading...');
+    if (pendingDownloadCompleter != null) {
+      await pendingDownloadCompleter!.future;
+    }
     _voices = _voices.map((v) {
       if (v.id == model.id) {
         return v.copyWith(isInstalled: true);
@@ -384,6 +404,51 @@ void main() {
         expect(find.text('65%'), findsWidgets);
         expect(find.text('Downloading 55.2 / 85.0 MB...'), findsOneWidget);
         expect(find.byType(LinearProgressIndicator), findsOneWidget);
+        expect(find.byTooltip('Cancel download'), findsOneWidget);
+      },
+    );
+
+    test(
+      'cancelDownload aborts active download and resets state cleanly',
+      () async {
+        final fakeService = FakeVoiceManagerService(
+          initialVoices: [
+            const TtsVoiceModel(
+              id: 'piper-en_US-amy-medium',
+              name: 'Piper - Amy',
+              engineType: TtsEngineType.piper,
+              isInstalled: false,
+            ),
+          ],
+        );
+        fakeService.pendingDownloadCompleter = Completer<void>();
+
+        final container = ProviderContainer(
+          overrides: [voiceManagerServiceProvider.overrideWithValue(fakeService)],
+        );
+        addTearDown(container.dispose);
+
+        await container.read(voiceManagerProvider.notifier).refresh();
+
+        final voice = container.read(voiceManagerProvider).voices.first;
+        final downloadFuture = container
+            .read(voiceManagerProvider.notifier)
+            .downloadVoice(voice);
+
+        await Future<void>.delayed(Duration.zero);
+        expect(
+          container.read(voiceManagerProvider).downloadingModelId,
+          voice.id,
+        );
+
+        container.read(voiceManagerProvider.notifier).cancelDownload();
+        await downloadFuture;
+
+        expect(fakeService.cancelCalled, isTrue);
+        final finalState = container.read(voiceManagerProvider);
+        expect(finalState.downloadingModelId, isNull);
+        expect(finalState.downloadProgress, 0.0);
+        expect(finalState.errorMessage, isNull);
       },
     );
   });

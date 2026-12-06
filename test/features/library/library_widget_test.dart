@@ -1,3 +1,4 @@
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,6 +12,7 @@ import 'package:kawi/core/theme/reader_theme_tokens.dart';
 import 'package:kawi/features/library/providers/library_provider.dart';
 import 'package:kawi/features/library/screens/kawi_shell.dart';
 import 'package:kawi/features/library/screens/library_screen.dart';
+import 'package:kawi/features/library/widgets/add_from_library_dialog.dart';
 import 'package:kawi/features/library/widgets/book_card.dart';
 import 'package:kawi/features/library/widgets/typeset_book_jacket.dart';
 
@@ -294,6 +296,83 @@ void main() {
       expect(find.text('Import from Disk'), findsOneWidget);
       expect(find.text('Philosophy'), findsOneWidget);
       expect(find.text('Meditations'), findsNWidgets(2));
+    },
+  );
+
+  testWidgets(
+    'Completed view opens library picker instead of file picker and marks selected books as completed',
+    (tester) async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+
+      await db.insertOrUpdateDocument(
+        DocumentsCompanion.insert(
+          id: 'doc-uncomp-1',
+          title: 'The Iliad',
+          author: const Value('Homer'),
+          filePath: '/sandbox/iliad.epub',
+          format: 'epub',
+          pageCount: const Value(320),
+          addedAt: DateTime(2026, 1, 1),
+          isCompleted: const Value(false),
+        ),
+      );
+
+      final container = ProviderContainer(
+        overrides: [databaseProvider.overrideWithValue(db)],
+      );
+      addTearDown(container.dispose);
+
+      container
+          .read(libraryFilterProvider.notifier)
+          .setFilter(LibraryFilterState.completed);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: ReaderTheme(
+            data: ReaderThemeTokens.fromPreset(ReaderThemePreset.paper),
+            child: const MaterialApp(home: LibraryScreen()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Empty state shows Mark as Completed CTA (not Import Document)
+      expect(find.text('Mark as Completed'), findsOneWidget);
+      expect(find.text('Import Document'), findsNothing);
+
+      // Open library picker dialog
+      await tester.tap(find.text('Mark as Completed'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(AddFromLibraryDialog), findsOneWidget);
+      expect(find.text('Import from Disk'), findsNothing);
+      expect(find.text('The Iliad'), findsOneWidget);
+
+      // Select book and confirm
+      await tester.tap(find.text('The Iliad'));
+      await tester.pump();
+      expect(find.text('Mark Completed (1)'), findsOneWidget);
+
+      await tester.tap(find.text('Mark Completed (1)'));
+      await tester.pumpAndSettle();
+
+      // Book now appears in Completed view with Completed badge and header action
+      expect(find.byType(BookCard), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(BookCard),
+          matching: find.text('Completed'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Mark Completed'), findsOneWidget);
+      expect(find.text('Import'), findsNothing);
+      expect(await db.getUncompletedDocuments(), isEmpty);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
     },
   );
 }
