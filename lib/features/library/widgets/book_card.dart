@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
@@ -140,89 +141,73 @@ class _BookCardState extends ConsumerState<BookCard> {
     return Material(
       color: Colors.transparent,
       borderRadius: BorderRadius.circular(Radii.md),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(Radii.md),
-        hoverColor: theme.hoverOverlay,
-        onTap: widget.onTap,
-        onSecondaryTapUp: hasMenuActions
-            ? (details) =>
-                  _showContextMenu(context, details.globalPosition, theme)
-            : null,
-        onLongPress: hasMenuActions
-            ? () {
-                final box = context.findRenderObject() as RenderBox?;
-                if (box == null || !box.hasSize) return;
-                final center = box.localToGlobal(box.size.center(Offset.zero));
-                _showContextMenu(context, center, theme);
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onLongPressStart: hasMenuActions
+            ? (details) {
+                HapticFeedback.mediumImpact();
+                _showContextMenu(context, details.globalPosition, theme);
               }
             : null,
-        child: Padding(
-          padding: const EdgeInsets.all(Spacing.xs),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Cover area with 2:3 aspect ratio
-              AspectRatio(
-                aspectRatio: 2 / 3,
-                child: Stack(
-                  children: [
-                    Positioned.fill(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(Radii.sm),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.08),
-                              blurRadius: 6,
-                              offset: const Offset(0, 2),
-                            ),
-                          ],
+        child: InkWell(
+          borderRadius: BorderRadius.circular(Radii.md),
+          hoverColor: theme.hoverOverlay,
+          onTap: widget.onTap,
+          onSecondaryTapUp: hasMenuActions
+              ? (details) =>
+                    _showContextMenu(context, details.globalPosition, theme)
+              : null,
+          child: Padding(
+            padding: const EdgeInsets.all(Spacing.xs),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Cover area with 2:3 aspect ratio
+                AspectRatio(
+                  aspectRatio: 2 / 3,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(Radii.sm),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.08),
+                          blurRadius: 6,
+                          offset: const Offset(0, 2),
                         ),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(Radii.sm),
-                          child: _inMemoryCoverBytes != null
-                              ? Image.memory(
-                                  _inMemoryCoverBytes!,
+                      ],
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(Radii.sm),
+                      child: _inMemoryCoverBytes != null
+                          ? Image.memory(
+                              _inMemoryCoverBytes!,
+                              fit: BoxFit.cover,
+                              errorBuilder: (context, error, stackTrace) {
+                                return TypesetBookJacket(
+                                  title: document.title,
+                                  author: document.author,
+                                );
+                              },
+                            )
+                          : (showCoverImage
+                              ? Image.file(
+                                  File(document.coverPath!),
                                   fit: BoxFit.cover,
-                                  errorBuilder: (context, error, stackTrace) {
+                                  errorBuilder:
+                                      (context, error, stackTrace) {
                                     return TypesetBookJacket(
                                       title: document.title,
                                       author: document.author,
                                     );
                                   },
                                 )
-                              : (showCoverImage
-                                  ? Image.file(
-                                      File(document.coverPath!),
-                                      fit: BoxFit.cover,
-                                      errorBuilder:
-                                          (context, error, stackTrace) {
-                                        return TypesetBookJacket(
-                                          title: document.title,
-                                          author: document.author,
-                                        );
-                                      },
-                                    )
-                                  : TypesetBookJacket(
-                                      title: document.title,
-                                      author: document.author,
-                                    )),
-                        ),
-                      ),
+                              : TypesetBookJacket(
+                                  title: document.title,
+                                  author: document.author,
+                                )),
                     ),
-                    if (hasMenuActions)
-                      Positioned(
-                        top: Spacing.xxs,
-                        right: Spacing.xxs,
-                        child: _CardMenuButton(
-                          onRemoveFromShelf: widget.onRemoveFromShelf,
-                          onDeleteFromLibrary: widget.onDeleteFromLibrary,
-                          shelfName: widget.shelfName,
-                        ),
-                      ),
-                  ],
+                  ),
                 ),
-              ),
               const SizedBox(height: Spacing.xs),
               // Document title
               Text(
@@ -319,6 +304,7 @@ class _BookCardState extends ConsumerState<BookCard> {
           ),
         ),
       ),
+      ),
     );
   }
 
@@ -331,10 +317,15 @@ class _BookCardState extends ConsumerState<BookCard> {
         Overlay.of(context).context.findRenderObject() as RenderBox?;
     if (overlay == null) return;
 
+    final clampedPosition = Offset(
+      position.dx.clamp(0.0, overlay.size.width),
+      position.dy.clamp(0.0, overlay.size.height),
+    );
+
     showMenu<String>(
       context: context,
       position: RelativeRect.fromRect(
-        position & const Size(40, 40),
+        clampedPosition & Size.zero,
         Offset.zero & overlay.size,
       ),
       color: theme.bgCard,
@@ -355,13 +346,17 @@ class _BookCardState extends ConsumerState<BookCard> {
                   color: Colors.redAccent,
                 ),
                 const SizedBox(width: Spacing.xs),
-                Text(
-                  widget.shelfName != null
-                      ? 'Remove from ${widget.shelfName}'
-                      : 'Remove from Shelf',
-                  style: AppTypography.body.copyWith(
-                    color: Colors.redAccent,
-                    fontSize: 13,
+                Flexible(
+                  child: Text(
+                    widget.shelfName != null
+                        ? 'Remove from ${widget.shelfName}'
+                        : 'Remove from Shelf',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTypography.body.copyWith(
+                      color: Colors.redAccent,
+                      fontSize: 13,
+                    ),
                   ),
                 ),
               ],
@@ -378,11 +373,15 @@ class _BookCardState extends ConsumerState<BookCard> {
                   color: Colors.redAccent,
                 ),
                 const SizedBox(width: Spacing.xs),
-                Text(
-                  'Remove from Library',
-                  style: AppTypography.body.copyWith(
-                    color: Colors.redAccent,
-                    fontSize: 13,
+                Flexible(
+                  child: Text(
+                    'Remove from Library',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTypography.body.copyWith(
+                      color: Colors.redAccent,
+                      fontSize: 13,
+                    ),
                   ),
                 ),
               ],
@@ -396,98 +395,5 @@ class _BookCardState extends ConsumerState<BookCard> {
         widget.onDeleteFromLibrary?.call();
       }
     });
-  }
-}
-
-class _CardMenuButton extends StatelessWidget {
-  const _CardMenuButton({
-    this.onRemoveFromShelf,
-    this.onDeleteFromLibrary,
-    this.shelfName,
-  });
-
-  final VoidCallback? onRemoveFromShelf;
-  final VoidCallback? onDeleteFromLibrary;
-  final String? shelfName;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = ReaderTheme.of(context);
-
-    return Material(
-      color: Colors.black.withValues(alpha: 0.55),
-      shape: const CircleBorder(),
-      clipBehavior: Clip.antiAlias,
-      child: PopupMenuButton<String>(
-        tooltip: 'Document options',
-        padding: EdgeInsets.zero,
-        iconSize: 16,
-        constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-        icon: const PhosphorIcon(
-          PhosphorIconsLight.dotsThreeVertical,
-          size: 14,
-          color: Colors.white,
-        ),
-        color: theme.bgCard,
-        surfaceTintColor: Colors.transparent,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(Radii.sm),
-          side: BorderSide(color: theme.borderSubtle),
-        ),
-        onSelected: (val) {
-          if (val == 'remove_shelf') {
-            onRemoveFromShelf?.call();
-          } else if (val == 'delete_library') {
-            onDeleteFromLibrary?.call();
-          }
-        },
-        itemBuilder: (context) => [
-          if (onRemoveFromShelf != null)
-            PopupMenuItem<String>(
-              value: 'remove_shelf',
-              child: Row(
-                children: [
-                  const PhosphorIcon(
-                    PhosphorIconsLight.folderMinus,
-                    size: 16,
-                    color: Colors.redAccent,
-                  ),
-                  const SizedBox(width: Spacing.xs),
-                  Text(
-                    shelfName != null
-                        ? 'Remove from $shelfName'
-                        : 'Remove from Shelf',
-                    style: AppTypography.body.copyWith(
-                      color: Colors.redAccent,
-                      fontSize: 13,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          if (onDeleteFromLibrary != null)
-            PopupMenuItem<String>(
-              value: 'delete_library',
-              child: Row(
-                children: [
-                  const PhosphorIcon(
-                    PhosphorIconsLight.trash,
-                    size: 16,
-                    color: Colors.redAccent,
-                  ),
-                  const SizedBox(width: Spacing.xs),
-                  Text(
-                    'Remove from Library',
-                    style: AppTypography.body.copyWith(
-                      color: Colors.redAccent,
-                      fontSize: 13,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-        ],
-      ),
-    );
   }
 }

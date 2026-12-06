@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -120,8 +121,10 @@ void main() {
     );
 
     testWidgets(
-      'BookCard menu shows Remove from Library and invokes callback',
+      'BookCard omits three-dot button and opens context menu on right-click and long-press',
       (tester) async {
+        var tapped = false;
+        var removedFromShelf = false;
         var deleted = false;
         final doc = DocumentEntry(
           id: 'doc-card-del',
@@ -151,6 +154,9 @@ void main() {
                     height: 360,
                     child: BookCard(
                       document: doc,
+                      shelfName: 'Favorites',
+                      onTap: () => tapped = true,
+                      onRemoveFromShelf: () => removedFromShelf = true,
                       onDeleteFromLibrary: () => deleted = true,
                     ),
                   ),
@@ -162,16 +168,42 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 100));
 
-        await tester.tap(find.byTooltip('Document options'));
+        // Three-dot overlay button must not be rendered.
+        expect(find.byTooltip('Document options'), findsNothing);
+        expect(find.byType(PopupMenuButton<String>), findsNothing);
+
+        // Normal tap still opens the book.
+        await tester.tap(find.byType(BookCard));
+        await tester.pump();
+        expect(tapped, isTrue);
+
+        // Secondary tap (right-click) opens context menu and invokes action.
+        await tester.tap(
+          find.byType(BookCard),
+          buttons: kSecondaryMouseButton,
+        );
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
 
+        expect(find.text('Remove from Favorites'), findsOneWidget);
         expect(find.text('Remove from Library'), findsOneWidget);
         await tester.tap(find.text('Remove from Library'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
 
         expect(deleted, isTrue);
+
+        // Long-press also opens context menu and invokes shelf removal.
+        await tester.longPress(find.byType(BookCard));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(find.text('Remove from Favorites'), findsOneWidget);
+        await tester.tap(find.text('Remove from Favorites'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(removedFromShelf, isTrue);
       },
     );
   });
