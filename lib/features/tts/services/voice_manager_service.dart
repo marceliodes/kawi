@@ -17,6 +17,16 @@ class VoiceManagerService {
   VoiceManagerService();
 
   final KokoroModelStorage _kokoroStorage = KokoroModelStorage();
+  http.Client? _activePiperClient;
+  bool _isPiperCancelled = false;
+
+  /// Cancels any active Kokoro or Piper model download.
+  void cancelActiveDownload() {
+    _isPiperCancelled = true;
+    _activePiperClient?.close();
+    _activePiperClient = null;
+    _kokoroStorage.cancelDownload();
+  }
 
   // Curated list of downloadable Piper models from huggingface/rhasspy
   static const List<TtsVoiceModel> _catalogPiperVoices = [
@@ -208,9 +218,11 @@ class VoiceManagerService {
       throw ArgumentError('Model has no downloadUrl');
     }
 
+    _isPiperCancelled = false;
     final piperDir = await _getPiperDirectoryPath();
     final targetFile = File(p.join(piperDir, '${model.id}.onnx'));
     final partFile = File('${targetFile.path}.part');
+    final configFile = File(p.join(piperDir, '${model.id}.onnx.json'));
 
     if (partFile.existsSync()) {
       partFile.deleteSync();
@@ -219,15 +231,26 @@ class VoiceManagerService {
     onProgress?.call(0.05, 'Starting download...');
 
     final client = http.Client();
+    _activePiperClient = client;
+    IOSink? sink;
     try {
       final request = http.Request('GET', Uri.parse(model.downloadUrl!));
       final response = await client.send(request);
+      if (_isPiperCancelled) {
+        throw const DownloadCancelledException();
+      }
+      if (response.statusCode != 200) {
+        throw StateError('Failed to download model: HTTP ${response.statusCode}');
+      }
 
       final totalBytes = response.contentLength ?? model.sizeBytes;
       var receivedBytes = 0;
 
-      final sink = partFile.openWrite();
+      sink = partFile.openWrite();
       await for (final chunk in response.stream) {
+        if (_isPiperCancelled) {
+          throw const DownloadCancelledException();
+        }
         sink.add(chunk);
         receivedBytes += chunk.length;
         if (totalBytes > 0) {
@@ -240,12 +263,19 @@ class VoiceManagerService {
       }
       await sink.flush();
       await sink.close();
+      sink = null;
+
+      if (_isPiperCancelled) {
+        throw const DownloadCancelledException();
+      }
 
       // Download the required json config file into the same folder
       final configUrl = '${model.downloadUrl!}.json';
       onProgress?.call(0.92, 'Downloading phoneme config (.json)...');
-      final configFile = File(p.join(piperDir, '${model.id}.onnx.json'));
-      final configResp = await http.get(Uri.parse(configUrl));
+      final configResp = await client.get(Uri.parse(configUrl));
+      if (_isPiperCancelled) {
+        throw const DownloadCancelledException();
+      }
       if (configResp.statusCode == 200 && configResp.bodyBytes.isNotEmpty) {
         await configFile.writeAsBytes(configResp.bodyBytes, flush: true);
         AppLogger.i(
@@ -274,9 +304,27 @@ class VoiceManagerService {
 
       onProgress?.call(1.0, 'Download complete');
     } catch (e) {
-      if (partFile.existsSync()) partFile.deleteSync();
+      try {
+        await sink?.close();
+      } catch (_) {}
+      if (partFile.existsSync()) {
+        try {
+          partFile.deleteSync();
+        } catch (_) {}
+      }
+      if (_isPiperCancelled && configFile.existsSync() && !targetFile.existsSync()) {
+        try {
+          configFile.deleteSync();
+        } catch (_) {}
+      }
+      if (_isPiperCancelled && e is! DownloadCancelledException) {
+        throw const DownloadCancelledException();
+      }
       rethrow;
     } finally {
+      if (identical(_activePiperClient, client)) {
+        _activePiperClient = null;
+      }
       client.close();
     }
   }

@@ -342,16 +342,37 @@ class VoiceManagerScreen extends ConsumerWidget {
                     ),
                   )
                 else if (isDownloading)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: Spacing.xs),
-                    child: Text(
-                      voiceState.downloadPercentage,
-                      style: AppTypography.micro.copyWith(
-                        color: theme.accent,
-                        fontWeight: FontWeight.w700,
-                        fontSize: 13,
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: Spacing.xs,
+                        ),
+                        child: Text(
+                          voiceState.downloadPercentage,
+                          style: AppTypography.micro.copyWith(
+                            color: theme.accent,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 13,
+                          ),
+                        ),
                       ),
-                    ),
+                      IconButton(
+                        tooltip: 'Cancel download',
+                        visualDensity: VisualDensity.compact,
+                        icon: PhosphorIcon(
+                          PhosphorIconsLight.xCircle,
+                          size: 20,
+                          color: theme.textMuted,
+                        ),
+                        onPressed: () {
+                          ref
+                              .read(voiceManagerProvider.notifier)
+                              .cancelDownload();
+                        },
+                      ),
+                    ],
                   )
                 else
                   TextButton.icon(
@@ -572,16 +593,37 @@ class VoiceManagerScreen extends ConsumerWidget {
                         _confirmDeletePiper(context, ref, voice, theme),
                   )
                 else if (isDownloading)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: Spacing.xs),
-                    child: Text(
-                      '${(downloadProgress * 100).clamp(0, 100).toInt()}%',
-                      style: AppTypography.micro.copyWith(
-                        color: theme.accent,
-                        fontWeight: FontWeight.w700,
-                        fontSize: 13,
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: Spacing.xs,
+                        ),
+                        child: Text(
+                          '${(downloadProgress * 100).clamp(0, 100).toInt()}%',
+                          style: AppTypography.micro.copyWith(
+                            color: theme.accent,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 13,
+                          ),
+                        ),
                       ),
-                    ),
+                      IconButton(
+                        tooltip: 'Cancel download',
+                        visualDensity: VisualDensity.compact,
+                        icon: PhosphorIcon(
+                          PhosphorIconsLight.xCircle,
+                          size: 20,
+                          color: theme.textMuted,
+                        ),
+                        onPressed: () {
+                          ref
+                              .read(voiceManagerProvider.notifier)
+                              .cancelDownload();
+                        },
+                      ),
+                    ],
                   )
                 else
                   TextButton.icon(

@@ -143,9 +143,11 @@ class AppDatabase extends _$AppDatabase {
     return into(shelves).insert(shelf);
   }
 
-  Future<void> deleteShelf(String id) async {
-    await (delete(documentShelves)..where((t) => t.shelfId.equals(id))).go();
-    await (delete(shelves)..where((t) => t.id.equals(id))).go();
+  Future<void> deleteShelf(String id) {
+    return transaction(() async {
+      await (delete(documentShelves)..where((t) => t.shelfId.equals(id))).go();
+      await (delete(shelves)..where((t) => t.id.equals(id))).go();
+    });
   }
 
   Future<void> addDocumentToShelf(String documentId, String shelfId) {

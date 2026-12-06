@@ -115,6 +115,25 @@ class SidebarWidget extends ConsumerWidget {
                                         ),
                                       );
                                 },
+                                trailing: IconButton(
+                                  tooltip: 'Delete shelf',
+                                  visualDensity: VisualDensity.compact,
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints(
+                                    minWidth: 28,
+                                    minHeight: 28,
+                                  ),
+                                  icon: PhosphorIcon(
+                                    PhosphorIconsLight.trash,
+                                    size: 15,
+                                    color: theme.textMuted,
+                                  ),
+                                  onPressed: () => _confirmDeleteShelf(
+                                    context,
+                                    ref,
+                                    shelf,
+                                  ),
+                                ),
                               ),
                           ],
                         );
@@ -155,20 +174,25 @@ class SidebarWidget extends ConsumerWidget {
             'New Shelf',
             style: AppTypography.headline.copyWith(color: theme.textPrimary),
           ),
-          content: TextField(
-            controller: controller,
-            autofocus: true,
-            decoration: InputDecoration(
-              hintText: 'Shelf name (e.g. Science Fiction)',
-              hintStyle: TextStyle(color: theme.textMuted),
-              enabledBorder: UnderlineInputBorder(
-                borderSide: BorderSide(color: theme.borderSubtle),
+          content: SizedBox(
+            width: 320,
+            child: TextField(
+              controller: controller,
+              autofocus: true,
+              maxLength: 48,
+              maxLines: 1,
+              decoration: InputDecoration(
+                hintText: 'Shelf name (e.g. Science Fiction)',
+                hintStyle: TextStyle(color: theme.textMuted),
+                enabledBorder: UnderlineInputBorder(
+                  borderSide: BorderSide(color: theme.borderSubtle),
+                ),
+                focusedBorder: UnderlineInputBorder(
+                  borderSide: BorderSide(color: theme.accent),
+                ),
               ),
-              focusedBorder: UnderlineInputBorder(
-                borderSide: BorderSide(color: theme.accent),
-              ),
+              style: TextStyle(color: theme.textPrimary),
             ),
-            style: TextStyle(color: theme.textPrimary),
           ),
           actions: [
             TextButton(
@@ -210,6 +234,68 @@ class SidebarWidget extends ConsumerWidget {
       },
     );
   }
+
+  void _confirmDeleteShelf(
+    BuildContext context,
+    WidgetRef ref,
+    Shelf shelf,
+  ) {
+    final theme = ReaderTheme.of(context);
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          backgroundColor: theme.bgCard,
+          surfaceTintColor: Colors.transparent,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(Radii.md),
+            side: BorderSide(color: theme.borderSubtle),
+          ),
+          title: Text(
+            'Delete Shelf?',
+            style: AppTypography.headline.copyWith(color: theme.textPrimary),
+          ),
+          content: SizedBox(
+            width: 320,
+            child: Text(
+              'Delete "${shelf.name}"? Books in this shelf will remain in your library.',
+              style: AppTypography.body.copyWith(color: theme.textPrimary),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: Text('Cancel', style: TextStyle(color: theme.textMuted)),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.redAccent,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(Radii.sm),
+                ),
+              ),
+              onPressed: () async {
+                final activeFilter = ref.read(libraryFilterProvider);
+                final db = ref.read(databaseProvider);
+                await db.deleteShelf(shelf.id);
+                if (activeFilter.category == LibraryFilterCategory.shelf &&
+                    activeFilter.shelfId == shelf.id) {
+                  ref
+                      .read(libraryFilterProvider.notifier)
+                      .setFilter(LibraryFilterState.all);
+                }
+                if (dialogContext.mounted) {
+                  Navigator.of(dialogContext).pop();
+                }
+              },
+              child: const Text('Delete'),
+            ),
+          ],
+        );
+      },
+    );
+  }
 }
 
 class _SidebarRow extends StatelessWidget {
@@ -218,12 +304,14 @@ class _SidebarRow extends StatelessWidget {
     required this.label,
     this.isSelected = false,
     this.onTap,
+    this.trailing,
   });
 
   final IconData icon;
   final String label;
   final bool isSelected;
   final VoidCallback? onTap;
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
@@ -261,6 +349,10 @@ class _SidebarRow extends StatelessWidget {
                   ),
                 ),
               ),
+              if (trailing != null) ...[
+                const SizedBox(width: Spacing.xxs),
+                trailing!,
+              ],
             ],
           ),
         ),

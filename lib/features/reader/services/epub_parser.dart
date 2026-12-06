@@ -13,6 +13,7 @@ import 'package:xml/xml.dart' as xml;
 
 import '../models/document_models.dart';
 import 'document_extractor.dart';
+import 'epub_xml_sanitizer.dart';
 
 /// Represents a single resolved linear reading entry from an EPUB OPF spine.
 class EpubSpineEntry {
@@ -80,7 +81,7 @@ class EpubParser {
           containerFile.content as List<int>,
           allowMalformed: true,
         );
-        final doc = xml.XmlDocument.parse(containerContent);
+        final doc = EpubXmlSanitizer.parseXmlResilient(containerContent);
         final rootfile = doc.findAllElements('rootfile').firstOrNull;
         opfPath = rootfile?.getAttribute('full-path') ?? '';
       } catch (_) {}
@@ -103,7 +104,7 @@ class EpubParser {
     );
     xml.XmlDocument opfDoc;
     try {
-      opfDoc = xml.XmlDocument.parse(opfContent);
+      opfDoc = EpubXmlSanitizer.parseXmlResilient(opfContent);
     } catch (_) {
       return null;
     }
@@ -337,8 +338,13 @@ class EpubParser {
   }
 
   /// Opens an EPUB book without unpacking chapter content or images (fast/lazy loading).
-  static Future<EpubBookRef> openBook(Uint8List bytes) {
-    return EpubReader.openBook(bytes);
+  static Future<EpubBookRef> openBook(Uint8List bytes) async {
+    try {
+      return await EpubReader.openBook(bytes);
+    } catch (_) {
+      final sanitizedBytes = EpubXmlSanitizer.sanitizeEpubArchiveBytes(bytes);
+      return EpubReader.openBook(sanitizedBytes);
+    }
   }
 
   /// Parses raw EPUB binary [bytes] into a fully-unpacked [EpubBook].
@@ -753,8 +759,8 @@ class EpubParser {
       if (navFile != null) {
         try {
           final navDir = p.posix.dirname(navPath);
-          final doc = xml.XmlDocument.parse(
-            utf8.decode(navFile.content as List<int>),
+          final doc = EpubXmlSanitizer.parseXmlResilient(
+            utf8.decode(navFile.content as List<int>, allowMalformed: true),
           );
           final navEls = doc.findAllElements('nav');
           xml.XmlElement? tocNav;
@@ -801,8 +807,8 @@ class EpubParser {
       if (ncxFile != null) {
         try {
           final ncxDir = p.posix.dirname(ncxPath);
-          final doc = xml.XmlDocument.parse(
-            utf8.decode(ncxFile.content as List<int>),
+          final doc = EpubXmlSanitizer.parseXmlResilient(
+            utf8.decode(ncxFile.content as List<int>, allowMalformed: true),
           );
           final navMap = doc.findAllElements('navMap').firstOrNull;
           if (navMap != null) {

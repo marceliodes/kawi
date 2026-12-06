@@ -9,6 +9,16 @@ import 'package:path/path.dart' as p;
 import '../../../core/utils/app_data_directory.dart';
 import '../../../core/utils/logger.dart';
 
+/// Thrown when a user cancels an active model download.
+class DownloadCancelledException implements Exception {
+  const DownloadCancelledException([this.message = 'Download cancelled']);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 /// Kawi-managed storage and downloader for Kokoro-82M-ONNX assets.
 ///
 /// Mirrors `flutter_kokoro_tts`'s `KokoroModelManager` layout and SHA-256
@@ -42,6 +52,15 @@ class KokoroModelStorage {
       'packages/flutter_kokoro_tts/assets/espeak_ng_data.zip';
 
   String? _modelDir;
+  http.Client? _activeClient;
+  bool _isCancelled = false;
+
+  /// Cancels any active download and aborts the in-flight HTTP client.
+  void cancelDownload() {
+    _isCancelled = true;
+    _activeClient?.close();
+    _activeClient = null;
+  }
 
   String get modelDir => _modelDir ?? '';
   String get modelPath => p.join(modelDir, 'model_quantized.onnx');
@@ -72,6 +91,7 @@ class KokoroModelStorage {
   Future<void> download({
     void Function(double progress, String status)? onProgress,
   }) async {
+    _isCancelled = false;
     final dir = await resolveModelDirectory();
     final marker = File(p.join(dir.path, _readyMarker));
     if (marker.existsSync()) {
@@ -155,23 +175,37 @@ class KokoroModelStorage {
     required String destination,
     required void Function(double progress)? onProgress,
   }) async {
+    if (_isCancelled) {
+      throw const DownloadCancelledException();
+    }
     final finalFile = File(destination);
     if (finalFile.existsSync()) return;
 
     final tempFile = File('$destination.part');
+    if (tempFile.existsSync()) {
+      await tempFile.delete();
+    }
     final client = http.Client();
+    _activeClient = client;
 
+    IOSink? sink;
     try {
       final response = await client.send(http.Request('GET', Uri.parse(url)));
+      if (_isCancelled) {
+        throw const DownloadCancelledException();
+      }
       if (response.statusCode != 200) {
         throw Exception('HTTP ${response.statusCode}');
       }
 
       final total = response.contentLength ?? 0;
-      final sink = tempFile.openWrite();
+      sink = tempFile.openWrite();
       var received = 0;
 
       await for (final chunk in response.stream) {
+        if (_isCancelled) {
+          throw const DownloadCancelledException();
+        }
         sink.add(chunk);
         received += chunk.length;
         if (total > 0) {
@@ -179,7 +213,13 @@ class KokoroModelStorage {
         }
       }
 
+      await sink.flush();
       await sink.close();
+      sink = null;
+
+      if (_isCancelled) {
+        throw const DownloadCancelledException();
+      }
 
       if (total > 0 && received != total) {
         throw Exception('Incomplete download');
@@ -188,11 +228,22 @@ class KokoroModelStorage {
       await tempFile.rename(destination);
       await _verifyHash(destination);
     } catch (e) {
+      try {
+        await sink?.close();
+      } catch (_) {}
       if (tempFile.existsSync()) {
-        await tempFile.delete();
+        try {
+          await tempFile.delete();
+        } catch (_) {}
+      }
+      if (_isCancelled && e is! DownloadCancelledException) {
+        throw const DownloadCancelledException();
       }
       rethrow;
     } finally {
+      if (identical(_activeClient, client)) {
+        _activeClient = null;
+      }
       client.close();
     }
   }

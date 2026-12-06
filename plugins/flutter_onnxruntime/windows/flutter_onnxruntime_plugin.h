@@ -70,7 +70,7 @@ private:
                              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
 
   // Private implementation
-  std::unique_ptr<FlutterOnnxruntimePluginImpl> impl_;
+  std::shared_ptr<FlutterOnnxruntimePluginImpl> impl_;
 };
 
 } // namespace flutter_onnxruntime
