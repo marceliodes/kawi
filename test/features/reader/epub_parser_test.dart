@@ -320,7 +320,8 @@ void main() {
         final meta = await EpubService.instance.extractMetadata(epubFile.path);
         expect(meta.title, contains('Alice'));
         expect(meta.author, contains('Lewis Carroll'));
-        expect(meta.pageCount, 14);
+        expect(meta.chapterCount, 14);
+        expect(meta.pageCount, greaterThan(50));
         expect(meta.hasCover, isTrue);
 
         final toc = await EpubService.instance.extractTableOfContents(
@@ -493,7 +494,8 @@ void main() {
           epubPath,
           includeCover: false,
         );
-        expect(meta.pageCount, 10);
+        expect(meta.chapterCount, 10);
+        expect(meta.pageCount, 1);
 
         // 2. Full nested TOC hierarchy mapped to true spine indices + fragments
         final toc = await EpubService.instance.extractTableOfContents(epubPath);
@@ -607,7 +609,8 @@ void main() {
         epubPath,
         includeCover: false,
       );
-      expect(meta.pageCount, 3);
+      expect(meta.chapterCount, 3);
+      expect(meta.pageCount, 1);
 
       final toc = await EpubService.instance.extractTableOfContents(epubPath);
       expect(toc.length, 1);
@@ -616,6 +619,52 @@ void main() {
       expect(toc.first.children[0].pageIndex, 1);
       expect(toc.first.children[1].pageIndex, 2);
       expect(toc.first.children[1].fragment, 'start');
+    });
+
+    test('estimates realistic page count from word count rather than spine count', () async {
+      final words1375 = List.filled(1375, 'word').join(' ');
+      final epubPath = writeZip('word_count_estimate.epub', {
+        'META-INF/container.xml': utf8.encode('''<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>'''),
+        'OEBPS/content.opf': utf8.encode('''<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>Long Novella</dc:title>
+    <dc:identifier id="uid">novella-1</dc:identifier>
+  </metadata>
+  <manifest>
+    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine toc="ncx">
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+  </spine>
+</package>'''),
+        'OEBPS/toc.ncx': utf8.encode('''<?xml version="1.0" encoding="utf-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <head><meta name="dtb:uid" content="novella-1"/></head>
+  <docTitle><text>Long Novella</text></docTitle>
+  <navMap>
+    <navPoint id="np1" playOrder="1"><navLabel><text>Ch 1</text></navLabel><content src="ch1.xhtml"/></navPoint>
+    <navPoint id="np2" playOrder="2"><navLabel><text>Ch 2</text></navLabel><content src="ch2.xhtml"/></navPoint>
+  </navMap>
+</ncx>'''),
+        'OEBPS/ch1.xhtml': utf8.encode('<html><body><p>$words1375</p></body></html>'),
+        'OEBPS/ch2.xhtml': utf8.encode('<html><body><p>$words1375</p></body></html>'),
+      });
+
+      final meta = await EpubService.instance.extractMetadata(
+        epubPath,
+        includeCover: false,
+      );
+      expect(meta.chapterCount, 2);
+      expect(meta.pageCount, 10);
     });
   });
 }

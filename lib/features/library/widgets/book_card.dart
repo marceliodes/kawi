@@ -13,6 +13,7 @@ import '../../../core/theme/reader_theme.dart';
 import '../../../core/theme/spacing.dart';
 import '../../../core/theme/typography.dart';
 import '../../../core/utils/app_data_directory.dart';
+import '../../reader/providers/document_content_provider.dart';
 import '../../reader/services/epub_service.dart';
 import '../providers/library_provider.dart';
 import '../services/document_ingestion_service.dart';
@@ -254,36 +255,46 @@ class _BookCardState extends ConsumerState<BookCard> {
                     );
                   }
 
-                  if (progress != null && document.pageCount > 0) {
-                    final fraction =
-                        ((progress.lastReadPageIndex + 1) / document.pageCount)
-                            .clamp(0.0, 1.0);
-                    final pct = (fraction * 100).toInt();
+                  if (progress != null) {
+                    final totalForProgress = isEpub
+                        ? ref
+                              .watch(
+                                epubChapterCountProvider(document.filePath),
+                              )
+                              .asData
+                              ?.value
+                        : document.pageCount;
+                    if (totalForProgress != null && totalForProgress > 0) {
+                      final fraction =
+                          ((progress.lastReadPageIndex + 1) / totalForProgress)
+                              .clamp(0.0, 1.0);
+                      final pct = (fraction * 100).toInt();
 
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(2),
-                          child: LinearProgressIndicator(
-                            value: fraction,
-                            minHeight: 3,
-                            backgroundColor: theme.borderSubtle,
-                            valueColor: AlwaysStoppedAnimation<Color>(
-                              theme.accent,
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(2),
+                            child: LinearProgressIndicator(
+                              value: fraction,
+                              minHeight: 3,
+                              backgroundColor: theme.borderSubtle,
+                              valueColor: AlwaysStoppedAnimation<Color>(
+                                theme.accent,
+                              ),
                             ),
                           ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          '$pct% complete',
-                          style: AppTypography.micro.copyWith(
-                            color: theme.textMuted,
-                            fontSize: 10,
+                          const SizedBox(height: 2),
+                          Text(
+                            '$pct% complete',
+                            style: AppTypography.micro.copyWith(
+                              color: theme.textMuted,
+                              fontSize: 10,
+                            ),
                           ),
-                        ),
-                      ],
-                    );
+                        ],
+                      );
+                    }
                   }
 
                   // Default when not yet read

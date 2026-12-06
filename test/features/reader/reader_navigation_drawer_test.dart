@@ -443,5 +443,125 @@ void main() {
       final textField = tester.widget<TextField>(find.byType(TextField));
       expect(textField.focusNode?.hasFocus, isTrue);
     });
+
+    test(
+      'resolveActiveTocIndex selects first TOC entry when multiple entries share chapterIndex 0',
+      () {
+        const entries = [
+          TocEntry(
+            title: 'MOBY-DICK; or, THE WHALE.',
+            pageIndex: 0,
+            uri: 'moby.xhtml#pgepubid00001',
+          ),
+          TocEntry(
+            title: 'ETYMOLOGY.',
+            pageIndex: 0,
+            uri: 'moby.xhtml#pgepubid00002',
+          ),
+          TocEntry(
+            title: 'CHAPTER 1. Loomings.',
+            pageIndex: 0,
+            uri: 'moby.xhtml#link2HCH0001',
+          ),
+          TocEntry(
+            title: 'CHAPTER 7. The Chapel.',
+            pageIndex: 0,
+            uri: 'moby.xhtml#link2HCH0007',
+          ),
+          TocEntry(
+            title: 'CHAPTER 8. The Pulpit.',
+            pageIndex: 1,
+            uri: 'moby2.xhtml#link2HCH0008',
+          ),
+        ];
+
+        // At top of book (no paragraph or paragraph 0), first entry is active.
+        expect(resolveActiveTocIndex(entries, 0), 0);
+        expect(
+          resolveActiveTocIndex(
+            entries,
+            0,
+            activeParagraphIndex: 0,
+            fragmentParagraphs: const {
+              'pgepubid00001': 0,
+              'pgepubid00002': 15,
+              'link2HCH0001': 45,
+              'link2HCH0007': 250,
+            },
+          ),
+          0,
+        );
+
+        // When scrolled to paragraph 60, CHAPTER 1 (at 45) is active, not CHAPTER 7.
+        expect(
+          resolveActiveTocIndex(
+            entries,
+            0,
+            activeParagraphIndex: 60,
+            fragmentParagraphs: const {
+              'pgepubid00001': 0,
+              'pgepubid00002': 15,
+              'link2HCH0001': 45,
+              'link2HCH0007': 250,
+            },
+          ),
+          2,
+        );
+      },
+    );
+
+    testWidgets(
+      'ReaderNavigationDrawer highlights first TOC entry at chapterIndex 0 when multiple entries share spine',
+      (tester) async {
+        const sharedSpineToc = [
+          TocEntry(
+            title: 'MOBY-DICK; or, THE WHALE.',
+            pageIndex: 0,
+            uri: 'moby.xhtml#top',
+          ),
+          TocEntry(
+            title: 'CHAPTER 7. The Chapel.',
+            pageIndex: 0,
+            uri: 'moby.xhtml#ch7',
+          ),
+        ];
+
+        final container = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            documentTocProvider(
+              '/test/moby.epub',
+            ).overrideWith((ref) => Future.value(sharedSpineToc)),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          _wrapWithTestApp(
+            container: container,
+            drawer: ReaderNavigationDrawer(
+              documentId: 'doc-moby',
+              filePath: '/test/moby.epub',
+              currentPageIndex: 0,
+              onSelectPage: (_) {},
+            ),
+          ),
+        );
+
+        final scaffoldState = tester.state<ScaffoldState>(find.byType(Scaffold));
+        scaffoldState.openDrawer();
+        await tester.pumpAndSettle();
+
+        final firstText = tester.widget<Text>(
+          find.text('MOBY-DICK; or, THE WHALE.'),
+        );
+        final seventhText = tester.widget<Text>(
+          find.text('CHAPTER 7. The Chapel.'),
+        );
+
+        expect(firstText.style?.fontWeight, FontWeight.w600);
+        expect(seventhText.style?.fontWeight, FontWeight.w400);
+      },
+    );
   });
 }

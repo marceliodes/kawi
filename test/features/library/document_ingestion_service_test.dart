@@ -155,29 +155,30 @@ void main() {
     </nav>
   </body>
 </html>''');
-      addText('EPUB/part1.xhtml', '<html><body><h1>Part 1</h1></body></html>');
-      addText('EPUB/ch1.xhtml', '<html><body><p>One</p></body></html>');
-      addText('EPUB/ch2.xhtml', '<html><body><p>Two</p></body></html>');
-      addText('EPUB/ch3.xhtml', '<html><body><p>Three</p></body></html>');
+      final chapterWords = List.filled(275, 'word').join(' ');
+      addText('EPUB/part1.xhtml', '<html><body><h1>Part 1</h1><p>$chapterWords</p></body></html>');
+      addText('EPUB/ch1.xhtml', '<html><body><p>One $chapterWords</p></body></html>');
+      addText('EPUB/ch2.xhtml', '<html><body><p>Two $chapterWords</p></body></html>');
+      addText('EPUB/ch3.xhtml', '<html><body><p>Three $chapterWords</p></body></html>');
 
       final epubFile = File('${tempDir.path}/nested_heal.epub');
       epubFile.writeAsBytesSync(ZipEncoder().encode(archive));
 
       final ingested = await service.ingestSingleFile(epubFile);
       expect(ingested, isNotNull);
-      expect(ingested!.pageCount, 4);
+      expect(ingested!.pageCount, 5);
 
       // Simulate a previously truncated DB row (pageCount = 1)
       await db.updateDocumentPageCount(ingested.id, 1);
       expect((await db.getDocumentById(ingested.id))!.pageCount, 1);
 
       await service.selfHealLibraryMetadata();
-      expect((await db.getDocumentById(ingested.id))!.pageCount, 4);
+      expect((await db.getDocumentById(ingested.id))!.pageCount, 5);
 
       // Also verify re-import reconciles stale DB pageCount
       await db.updateDocumentPageCount(ingested.id, 1);
       final reingested = await service.ingestSingleFile(epubFile);
-      expect(reingested!.pageCount, 4);
+      expect(reingested!.pageCount, 5);
     },
   );
 }

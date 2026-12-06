@@ -126,6 +126,55 @@ class AppDatabase extends _$AppDatabase {
     );
   }
 
+  Future<List<DocumentEntry>> getUncompletedDocuments() {
+    return (select(documents)
+          ..where((t) => t.isCompleted.equals(false))
+          ..orderBy([
+            (t) => OrderingTerm(expression: t.addedAt, mode: OrderingMode.desc),
+          ]))
+        .get();
+  }
+
+  Future<void> markDocumentsAsCompleted(Iterable<String> documentIds) async {
+    final ids = documentIds.toSet().toList(growable: false);
+    if (ids.isEmpty) return;
+
+    final now = DateTime.now();
+    await transaction(() async {
+      for (final id in ids) {
+        final doc = await getDocumentById(id);
+        if (doc == null) continue;
+
+        await (update(documents)..where((t) => t.id.equals(id))).write(
+          DocumentsCompanion(
+            isCompleted: const Value(true),
+            lastReadAt: Value(now),
+          ),
+        );
+
+        final existingProgress = await getProgressForDocument(id);
+        final targetPage = doc.format.toLowerCase() == 'epub'
+            ? (existingProgress?.lastReadPageIndex ?? 0)
+            : (doc.pageCount > 0 ? doc.pageCount - 1 : 0);
+
+        await updateProgress(
+          ReadingProgressesCompanion(
+            documentId: Value(id),
+            lastReadPageIndex: Value(targetPage),
+            lastReadSentenceIndex: Value(
+              existingProgress?.lastReadSentenceIndex ?? 0,
+            ),
+            lastReadScrollOffset: Value(
+              existingProgress?.lastReadScrollOffset ?? 0.0,
+            ),
+            currentChapter: Value(existingProgress?.currentChapter),
+            updatedAt: Value(now),
+          ),
+        );
+      }
+    });
+  }
+
   Future<void> deleteDocumentById(String id) {
     return transaction(() async {
       await (delete(documentShelves)..where((t) => t.documentId.equals(id)))
@@ -141,6 +190,12 @@ class AppDatabase extends _$AppDatabase {
 
   Future<void> insertShelf(ShelvesCompanion shelf) {
     return into(shelves).insert(shelf);
+  }
+
+  Future<void> renameShelf(String id, String newName) {
+    return (update(shelves)..where((t) => t.id.equals(id))).write(
+      ShelvesCompanion(name: Value(newName)),
+    );
   }
 
   Future<void> deleteShelf(String id) {

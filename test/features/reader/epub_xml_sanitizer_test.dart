@@ -1,9 +1,11 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kawi/features/reader/services/epub_parser.dart';
+import 'package:kawi/features/reader/services/epub_service.dart';
 import 'package:kawi/features/reader/services/epub_xml_sanitizer.dart';
 import 'package:xml/xml.dart' as xml;
 
@@ -111,6 +113,122 @@ void main() {
 
       expect(bookRef.Title, contains('Sense & Sensibility'));
       expect(bookRef.Author, 'Jane Austen');
+    });
+
+    test(
+      'EpubParser and EpubService open Project Gutenberg EPUB3 without spine toc and preserve uncompressed mimetype',
+      () async {
+        EpubService.clearCache();
+        final tempDir = await Directory.systemTemp.createTemp('kawi_pg_epub3_');
+        addTearDown(() async {
+          EpubService.clearCache();
+          if (tempDir.existsSync()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+
+        final archive = Archive();
+        const mimetype = 'application/epub+zip';
+        archive.addFile(
+          ArchiveFile.noCompress('mimetype', mimetype.length, utf8.encode(mimetype)),
+        );
+
+        const containerXml =
+            '<?xml version="1.0"?>'
+            '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>'
+            '</container>';
+        archive.addFile(
+          ArchiveFile(
+            'META-INF/container.xml',
+            containerXml.length,
+            utf8.encode(containerXml),
+          ),
+        );
+
+        // EPUB 3 OPF with NO spine toc attribute and NO toc.ncx file
+        const opfXml =
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="uid" version="3.0">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            '<dc:title>PG EPUB3 &mdash; Demo</dc:title>'
+            '<dc:creator>Project Gutenberg</dc:creator>'
+            '<dc:identifier id="uid">pg-48320</dc:identifier>'
+            '</metadata>'
+            '<manifest>'
+            '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
+            '<item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="img1" href="cover.jpg" media-type="image/jpeg"/>'
+            '</manifest>'
+            '<spine><itemref idref="ch1"/></spine>'
+            '</package>';
+        final opfBytes = utf8.encode(opfXml);
+        archive.addFile(
+          ArchiveFile('OEBPS/content.opf', opfBytes.length, opfBytes),
+        );
+
+        const navXhtml =
+            '\uFEFF<?xml version="1.0" encoding="utf-8"?>'
+            '<!DOCTYPE html>'
+            '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">'
+            '<body><nav epub:type="toc"><ol>'
+            '<li><a href="ch1.xhtml">Chapter&nbsp;I &mdash; Adventure</a></li>'
+            '</ol></nav></body></html>';
+        final navBytes = utf8.encode(navXhtml);
+        archive.addFile(
+          ArchiveFile('OEBPS/nav.xhtml', navBytes.length, navBytes),
+        );
+
+        const ch1Xhtml =
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<!DOCTYPE html>'
+            '<html xmlns="http://www.w3.org/1999/xhtml">'
+            '<body><h1>Chapter I</h1><p>Mr. Holmes &amp; Dr. Watson&rsquo;s case.</p><img src="cover.jpg"/></body></html>';
+        final ch1Bytes = utf8.encode(ch1Xhtml);
+        archive.addFile(
+          ArchiveFile('OEBPS/ch1.xhtml', ch1Bytes.length, ch1Bytes),
+        );
+        archive.addFile(
+          ArchiveFile('OEBPS/cover.jpg', 4, [0xFF, 0xD8, 0xFF, 0xE0]),
+        );
+
+        final epubBytes = Uint8List.fromList(ZipEncoder().encode(archive));
+
+        final sanitized = EpubXmlSanitizer.sanitizeEpubArchiveBytes(epubBytes);
+        final decoded = ZipDecoder().decodeBytes(sanitized);
+        expect(decoded.files.first.name, 'mimetype');
+        expect(decoded.files.first.compression, CompressionType.none);
+        expect(
+          decoded.files.any((f) => f.name == 'OEBPS/kawi_toc.ncx'),
+          isTrue,
+        );
+
+        final epubFile = File('${tempDir.path}/pg_epub3.epub')
+          ..writeAsBytesSync(epubBytes);
+
+        final cached = await EpubService.instance.openEpub(epubFile.path);
+        expect(cached.metadata?.title, contains('PG EPUB3'));
+        expect(cached.toc, isNotEmpty);
+        expect(cached.toc!.first.title, contains('Chapter'));
+        expect(cached.chapterNodes[0], isNotEmpty);
+      },
+    );
+
+    test('EpubParser.openBook throws clear FormatException on truncated ZIP', () async {
+      final truncated = Uint8List.fromList([0x50, 0x4B, 0x03, 0x04, 0x14, 0x00]);
+      await expectLater(
+        () => EpubParser.openBook(truncated),
+        throwsA(isA<FormatException>()),
+      );
+
+      final fixtureFile = File('tmp/pg48320-images-3.epub');
+      if (fixtureFile.existsSync()) {
+        final bytes = fixtureFile.readAsBytesSync();
+        await expectLater(
+          () => EpubParser.openBook(bytes),
+          throwsA(isA<FormatException>()),
+        );
+      }
     });
   });
 }

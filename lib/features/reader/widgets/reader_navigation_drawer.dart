@@ -19,6 +19,7 @@ import '../providers/reader_settings_provider.dart';
 import '../providers/search_provider.dart';
 import '../services/annotation_export_coordinator.dart';
 import '../services/document_extractor.dart';
+import '../services/epub_service.dart';
 import 'highlight_note_dialog.dart';
 import 'reader_selection_toolbar.dart';
 
@@ -50,6 +51,52 @@ enum NavigationDrawerTab {
         return PhosphorIconsLight.highlighterCircle;
     }
   }
+}
+
+/// Resolves the active index in [flattened] TOC entries for [currentPageIndex].
+///
+/// When multiple TOC entries share the same spine [currentPageIndex] via
+/// `#fragment` anchors, defaults to the first matching entry unless
+/// [activeParagraphIndex] and [fragmentParagraphs] identify a deeper entry at
+/// or before the current reading position.
+int resolveActiveTocIndex(
+  List<TocEntry> flattened,
+  int currentPageIndex, {
+  int? activeParagraphIndex,
+  Map<String, int> fragmentParagraphs = const {},
+}) {
+  var firstExactIndex = -1;
+  var bestExactIndex = -1;
+  var bestExactParagraph = -1;
+  var closestPrecedingIndex = -1;
+
+  for (var i = 0; i < flattened.length; i++) {
+    final entry = flattened[i];
+    if (entry.pageIndex < 0) continue;
+
+    if (entry.pageIndex == currentPageIndex) {
+      if (firstExactIndex == -1) {
+        firstExactIndex = i;
+      }
+      if (activeParagraphIndex != null && fragmentParagraphs.isNotEmpty) {
+        final frag = entry.fragment;
+        final entryParagraph = frag == null
+            ? 0
+            : (fragmentParagraphs[frag] ?? 0);
+        if (entryParagraph <= activeParagraphIndex &&
+            entryParagraph >= bestExactParagraph) {
+          bestExactParagraph = entryParagraph;
+          bestExactIndex = i;
+        }
+      }
+    } else if (entry.pageIndex < currentPageIndex) {
+      closestPrecedingIndex = i;
+    }
+  }
+
+  if (bestExactIndex != -1) return bestExactIndex;
+  if (firstExactIndex != -1) return firstExactIndex;
+  return closestPrecedingIndex;
 }
 
 class ReaderNavigationDrawer extends ConsumerStatefulWidget {
@@ -95,6 +142,8 @@ class _ReaderNavigationDrawerState
   bool _filterHasNoteOnly = false;
   bool _isMultiSelectMode = false;
   final Set<String> _selectedHighlightIds = <String>{};
+  int? _resolvedFragmentsChapter;
+  Map<String, int> _fragmentParagraphs = const {};
   ({String message, bool isError})? _feedbackBanner;
   Timer? _feedbackTimer;
 
@@ -409,6 +458,46 @@ class _ReaderNavigationDrawerState
     );
   }
 
+  void _ensureFragmentsResolved(List<_FlattenedTocItem> flattened) {
+    if (_resolvedFragmentsChapter == widget.currentPageIndex) return;
+    if (!widget.filePath.toLowerCase().endsWith('.epub')) return;
+
+    final fragments = <String>{
+      for (final item in flattened)
+        if (item.entry.pageIndex == widget.currentPageIndex &&
+            item.entry.fragment != null)
+          item.entry.fragment!,
+    };
+    _resolvedFragmentsChapter = widget.currentPageIndex;
+    if (fragments.isEmpty) {
+      _fragmentParagraphs = const {};
+      return;
+    }
+
+    final targetChapter = widget.currentPageIndex;
+    Future<void>(() async {
+      final resolved = <String, int>{};
+      for (final frag in fragments) {
+        try {
+          final para = await EpubService.instance.resolveFragmentParagraphIndex(
+            widget.filePath,
+            targetChapter,
+            frag,
+          );
+          if (para != null) {
+            resolved[frag] = para;
+          }
+        } catch (_) {}
+      }
+      if (!mounted || _resolvedFragmentsChapter != targetChapter) return;
+      if (resolved.isNotEmpty) {
+        setState(() {
+          _fragmentParagraphs = resolved;
+        });
+      }
+    });
+  }
+
   Widget _buildContentsTab({
     required ReaderThemeData theme,
     required bool showPageNumbers,
@@ -461,13 +550,25 @@ class _ReaderNavigationDrawerState
         }
 
         final flattened = _flattenToc(entries);
-        _FlattenedTocItem? currentItem;
-        for (final it in flattened) {
-          if (it.entry.pageIndex >= 0 &&
-              it.entry.pageIndex <= widget.currentPageIndex) {
-            currentItem = it;
-          }
-        }
+        final activeAnchor = ref.watch(activeReadingAnchorProvider);
+        final activeParagraph = activeAnchor != null &&
+                activeAnchor.chapterIndex == widget.currentPageIndex
+            ? activeAnchor.paragraphIndex
+            : null;
+        _ensureFragmentsResolved(flattened);
+
+        final activeIndex = resolveActiveTocIndex(
+          flattened.map((e) => e.entry).toList(growable: false),
+          widget.currentPageIndex,
+          activeParagraphIndex: activeParagraph,
+          fragmentParagraphs: _resolvedFragmentsChapter == widget.currentPageIndex
+              ? _fragmentParagraphs
+              : const {},
+        );
+        final currentItem =
+            activeIndex >= 0 && activeIndex < flattened.length
+                ? flattened[activeIndex]
+                : null;
 
         return ListView.builder(
           itemCount: flattened.length,

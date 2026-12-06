@@ -50,6 +50,7 @@ class LibraryScreen extends ConsumerWidget {
     final isShelf =
         filter.category == LibraryFilterCategory.shelf &&
         filter.shelfId != null;
+    final isCompleted = filter.category == LibraryFilterCategory.completed;
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -73,13 +74,35 @@ class LibraryScreen extends ConsumerWidget {
             ),
             const SizedBox(height: Spacing.xs),
             Text(
-              isFiltered
-                  ? 'Documents added to this shelf will appear here.'
+              isCompleted
+                  ? 'Books you finish or mark as completed will appear here.'
+                  : isFiltered
+                  ? 'Documents added to this view will appear here.'
                   : 'Drag and drop documents here, or click import.',
               style: AppTypography.body.copyWith(color: theme.textMuted),
             ),
             const SizedBox(height: Spacing.xl),
-            if (isShelf)
+            if (isCompleted)
+              FilledButton.icon(
+                onPressed: () => _openMarkCompletedDialog(context, ref),
+                icon: const PhosphorIcon(
+                  PhosphorIconsLight.checkCircle,
+                  size: 18,
+                ),
+                label: const Text('Mark as Completed'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: theme.accent,
+                  foregroundColor: theme.isDark ? Colors.black : Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(Radii.sm),
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: Spacing.lg,
+                    vertical: Spacing.sm,
+                  ),
+                ),
+              )
+            else if (isShelf)
               Wrap(
                 alignment: WrapAlignment.center,
                 spacing: Spacing.sm,
@@ -172,6 +195,7 @@ class LibraryScreen extends ConsumerWidget {
     final isShelf =
         filter.category == LibraryFilterCategory.shelf &&
         filter.shelfId != null;
+    final isCompleted = filter.category == LibraryFilterCategory.completed;
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -262,6 +286,26 @@ class LibraryScreen extends ConsumerWidget {
                       ),
                     ],
                   )
+                else if (isCompleted)
+                  FilledButton.tonalIcon(
+                    onPressed: () => _openMarkCompletedDialog(context, ref),
+                    icon: const PhosphorIcon(
+                      PhosphorIconsLight.checkCircle,
+                      size: 16,
+                    ),
+                    label: const Text('Mark Completed'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: theme.accent.withValues(alpha: 0.15),
+                      foregroundColor: theme.accent,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(Radii.sm),
+                      ),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: Spacing.md,
+                        vertical: Spacing.xs,
+                      ),
+                    ),
+                  )
                 else
                   FilledButton.tonalIcon(
                     onPressed: () => _importDocuments(context, ref),
@@ -349,6 +393,25 @@ class LibraryScreen extends ConsumerWidget {
         SnackBar(
           content: Text(
             'Added $count document${count == 1 ? '' : 's'} to $shelfName',
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _openMarkCompletedDialog(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    final count = await showDialog<int>(
+      context: context,
+      builder: (context) => const AddFromLibraryDialog.markCompleted(),
+    );
+    if (count != null && count > 0 && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Marked $count document${count == 1 ? '' : 's'} as completed',
           ),
         ),
       );

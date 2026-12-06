@@ -12,6 +12,7 @@ class DocumentMetadata {
     required this.title,
     required this.author,
     required this.pageCount,
+    this.chapterCount,
     this.coverRgba,
     this.coverWidth,
     this.coverHeight,
@@ -20,6 +21,7 @@ class DocumentMetadata {
   final String? title;
   final String? author;
   final int pageCount;
+  final int? chapterCount;
   final Uint8List? coverRgba;
   final int? coverWidth;
   final int? coverHeight;
