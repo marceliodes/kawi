@@ -1,6 +1,9 @@
 import 'dart:typed_data';
 
 import '../../../core/database/app_database.dart';
+import 'document_format.dart';
+
+export 'document_format.dart';
 
 /// Abstract base class for all semantic document AST nodes.
 sealed class DocumentNode {
@@ -14,6 +17,7 @@ class TextSegment {
     this.isBold = false,
     this.isItalic = false,
     this.isDropCap = false,
+    this.isCode = false,
     this.href,
   });
 
@@ -21,11 +25,12 @@ class TextSegment {
   final bool isBold;
   final bool isItalic;
   final bool isDropCap;
+  final bool isCode;
   final String? href;
 
   @override
   String toString() =>
-      'TextSegment(text: $text, isBold: $isBold, isItalic: $isItalic, isDropCap: $isDropCap, href: $href)';
+      'TextSegment(text: $text, isBold: $isBold, isItalic: $isItalic, isDropCap: $isDropCap, isCode: $isCode, href: $href)';
 
   @override
   bool operator ==(Object other) =>
@@ -36,17 +41,25 @@ class TextSegment {
           isBold == other.isBold &&
           isItalic == other.isItalic &&
           isDropCap == other.isDropCap &&
+          isCode == other.isCode &&
           href == other.href;
 
   @override
-  int get hashCode => Object.hash(text, isBold, isItalic, isDropCap, href);
+  int get hashCode =>
+      Object.hash(text, isBold, isItalic, isDropCap, isCode, href);
 }
 
 /// Represents a standard paragraph block containing one or more [TextSegment]s.
 class ParagraphNode extends DocumentNode {
-  const ParagraphNode(this.segments);
+  const ParagraphNode(
+    this.segments, {
+    this.isBlockquote = false,
+    this.isCodeBlock = false,
+  });
 
   final List<TextSegment> segments;
+  final bool isBlockquote;
+  final bool isCodeBlock;
 
   /// Returns the flattened plain text string of all segments.
   String get plainText => segments.map((s) => s.text).join();
@@ -149,9 +162,22 @@ class PageChunk {
       'PageChunk(p$pageIndexInChapter in ch$chapterIndex, nodes: ${nodes.length}, P[$startParagraphIndex:$startCharOffset] -> P[$endParagraphIndex:$endCharOffset])';
 }
 
-/// Convenience extension on Drift [DocumentEntry] to detect EPUB documents.
+/// Convenience extension on Drift [DocumentEntry] for format classification.
 extension DocumentEntryX on DocumentEntry {
+  String get normalizedFormat =>
+      DocumentFormat.normalize(format.isNotEmpty ? format : filePath);
+
   bool get isEpub =>
-      format.toLowerCase() == 'epub' ||
-      filePath.toLowerCase().endsWith('.epub');
+      DocumentFormat.normalize(format) == 'epub' ||
+      DocumentFormat.normalize(filePath) == 'epub';
+
+  bool get isReflowable =>
+      DocumentFormat.isReflowable(format) ||
+      DocumentFormat.isReflowable(filePath);
+
+  bool get isFixedLayout => !isReflowable;
+
+  bool get isMuPdfBacked => isFixedLayout;
+
+  String get formatBadge => DocumentFormat.badgeLabel(normalizedFormat);
 }

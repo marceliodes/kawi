@@ -130,7 +130,7 @@ class FilePickerWindows extends FilePickerPlatform {
     final hwndValue = windowsOptions is FilePickerWindowsOptions
         ? windowsOptions.parentWindowHandle
         : null;
-    final filterSpec = _buildWin32FilterString(type, allowedExtensions);
+    final filterSpec = buildWin32FilterString(type, allowedExtensions);
 
     final paths = await Isolate.run(
       () => _openWin32FileDialog(
@@ -148,7 +148,7 @@ class FilePickerWindows extends FilePickerPlatform {
         .toList(growable: false);
   }
 
-  static String _buildWin32FilterString(
+  static String buildWin32FilterString(
     FileType type,
     List<String>? allowedExtensions,
   ) {

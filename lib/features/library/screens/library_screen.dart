@@ -7,6 +7,7 @@ import '../../../core/database/database_provider.dart';
 import '../../../core/theme/reader_theme.dart';
 import '../../../core/theme/spacing.dart';
 import '../../../core/theme/typography.dart';
+import '../../reader/models/document_format.dart';
 import '../../reader/screens/reader_screen.dart';
 import '../../tts/providers/tts_session_provider.dart';
 import '../providers/library_provider.dart';
@@ -515,8 +516,11 @@ class LibraryScreen extends ConsumerWidget {
       }
     } catch (e) {
       if (context.mounted) {
+        final msg = e is DocumentImportException
+            ? e.message
+            : 'Failed to import document: $e';
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to import document: $e')),
+          SnackBar(content: Text(msg)),
         );
       }
     }

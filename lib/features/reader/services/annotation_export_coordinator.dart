@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
 import '../../../core/services/platform_window_service.dart';
+import '../models/document_models.dart';
 import '../models/highlight.dart';
 import '../providers/document_content_provider.dart';
 import 'annotation_export_service.dart';
@@ -143,7 +144,7 @@ class AnnotationExportCoordinator {
     required Highlight highlight,
     String? chapterTitle,
   }) async {
-    final isFixedLayout = !filePath.toLowerCase().endsWith('.epub');
+    final isFixedLayout = !DocumentFormat.isReflowable(filePath);
     var resolvedChapterTitle = chapterTitle;
     if (resolvedChapterTitle == null) {
       final titles = await _resolveChapterTitles(
@@ -206,7 +207,7 @@ class AnnotationExportCoordinator {
   }) async {
     var title = documentTitle?.trim() ?? '';
     var author = documentAuthor?.trim();
-    var isFixedLayout = !filePath.toLowerCase().endsWith('.epub');
+    var isFixedLayout = !DocumentFormat.isReflowable(filePath);
 
     if (title.isEmpty || author == null) {
       try {
@@ -214,9 +215,7 @@ class AnnotationExportCoordinator {
         if (entry != null) {
           if (title.isEmpty) title = entry.title.trim();
           author ??= entry.author?.trim();
-          isFixedLayout =
-              entry.format.toLowerCase() != 'epub' &&
-              !entry.filePath.toLowerCase().endsWith('.epub');
+          isFixedLayout = entry.isFixedLayout;
         }
       } catch (_) {}
     }

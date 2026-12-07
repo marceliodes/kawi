@@ -4,6 +4,7 @@ import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:path/path.dart' as p;
 
+import '../../features/reader/models/document_format.dart';
 import '../utils/app_data_directory.dart';
 
 import 'tables/app_settings.dart';
@@ -153,7 +154,10 @@ class AppDatabase extends _$AppDatabase {
         );
 
         final existingProgress = await getProgressForDocument(id);
-        final targetPage = doc.format.toLowerCase() == 'epub'
+        final isReflowable =
+            DocumentFormat.isReflowable(doc.format) ||
+            DocumentFormat.isReflowable(doc.filePath);
+        final targetPage = isReflowable
             ? (existingProgress?.lastReadPageIndex ?? 0)
             : (doc.pageCount > 0 ? doc.pageCount - 1 : 0);
 

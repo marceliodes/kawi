@@ -53,6 +53,7 @@ class ReaderCanvas extends ConsumerStatefulWidget {
     this.epubChunks,
     this.epubNodes,
     this.isEpub,
+    this.isReflowable,
     this.chapterIndex,
     this.pageIndexInChapter,
     this.onNextChapter,
@@ -83,10 +84,11 @@ class ReaderCanvas extends ConsumerStatefulWidget {
   final VoidCallback? onToggleTts;
   final bool isTtsBarVisible;
 
-  // EPUB Reflow Engine integration properties
+  // Reflow Engine integration properties
   final List<PageChunk>? epubChunks;
   final List<DocumentNode>? epubNodes;
   final bool? isEpub;
+  final bool? isReflowable;
   final int? chapterIndex;
   final int? pageIndexInChapter;
   final VoidCallback? onNextChapter;
@@ -111,7 +113,9 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
   ItemPositionsListener? _internalItemPositionsListener;
 
   bool get _isEpub =>
-      widget.isEpub == true || widget.filePath.toLowerCase().endsWith('.epub');
+      widget.isReflowable ??
+      widget.isEpub ??
+      DocumentFormat.isReflowable(widget.filePath);
 
   PageController? _epubPageController;
   Timer? _oldControllerDisposalTimer;
@@ -3138,7 +3142,7 @@ class _PageContentWidgetState extends ConsumerState<_PageContentWidget> {
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: Spacing.lg),
                 child: Text(
-                  '[Non-text or image content]',
+                  'No extractable text on this page',
                   style: AppTypography.body.copyWith(
                     color: theme.textMuted,
                     fontStyle: FontStyle.italic,
@@ -4025,6 +4029,12 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
     }
 
     TextStyle effectiveStyle = widget.baseStyle;
+    final isCodeBlock =
+        widget.node is ParagraphNode &&
+        (widget.node as ParagraphNode).isCodeBlock;
+    final isBlockquote =
+        widget.node is ParagraphNode &&
+        (widget.node as ParagraphNode).isBlockquote;
     if (widget.node is HeadingNode) {
       final scale = (1.6 - ((widget.node as HeadingNode).level * 0.1)).clamp(
         1.15,
@@ -4033,6 +4043,16 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
       effectiveStyle = widget.baseStyle.copyWith(
         fontSize: (widget.baseStyle.fontSize ?? 16.0) * scale,
         fontWeight: FontWeight.bold,
+      );
+    } else if (isCodeBlock) {
+      effectiveStyle = widget.baseStyle.copyWith(
+        fontFamily: 'monospace',
+        fontSize: ((widget.baseStyle.fontSize ?? 16.0) * 0.9).clamp(11.0, 24.0),
+      );
+    } else if (isBlockquote) {
+      effectiveStyle = widget.baseStyle.copyWith(
+        fontStyle: FontStyle.italic,
+        color: widget.theme.textPrimary.withValues(alpha: 0.9),
       );
     }
 
@@ -4342,7 +4362,7 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
 
     final Widget textWidget = buildTextWidget(buildContentSpan());
 
-    return MouseRegion(
+    Widget decoratedChild = MouseRegion(
       onEnter: (_) => _activateSelectable(),
       child: Listener(
         onPointerDown: (event) {
@@ -4378,5 +4398,30 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
         child: textWidget,
       ),
     );
+
+    if (isCodeBlock) {
+      decoratedChild = Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(Spacing.sm),
+        decoration: BoxDecoration(
+          color: widget.theme.bgCard,
+          borderRadius: BorderRadius.circular(Radii.sm),
+          border: Border.all(color: widget.theme.borderSubtle),
+        ),
+        child: decoratedChild,
+      );
+    } else if (isBlockquote) {
+      decoratedChild = Container(
+        padding: const EdgeInsets.only(left: Spacing.sm),
+        decoration: BoxDecoration(
+          border: Border(
+            left: BorderSide(color: widget.theme.borderSubtle, width: 3),
+          ),
+        ),
+        child: decoratedChild,
+      );
+    }
+
+    return decoratedChild;
   }
 }

@@ -7,7 +7,8 @@ class Documents extends Table {
   TextColumn get author => text().nullable()();
   TextColumn get filePath => text()();
   TextColumn get coverPath => text().nullable()();
-  TextColumn get format => text()(); // 'epub', 'pdf', 'mobi', 'azw'
+  TextColumn get format =>
+      text()(); // 'epub', 'fb2', 'md', 'txt', 'pdf', 'mobi', 'cbz', 'xps'
   IntColumn get pageCount => integer().withDefault(const Constant(0))();
   DateTimeColumn get addedAt => dateTime()();
   DateTimeColumn get lastReadAt => dateTime().nullable()();

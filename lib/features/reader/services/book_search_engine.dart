@@ -6,6 +6,9 @@ import '../models/search_models.dart';
 import '../providers/document_content_provider.dart';
 import 'document_extractor.dart';
 import 'epub_parser.dart';
+import 'fb2_document_service.dart';
+import 'markdown_document_service.dart';
+import 'plain_text_document_service.dart';
 
 /// Represents an active in-book search operation backed by a background worker isolate.
 class BookSearchSession {
@@ -107,12 +110,38 @@ class BookSearchEngine {
       }
 
       final bytes = file.readAsBytesSync();
-      final bookRef = await EpubParser.openBook(bytes);
-      final toc = await EpubParser.extractTableOfContentsFromRef(bookRef);
+      final format = DocumentFormat.normalize(payload.filePath);
 
-      // Resolve canonical OPF spine chapter list
-      final spineEntries = await EpubParser.resolveSpineEntries(bookRef);
-      final totalChapters = spineEntries.length;
+      final List<TocEntry> toc;
+      final int totalChapters;
+      final Future<List<DocumentNode>> Function(int chIdx) loadChapterNodes;
+
+      if (format == 'fb2' || format == 'md' || format == 'txt') {
+        final parsed = switch (format) {
+          'fb2' => Fb2Parser.parseBytes(bytes, filePath: payload.filePath),
+          'md' => MarkdownParser.parseBytes(bytes, filePath: payload.filePath),
+          _ => PlainTextParser.parseBytes(bytes, filePath: payload.filePath),
+        };
+        toc = parsed.toc;
+        totalChapters = parsed.chapters.length;
+        loadChapterNodes = (chIdx) async => parsed.chapters[chIdx];
+      } else {
+        final bookRef = await EpubParser.openBook(bytes);
+        toc = await EpubParser.extractTableOfContentsFromRef(bookRef);
+
+        // Resolve canonical OPF spine chapter list
+        final spineEntries = await EpubParser.resolveSpineEntries(bookRef);
+        totalChapters = spineEntries.length;
+        loadChapterNodes = (chIdx) async {
+          String? html;
+          try {
+            html = await spineEntries[chIdx].fileRef.readContentAsText();
+          } catch (_) {}
+          if (html == null || html.trim().isEmpty) return const [];
+          // Parse HTML text nodes only (passing null for images avoids decompressing image bytes)
+          return EpubParser.parseChapterHtml(html, null);
+        };
+      }
 
       // Build regex pattern
       final escaped = RegExp.escape(payload.query);
@@ -123,14 +152,9 @@ class BookSearchEngine {
 
       for (var chIdx = 0; chIdx < totalChapters; chIdx++) {
         final chapterTitle = _resolveChapterTitle(toc, chIdx);
-        String? html;
-        try {
-          html = await spineEntries[chIdx].fileRef.readContentAsText();
-        } catch (_) {}
+        final nodes = await loadChapterNodes(chIdx);
 
-        if (html != null && html.trim().isNotEmpty) {
-          // Parse HTML text nodes only (passing null for images avoids decompressing image bytes)
-          final nodes = EpubParser.parseChapterHtml(html, null);
+        if (nodes.isNotEmpty) {
           final chapterMatches = <SearchMatch>[];
 
           // Iterate the full node list by index to guarantee exact parity with ReadingAnchor coordinates

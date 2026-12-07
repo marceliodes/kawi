@@ -13,8 +13,9 @@ import '../../../core/theme/reader_theme.dart';
 import '../../../core/theme/spacing.dart';
 import '../../../core/theme/typography.dart';
 import '../../../core/utils/app_data_directory.dart';
+import '../../reader/models/document_models.dart';
 import '../../reader/providers/document_content_provider.dart';
-import '../../reader/services/epub_service.dart';
+import '../../reader/services/document_extractor.dart';
 import '../providers/library_provider.dart';
 import '../services/document_ingestion_service.dart';
 import 'typeset_book_jacket.dart';
@@ -59,8 +60,8 @@ class _BookCardState extends ConsumerState<BookCard> {
 
   void _checkAndHealCover() {
     final doc = widget.document;
-    final isEpub = doc.format.toLowerCase() == 'epub';
-    if (!isEpub) return;
+    final fmt = doc.normalizedFormat;
+    if (fmt != 'epub' && fmt != 'fb2') return;
 
     final hasCoverFile =
         doc.coverPath != null && File(doc.coverPath!).existsSync();
@@ -76,8 +77,7 @@ class _BookCardState extends ConsumerState<BookCard> {
     if (!File(doc.filePath).existsSync()) return;
 
     try {
-      final bytes =
-          await EpubService.instance.extractEpubCoverBytes(doc.filePath);
+      final bytes = await DocumentExtractor.extractCoverBytes(doc.filePath);
       if (bytes != null && bytes.isNotEmpty && mounted) {
         setState(() {
           _inMemoryCoverBytes = bytes;
@@ -116,7 +116,10 @@ class _BookCardState extends ConsumerState<BookCard> {
     final theme = ReaderTheme.of(context);
     final progressAsync = ref.watch(documentProgressProvider(document.id));
 
-    final isEpub = document.format.toLowerCase() == 'epub';
+    final isReflowable = document.isReflowable;
+    final hasEmbeddedCoverFormat =
+        document.normalizedFormat == 'epub' ||
+        document.normalizedFormat == 'fb2';
     final hasCoverFile =
         document.coverPath != null && File(document.coverPath!).existsSync();
 
@@ -124,7 +127,7 @@ class _BookCardState extends ConsumerState<BookCard> {
     if (hasCoverFile) {
       final isBmp = document.coverPath!.toLowerCase().endsWith('.bmp');
       if (isBmp) {
-        if (isEpub) {
+        if (hasEmbeddedCoverFormat) {
           isCoverBlack = true;
         } else {
           try {
@@ -256,7 +259,7 @@ class _BookCardState extends ConsumerState<BookCard> {
                   }
 
                   if (progress != null) {
-                    final totalForProgress = isEpub
+                    final totalForProgress = isReflowable
                         ? ref
                               .watch(
                                 epubChapterCountProvider(document.filePath),
@@ -300,8 +303,8 @@ class _BookCardState extends ConsumerState<BookCard> {
                   // Default when not yet read
                   return Text(
                     document.pageCount > 0
-                        ? '${document.pageCount} pages • ${document.format.toUpperCase()}'
-                        : document.format.toUpperCase(),
+                        ? '${document.pageCount} pages • ${document.formatBadge}'
+                        : document.formatBadge,
                     style: AppTypography.micro.copyWith(
                       color: theme.textMuted,
                       fontSize: 10,
