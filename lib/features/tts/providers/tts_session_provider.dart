@@ -277,7 +277,7 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
     if (generation != _sessionGeneration) return false;
 
     try {
-      if (document.format.toLowerCase() == 'epub') {
+      if (document.isReflowable) {
         final chapterNodes = await ref.read(
           documentChapterNodesProvider((
             filePath: document.filePath,
@@ -425,7 +425,7 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
   }
 
   String _fallbackChapterTitle(DocumentEntry document, int chapterIndex) {
-    return document.format.toLowerCase() == 'epub'
+    return document.isReflowable
         ? 'Chapter ${chapterIndex + 1}'
         : 'Page ${chapterIndex + 1}';
   }

@@ -7,6 +7,7 @@ import '../../../core/theme/reader_theme.dart';
 import '../../../core/theme/spacing.dart';
 import '../../../core/theme/typography.dart';
 import '../../../shared/widgets/settings_modal.dart';
+import '../../reader/models/document_format.dart';
 import '../providers/library_provider.dart';
 import '../widgets/sidebar_widget.dart';
 import 'library_screen.dart';
@@ -40,8 +41,11 @@ class _KawiShellState extends ConsumerState<KawiShell> {
           await service.ingestFiles(paths, shelfId: shelfId);
         } catch (e) {
           if (context.mounted) {
+            final msg = e is DocumentImportException
+                ? e.message
+                : 'Failed to import dropped files: $e';
             ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('Failed to import dropped files: $e')),
+              SnackBar(content: Text(msg)),
             );
           }
         }
@@ -111,11 +115,12 @@ class _KawiShellState extends ConsumerState<KawiShell> {
                   ),
                   const SizedBox(height: Spacing.xs),
                   Text(
-                    'EPUB, PDF, MOBI, AZW',
+                    DocumentFormat.supportedFormatsDisplay,
                     style: AppTypography.body.copyWith(
                       color: theme.textMuted,
                       fontWeight: FontWeight.w500,
                     ),
+                    textAlign: TextAlign.center,
                   ),
                 ],
               ),

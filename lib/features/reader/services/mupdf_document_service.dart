@@ -1,7 +1,10 @@
+import 'dart:convert';
 import 'dart:ffi';
+import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:archive/archive.dart';
 import 'package:ffi/ffi.dart';
 
 import '../../../core/ffi/mupdf_bindings.dart';
@@ -52,12 +55,151 @@ class MuPdfDocumentService implements DocumentService {
     return paragraphs;
   }
 
+  // --- Pre-flight validation for fixed-layout formats ---
+
+  static const Set<String> _cbzImageExtensions = {
+    '.png',
+    '.jpg',
+    '.jpeg',
+    '.webp',
+    '.gif',
+    '.bmp',
+  };
+
+  /// Validates [bytes] for fixed-layout formats (`.pdf`, `.mobi`, `.cbz`, `.xps`)
+  /// before handing off to MuPDF, catching empty, corrupted, or DRM-protected
+  /// files with clear user-facing [DocumentImportException] errors.
+  static void validateFixedLayoutBytes(Uint8List bytes, String filePath) {
+    if (bytes.isEmpty) {
+      throw const DocumentImportException(
+        'This file is empty and cannot be imported.',
+      );
+    }
+
+    final ext = DocumentFormat.normalize(filePath);
+    switch (ext) {
+      case 'pdf':
+        final headerLen = bytes.length.clamp(0, 1024);
+        final header = latin1.decode(
+          Uint8List.sublistView(bytes, 0, headerLen),
+          allowInvalid: true,
+        );
+        if (!header.contains('%PDF-')) {
+          throw const DocumentImportException(
+            'This PDF file is corrupted or unreadable.',
+          );
+        }
+        return;
+
+      case 'mobi':
+        _validateMobiBytes(bytes);
+        return;
+
+      case 'cbz':
+        final Archive archive;
+        try {
+          archive = ZipDecoder().decodeBytes(bytes);
+        } catch (_) {
+          throw const DocumentImportException(
+            'This CBZ archive is corrupted or unreadable.',
+          );
+        }
+        final hasImage = archive.files.any((f) {
+          if (!f.isFile) return false;
+          final lower = f.name.toLowerCase();
+          return _cbzImageExtensions.any(lower.endsWith);
+        });
+        if (!hasImage) {
+          throw const DocumentImportException(
+            'This CBZ archive contains no supported page images.',
+          );
+        }
+        return;
+
+      case 'xps':
+        if (bytes.length < 4 || bytes[0] != 0x50 || bytes[1] != 0x4B) {
+          throw const DocumentImportException(
+            'This XPS file is corrupted or unreadable.',
+          );
+        }
+        try {
+          final archive = ZipDecoder().decodeBytes(bytes);
+          if (archive.files.isEmpty) {
+            throw const DocumentImportException(
+              'This XPS file is corrupted or unreadable.',
+            );
+          }
+        } catch (e) {
+          if (e is DocumentImportException) rethrow;
+          throw const DocumentImportException(
+            'This XPS file is corrupted or unreadable.',
+          );
+        }
+        return;
+    }
+  }
+
+  static void _validateMobiBytes(Uint8List bytes) {
+    if (bytes.length < 86) {
+      throw const DocumentImportException(
+        'This MOBI file is corrupted or unreadable.',
+      );
+    }
+
+    final bd = ByteData.sublistView(bytes);
+    final numRecords = bd.getUint16(76);
+    if (numRecords < 1 || 78 + numRecords * 8 > bytes.length) {
+      throw const DocumentImportException(
+        'This MOBI file is corrupted or unreadable.',
+      );
+    }
+
+    final rec0Offset = bd.getUint32(78);
+    if (rec0Offset < 78 + numRecords * 8 || rec0Offset + 16 > bytes.length) {
+      throw const DocumentImportException(
+        'This MOBI file is corrupted or unreadable.',
+      );
+    }
+
+    final typeCreator = ascii.decode(
+      Uint8List.sublistView(bytes, 60, 68),
+      allowInvalid: true,
+    );
+    final compression = bd.getUint16(rec0Offset);
+    final encryptionType = bd.getUint16(rec0Offset + 12);
+
+    if (encryptionType != 0) {
+      throw const DocumentImportException(
+        'This MOBI file is DRM-protected and cannot be opened in Kawi.',
+      );
+    }
+
+    final validSignature =
+        typeCreator == 'BOOKMOBI' || typeCreator == 'TEXtREAd';
+    final validCompression =
+        compression == 1 || compression == 2 || compression == 17480;
+    if (!validSignature && !validCompression) {
+      throw const DocumentImportException(
+        'This MOBI file is corrupted or unreadable.',
+      );
+    }
+  }
+
   // --- Synchronous worker routines (executed strictly inside isolates) ---
 
   static DocumentMetadata _extractMetadataSync(
     String filePath,
     bool includeCover,
   ) {
+    final file = File(filePath);
+    if (!file.existsSync()) {
+      throw DocumentImportException(
+        '${DocumentFormat.badgeLabel(filePath)} file not found: $filePath',
+      );
+    }
+    validateFixedLayoutBytes(file.readAsBytesSync(), filePath);
+
+    final formatLabel = DocumentFormat.badgeLabel(filePath);
     final bindings = MuPdfBindings.instance;
     final ctx = bindings.createContext();
     try {
@@ -66,10 +208,17 @@ class MuPdfDocumentService implements DocumentService {
       try {
         doc = bindings.fzOpenDocument(ctx, pathUtf8);
         if (doc == nullptr) {
-          throw StateError('Failed to open document: $filePath');
+          throw DocumentImportException(
+            'Unable to open $formatLabel file. It may be corrupted, DRM-protected, or unsupported.',
+          );
         }
 
         final pageCount = bindings.fzCountPages(ctx, doc);
+        if (pageCount <= 0) {
+          throw DocumentImportException(
+            'This $formatLabel file has no readable pages or may be corrupted.',
+          );
+        }
 
         // Extract Title & Author
         String? title;
@@ -255,6 +404,22 @@ class MuPdfDocumentService implements DocumentService {
           throw StateError('Failed to open document: $filePath');
         }
 
+        final isImageOnlyFormat = DocumentFormat.normalize(filePath) == 'cbz';
+        if (isImageOnlyFormat) {
+          final pageImageBytes = _rasterizePageAsBmp(
+            bindings,
+            ctx,
+            doc,
+            pageIndex,
+          );
+          return PageContent(
+            pageIndex: pageIndex,
+            plainText: '',
+            words: const [],
+            imageBytes: pageImageBytes,
+          );
+        }
+
         final page = bindings.fzLoadPage(ctx, doc, pageIndex);
         if (page == nullptr) {
           return PageContent(
@@ -267,10 +432,17 @@ class MuPdfDocumentService implements DocumentService {
         try {
           final stextPage = bindings.fzNewStextPageFromPage(ctx, page, nullptr);
           if (stextPage == nullptr) {
+            final pageImageBytes = _rasterizePageAsBmp(
+              bindings,
+              ctx,
+              doc,
+              pageIndex,
+            );
             return PageContent(
               pageIndex: pageIndex,
               plainText: '',
               words: const [],
+              imageBytes: pageImageBytes,
             );
           }
 

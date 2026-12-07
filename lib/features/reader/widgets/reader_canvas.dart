@@ -27,6 +27,7 @@ import '../services/chapter_paginator.dart';
 import '../services/highlight_span_builder.dart';
 import 'highlight_note_dialog.dart';
 import 'chapter_skeleton_placeholder.dart';
+import 'pdf_page_sheet.dart';
 import 'reader_selection_toolbar.dart';
 import '../../tts/models/tts_models.dart';
 import '../../tts/providers/tts_provider.dart';
@@ -52,6 +53,7 @@ class ReaderCanvas extends ConsumerStatefulWidget {
     this.epubChunks,
     this.epubNodes,
     this.isEpub,
+    this.isReflowable,
     this.chapterIndex,
     this.pageIndexInChapter,
     this.onNextChapter,
@@ -82,10 +84,11 @@ class ReaderCanvas extends ConsumerStatefulWidget {
   final VoidCallback? onToggleTts;
   final bool isTtsBarVisible;
 
-  // EPUB Reflow Engine integration properties
+  // Reflow Engine integration properties
   final List<PageChunk>? epubChunks;
   final List<DocumentNode>? epubNodes;
   final bool? isEpub;
+  final bool? isReflowable;
   final int? chapterIndex;
   final int? pageIndexInChapter;
   final VoidCallback? onNextChapter;
@@ -110,7 +113,9 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
   ItemPositionsListener? _internalItemPositionsListener;
 
   bool get _isEpub =>
-      widget.isEpub == true || widget.filePath.toLowerCase().endsWith('.epub');
+      widget.isReflowable ??
+      widget.isEpub ??
+      DocumentFormat.isReflowable(widget.filePath);
 
   PageController? _epubPageController;
   Timer? _oldControllerDisposalTimer;
@@ -2709,129 +2714,196 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
   Widget _buildContinuousView(ReaderThemeData theme) {
     final effectivePageCount = widget.pageCount > 0 ? widget.pageCount : 1;
 
-    return ScrollablePositionedList.builder(
-      itemScrollController: _effectiveItemScrollController,
-      itemPositionsListener: _effectiveItemPositionsListener,
-      initialScrollIndex: widget.initialPageIndex.clamp(
-        0,
-        effectivePageCount - 1,
-      ),
-      physics: const AlwaysScrollableScrollPhysics(),
-      padding: EdgeInsets.symmetric(
-        horizontal: widget.settings.horizontalPadding,
-        vertical: Spacing.xl + 40.0,
-      ),
-      itemCount: effectivePageCount,
-      itemBuilder: (context, index) {
-        return RepaintBoundary(
-          key: ValueKey('page_$index'),
-          child: Center(
-            child: Container(
-              constraints: BoxConstraints(
-                maxWidth: widget.settings.contentMaxWidth,
-              ),
-              child: _PageContentWidget(
-                filePath: widget.filePath,
-                pageIndex: index,
-                settings: widget.settings,
-                onPlayFromHere: widget.onPlayFromHere,
-                isUserDesynced: widget.isUserDesyncedFromTts,
-                onProgrammaticScroll: _setProgrammaticScroll,
-              ),
+    return ColoredBox(
+      key: const ValueKey('pdf_continuous_backdrop'),
+      color: theme.pdfViewportBackdrop,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final isCompact =
+              constraints.maxWidth < PdfPageLayoutMetrics.compactBreakpoint;
+          final outerHorizontalPadding = isCompact
+              ? PdfPageLayoutMetrics.compactOuterHorizontalPadding
+              : widget.settings.horizontalPadding;
+
+          return ScrollablePositionedList.builder(
+            itemScrollController: _effectiveItemScrollController,
+            itemPositionsListener: _effectiveItemPositionsListener,
+            initialScrollIndex: widget.initialPageIndex.clamp(
+              0,
+              effectivePageCount - 1,
             ),
-          ),
-        );
-      },
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: EdgeInsets.only(
+              left: outerHorizontalPadding,
+              right: outerHorizontalPadding,
+              top: Spacing.xl + 40.0,
+              bottom: 96.0,
+            ),
+            itemCount: effectivePageCount,
+            itemBuilder: (context, index) {
+              return RepaintBoundary(
+                key: ValueKey('page_$index'),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: widget.settings.contentMaxWidth,
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        PdfPageSheet(
+                          key: ValueKey('pdf_page_sheet_$index'),
+                          theme: theme,
+                          isCompact: isCompact,
+                          child: _PageContentWidget(
+                            filePath: widget.filePath,
+                            pageIndex: index,
+                            settings: widget.settings,
+                            onPlayFromHere: widget.onPlayFromHere,
+                            isUserDesynced: widget.isUserDesyncedFromTts,
+                            onProgrammaticScroll: _setProgrammaticScroll,
+                          ),
+                        ),
+                        PdfPageFooterDivider(
+                          key: ValueKey('pdf_page_divider_$index'),
+                          pageNumber: index + 1,
+                          pageCount: effectivePageCount,
+                          isLastPage: index == effectivePageCount - 1,
+                          theme: theme,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          );
+        },
+      ),
     );
   }
 
   Widget _buildPaginatedView(ReaderThemeData theme) {
     final effectivePageCount = widget.pageCount > 0 ? widget.pageCount : 1;
 
-    return Stack(
-      children: [
-        PageView.builder(
-          controller: widget.pageController,
-          physics: const PageScrollPhysics(
-            parent: AlwaysScrollableScrollPhysics(
-              parent: ClampingScrollPhysics(),
+    return ColoredBox(
+      key: const ValueKey('pdf_paginated_backdrop'),
+      color: theme.pdfViewportBackdrop,
+      child: Stack(
+        children: [
+          PageView.builder(
+            controller: widget.pageController,
+            physics: const PageScrollPhysics(
+              parent: AlwaysScrollableScrollPhysics(
+                parent: ClampingScrollPhysics(),
+              ),
             ),
+            itemCount: effectivePageCount,
+            onPageChanged: (index) {
+              _focusNode.requestFocus();
+              if (!_isProgrammaticNavigation) {
+                widget.onUserNavigated?.call();
+              }
+              widget.onPageChanged(index, 0.0);
+            },
+            itemBuilder: (context, index) {
+              return GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: () {
+                  _focusNode.requestFocus();
+                  widget.onToggleChrome();
+                },
+                child: LayoutBuilder(
+                  builder: (context, viewportConstraints) {
+                    final isCompact =
+                        viewportConstraints.maxWidth <
+                        PdfPageLayoutMetrics.compactBreakpoint;
+                    final outerHorizontalPadding = isCompact
+                        ? PdfPageLayoutMetrics.compactOuterHorizontalPadding
+                        : widget.settings.horizontalPadding;
+                    const topPadding = Spacing.xl + 40.0;
+                    const bottomPadding =
+                        EpubPaginationMetrics.bottomHeadroom + Spacing.md;
+                    final minContentHeight =
+                        (viewportConstraints.maxHeight -
+                                topPadding -
+                                bottomPadding)
+                            .clamp(0.0, double.infinity);
+
+                    return SingleChildScrollView(
+                      padding: EdgeInsets.fromLTRB(
+                        outerHorizontalPadding,
+                        topPadding,
+                        outerHorizontalPadding,
+                        bottomPadding,
+                      ),
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(minHeight: minContentHeight),
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: widget.settings.contentMaxWidth,
+                            ),
+                            child: PdfPageSheet(
+                              key: ValueKey('pdf_paginated_page_sheet_$index'),
+                              theme: theme,
+                              isCompact: isCompact,
+                              child: _PageContentWidget(
+                                filePath: widget.filePath,
+                                pageIndex: index,
+                                settings: widget.settings,
+                                onPlayFromHere: widget.onPlayFromHere,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              );
+            },
           ),
-          itemCount: effectivePageCount,
-          onPageChanged: (index) {
-            _focusNode.requestFocus();
-            if (!_isProgrammaticNavigation) {
-              widget.onUserNavigated?.call();
-            }
-            widget.onPageChanged(index, 0.0);
-          },
-          itemBuilder: (context, index) {
-            return GestureDetector(
-              behavior: HitTestBehavior.translucent,
-              onTap: () {
-                _focusNode.requestFocus();
-                widget.onToggleChrome();
-              },
-              child: Center(
-                child: Container(
-                  constraints: BoxConstraints(
-                    maxWidth: widget.settings.contentMaxWidth,
-                  ),
-                  padding: EdgeInsets.symmetric(
-                    horizontal: widget.settings.horizontalPadding,
-                    vertical: Spacing.xl + 40.0,
-                  ),
-                  child: SingleChildScrollView(
-                    child: _PageContentWidget(
-                      filePath: widget.filePath,
-                      pageIndex: index,
-                      settings: widget.settings,
-                      onPlayFromHere: widget.onPlayFromHere,
+
+          ..._buildEdgeNavigationOverlays(
+            theme,
+            viewportWidth: MediaQuery.sizeOf(context).width,
+          ),
+
+          // Default Page Progress Footer for PDF/paginated mode (smoothly cross-fades when TTS transport bar is visible)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: EpubPaginationMetrics.bottomHeadroom,
+            child: AnimatedOpacity(
+              opacity:
+                  (widget.isTtsBarVisible ||
+                      ref.watch(ttsStateProvider.select((s) => s.isPlaying)))
+                  ? 0.0
+                  : 1.0,
+              duration: const Duration(milliseconds: 250),
+              curve: Curves.easeInOutCubic,
+              child: IgnorePointer(
+                ignoring:
+                    widget.isTtsBarVisible ||
+                    ref.watch(ttsStateProvider.select((s) => s.isPlaying)),
+                child: Center(
+                  child: Text(
+                    '${(_safeGetPage(widget.pageController)?.round() ?? widget.initialPageIndex) + 1} / $effectivePageCount',
+                    key: const ValueKey('pdf_paginated_page_progress_footer'),
+                    style: AppTypography.micro.copyWith(
+                      color: theme.textMuted,
+                      letterSpacing: 0.5,
                     ),
                   ),
                 ),
               ),
-            );
-          },
-        ),
-
-        ..._buildEdgeNavigationOverlays(
-          theme,
-          viewportWidth: MediaQuery.sizeOf(context).width,
-        ),
-
-        // Default Page Progress Footer for PDF/paginated mode (smoothly cross-fades when TTS transport bar is visible)
-        Positioned(
-          left: 0,
-          right: 0,
-          bottom: 0,
-          height: EpubPaginationMetrics.bottomHeadroom,
-          child: AnimatedOpacity(
-            opacity:
-                (widget.isTtsBarVisible ||
-                    ref.watch(ttsStateProvider.select((s) => s.isPlaying)))
-                ? 0.0
-                : 1.0,
-            duration: const Duration(milliseconds: 250),
-            curve: Curves.easeInOutCubic,
-            child: IgnorePointer(
-              ignoring:
-                  widget.isTtsBarVisible ||
-                  ref.watch(ttsStateProvider.select((s) => s.isPlaying)),
-              child: Center(
-                child: Text(
-                  '${(_safeGetPage(widget.pageController)?.round() ?? widget.initialPageIndex) + 1} / $effectivePageCount',
-                  key: const ValueKey('pdf_paginated_page_progress_footer'),
-                  style: AppTypography.micro.copyWith(
-                    color: theme.textMuted,
-                    letterSpacing: 0.5,
-                  ),
-                ),
-              ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -3018,112 +3090,107 @@ class _PageContentWidgetState extends ConsumerState<_PageContentWidget> {
           });
         }
 
-        return Padding(
-          padding: EdgeInsets.only(
-            bottom: isPaginated ? Spacing.xl : Spacing.sm,
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (isPaginated)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: Spacing.sm),
-                  child: Row(
-                    children: [
-                      Text(
-                        'Page ${widget.pageIndex + 1}',
-                        style: AppTypography.micro.copyWith(
-                          color: theme.textMuted,
-                          letterSpacing: 0.5,
-                        ),
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (isPaginated)
+              Padding(
+                padding: const EdgeInsets.only(bottom: Spacing.sm),
+                child: Row(
+                  children: [
+                    Text(
+                      'Page ${widget.pageIndex + 1}',
+                      style: AppTypography.micro.copyWith(
+                        color: theme.textMuted,
+                        letterSpacing: 0.5,
                       ),
-                      const Expanded(
-                        child: Padding(
-                          padding: EdgeInsets.symmetric(horizontal: Spacing.sm),
-                          child: Divider(height: 1),
-                        ),
+                    ),
+                    const Expanded(
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(horizontal: Spacing.sm),
+                        child: Divider(height: 1),
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
+              ),
 
-              if (text.isEmpty &&
-                  content.imageBytes != null &&
-                  content.imageBytes!.isNotEmpty)
-                GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () {
-                    final canvasState = context
-                        .findAncestorStateOfType<ReaderCanvasState>();
-                    canvasState?.requestFocus();
-                    canvasState?.widget.onToggleChrome();
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: Spacing.sm),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(4),
-                      child: Image.memory(
-                        content.imageBytes!,
-                        fit: BoxFit.contain,
-                        gaplessPlayback: true,
-                      ),
+            if (text.isEmpty &&
+                content.imageBytes != null &&
+                content.imageBytes!.isNotEmpty)
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  final canvasState = context
+                      .findAncestorStateOfType<ReaderCanvasState>();
+                  canvasState?.requestFocus();
+                  canvasState?.widget.onToggleChrome();
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: Spacing.sm),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(4),
+                    child: Image.memory(
+                      content.imageBytes!,
+                      fit: BoxFit.contain,
+                      gaplessPlayback: true,
                     ),
                   ),
-                )
-              else if (text.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: Spacing.lg),
-                  child: Text(
-                    '[Non-text or image content]',
-                    style: AppTypography.body.copyWith(
-                      color: theme.textMuted,
-                      fontStyle: FontStyle.italic,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                )
-              else
-                SelectableText.rich(
-                  _buildHighlightedTextSpan(
-                    text: text,
-                    baseStyle: TextStyle(
-                      fontFamily: widget.settings.fontFamily,
-                      fontSize: widget.settings.fontSize,
-                      height: widget.settings.lineHeight,
-                      color: theme.textPrimary,
-                    ),
-                    theme: theme,
-                    ttsState: ref.watch(ttsStateProvider),
-                  ),
-                  textAlign: TextAlign.start,
-                  onTap: () {
-                    final hadSelection =
-                        _activeSelection != null &&
-                        !_activeSelection!.isCollapsed;
-                    if (!hadSelection) {
-                      clearSelection();
-                    }
-                    final canvasState = context
-                        .findAncestorStateOfType<ReaderCanvasState>();
-                    canvasState?.requestFocus();
-                    if (!hadSelection) {
-                      canvasState?.widget.onToggleChrome();
-                    }
-                  },
-                  onSelectionChanged: _handlePageSelectionChanged,
-                  contextMenuBuilder: (context, editableTextState) {
-                    _lastEditableTextState = editableTextState;
-                    return _buildReaderContextMenu(
-                      context,
-                      editableTextState,
-                      theme,
-                      onPlayFromHere: widget.onPlayFromHere,
-                      nodeText: text,
-                    );
-                  },
                 ),
-            ],
-          ),
+              )
+            else if (text.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: Spacing.lg),
+                child: Text(
+                  'No extractable text on this page',
+                  style: AppTypography.body.copyWith(
+                    color: theme.textMuted,
+                    fontStyle: FontStyle.italic,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+              )
+            else
+              SelectableText.rich(
+                _buildHighlightedTextSpan(
+                  text: text,
+                  baseStyle: TextStyle(
+                    fontFamily: widget.settings.fontFamily,
+                    fontSize: widget.settings.fontSize,
+                    height: widget.settings.lineHeight,
+                    color: theme.textPrimary,
+                  ),
+                  theme: theme,
+                  ttsState: ref.watch(ttsStateProvider),
+                ),
+                textAlign: TextAlign.start,
+                onTap: () {
+                  final hadSelection =
+                      _activeSelection != null &&
+                      !_activeSelection!.isCollapsed;
+                  if (!hadSelection) {
+                    clearSelection();
+                  }
+                  final canvasState = context
+                      .findAncestorStateOfType<ReaderCanvasState>();
+                  canvasState?.requestFocus();
+                  if (!hadSelection) {
+                    canvasState?.widget.onToggleChrome();
+                  }
+                },
+                onSelectionChanged: _handlePageSelectionChanged,
+                contextMenuBuilder: (context, editableTextState) {
+                  _lastEditableTextState = editableTextState;
+                  return _buildReaderContextMenu(
+                    context,
+                    editableTextState,
+                    theme,
+                    onPlayFromHere: widget.onPlayFromHere,
+                    nodeText: text,
+                  );
+                },
+              ),
+          ],
         );
       },
     );
@@ -3962,6 +4029,12 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
     }
 
     TextStyle effectiveStyle = widget.baseStyle;
+    final isCodeBlock =
+        widget.node is ParagraphNode &&
+        (widget.node as ParagraphNode).isCodeBlock;
+    final isBlockquote =
+        widget.node is ParagraphNode &&
+        (widget.node as ParagraphNode).isBlockquote;
     if (widget.node is HeadingNode) {
       final scale = (1.6 - ((widget.node as HeadingNode).level * 0.1)).clamp(
         1.15,
@@ -3970,6 +4043,16 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
       effectiveStyle = widget.baseStyle.copyWith(
         fontSize: (widget.baseStyle.fontSize ?? 16.0) * scale,
         fontWeight: FontWeight.bold,
+      );
+    } else if (isCodeBlock) {
+      effectiveStyle = widget.baseStyle.copyWith(
+        fontFamily: 'monospace',
+        fontSize: ((widget.baseStyle.fontSize ?? 16.0) * 0.9).clamp(11.0, 24.0),
+      );
+    } else if (isBlockquote) {
+      effectiveStyle = widget.baseStyle.copyWith(
+        fontStyle: FontStyle.italic,
+        color: widget.theme.textPrimary.withValues(alpha: 0.9),
       );
     }
 
@@ -4279,7 +4362,7 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
 
     final Widget textWidget = buildTextWidget(buildContentSpan());
 
-    return MouseRegion(
+    Widget decoratedChild = MouseRegion(
       onEnter: (_) => _activateSelectable(),
       child: Listener(
         onPointerDown: (event) {
@@ -4315,5 +4398,30 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
         child: textWidget,
       ),
     );
+
+    if (isCodeBlock) {
+      decoratedChild = Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(Spacing.sm),
+        decoration: BoxDecoration(
+          color: widget.theme.bgCard,
+          borderRadius: BorderRadius.circular(Radii.sm),
+          border: Border.all(color: widget.theme.borderSubtle),
+        ),
+        child: decoratedChild,
+      );
+    } else if (isBlockquote) {
+      decoratedChild = Container(
+        padding: const EdgeInsets.only(left: Spacing.sm),
+        decoration: BoxDecoration(
+          border: Border(
+            left: BorderSide(color: widget.theme.borderSubtle, width: 3),
+          ),
+        ),
+        child: decoratedChild,
+      );
+    }
+
+    return decoratedChild;
   }
 }

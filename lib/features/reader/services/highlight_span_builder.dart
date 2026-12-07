@@ -151,8 +151,12 @@ class HighlightSpanBuilder {
                       isItalic: s.isItalic,
                     )
                   : TextStyle(
+                      fontFamily: s.isCode ? 'monospace' : null,
                       fontWeight: s.isBold ? FontWeight.bold : null,
                       fontStyle: s.isItalic ? FontStyle.italic : null,
+                      backgroundColor: s.isCode
+                          ? theme.borderSubtle.withValues(alpha: 0.35)
+                          : null,
                     ),
             ),
         ],
@@ -167,8 +171,12 @@ class HighlightSpanBuilder {
         !(segments.first.isDropCap && sliceCharOffset == 0)) {
       final seg = segments.first;
       final segStyle = TextStyle(
+        fontFamily: seg.isCode ? 'monospace' : null,
         fontWeight: seg.isBold ? FontWeight.bold : null,
         fontStyle: seg.isItalic ? FontStyle.italic : null,
+        backgroundColor: seg.isCode
+            ? theme.borderSubtle.withValues(alpha: 0.35)
+            : null,
       );
       final ttsStyle = segStyle.copyWith(
         backgroundColor: ttsHighlightStyle == TtsHighlightStyle.background
@@ -320,9 +328,14 @@ class HighlightSpanBuilder {
               decorationThickness: decorationThickness,
             )
           : TextStyle(
+              fontFamily: segmentProps.isCode ? 'monospace' : null,
               fontWeight: segmentProps.isBold ? FontWeight.bold : null,
               fontStyle: segmentProps.isItalic ? FontStyle.italic : null,
-              backgroundColor: background,
+              backgroundColor:
+                  background ??
+                  (segmentProps.isCode
+                      ? theme.borderSubtle.withValues(alpha: 0.35)
+                      : null),
               decoration: decoration,
               decorationColor: decorationColor,
               decorationThickness: decorationThickness,
@@ -346,7 +359,13 @@ class HighlightSpanBuilder {
     return TextSpan(style: baseStyle, children: spans);
   }
 
-  static ({bool isBold, bool isItalic, bool isDropCap, String? href})
+  static ({
+    bool isBold,
+    bool isItalic,
+    bool isDropCap,
+    bool isCode,
+    String? href,
+  })
   _resolveSegmentProperties(List<TextSegment> segments, int offset) {
     var accumulated = 0;
     for (final seg in segments) {
@@ -356,11 +375,18 @@ class HighlightSpanBuilder {
           isBold: seg.isBold,
           isItalic: seg.isItalic,
           isDropCap: seg.isDropCap,
+          isCode: seg.isCode,
           href: seg.href,
         );
       }
       accumulated += segLen;
     }
-    return (isBold: false, isItalic: false, isDropCap: false, href: null);
+    return (
+      isBold: false,
+      isItalic: false,
+      isDropCap: false,
+      isCode: false,
+      href: null,
+    );
   }
 }

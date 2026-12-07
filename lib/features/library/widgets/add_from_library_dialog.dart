@@ -9,6 +9,7 @@ import '../../../core/database/database_provider.dart';
 import '../../../core/theme/reader_theme.dart';
 import '../../../core/theme/spacing.dart';
 import '../../../core/theme/typography.dart';
+import '../../reader/models/document_models.dart';
 
 enum _LibraryPickerMode { addToShelf, markCompleted }
 
@@ -329,7 +330,7 @@ class _AddFromLibraryDialogState extends ConsumerState<AddFromLibraryDialog> {
                                                     ),
                                               ),
                                             Text(
-                                              '${doc.format.toUpperCase()}${doc.pageCount > 0 ? ' • ${doc.pageCount} pages' : ''}',
+                                              '${doc.formatBadge}${doc.pageCount > 0 ? ' • ${doc.pageCount} pages' : ''}',
                                               style: AppTypography.micro
                                                   .copyWith(
                                                     color: theme.textMuted,
@@ -436,7 +437,7 @@ class _MiniThumbnailJacket extends StatelessWidget {
       color: theme.borderSubtle,
       child: Center(
         child: Text(
-          format.toUpperCase(),
+          DocumentFormat.badgeLabel(format),
           style: TextStyle(
             fontSize: 9,
             fontWeight: FontWeight.bold,

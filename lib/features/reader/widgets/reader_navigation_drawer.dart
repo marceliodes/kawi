@@ -10,6 +10,7 @@ import '../../../core/theme/spacing.dart';
 import '../../../core/theme/typography.dart';
 import '../../../core/widgets/apple_marquee_text.dart';
 import '../models/bookmark.dart';
+import '../models/document_models.dart';
 import '../models/highlight.dart';
 import '../models/search_models.dart';
 import '../providers/bookmarks_provider.dart';
@@ -19,7 +20,6 @@ import '../providers/reader_settings_provider.dart';
 import '../providers/search_provider.dart';
 import '../services/annotation_export_coordinator.dart';
 import '../services/document_extractor.dart';
-import '../services/epub_service.dart';
 import 'highlight_note_dialog.dart';
 import 'reader_selection_toolbar.dart';
 
@@ -460,7 +460,7 @@ class _ReaderNavigationDrawerState
 
   void _ensureFragmentsResolved(List<_FlattenedTocItem> flattened) {
     if (_resolvedFragmentsChapter == widget.currentPageIndex) return;
-    if (!widget.filePath.toLowerCase().endsWith('.epub')) return;
+    if (!DocumentFormat.isReflowable(widget.filePath)) return;
 
     final fragments = <String>{
       for (final item in flattened)
@@ -479,7 +479,7 @@ class _ReaderNavigationDrawerState
       final resolved = <String, int>{};
       for (final frag in fragments) {
         try {
-          final para = await EpubService.instance.resolveFragmentParagraphIndex(
+          final para = await DocumentExtractor.resolveFragmentParagraphIndex(
             widget.filePath,
             targetChapter,
             frag,

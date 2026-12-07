@@ -26,7 +26,6 @@ import '../providers/bookmarks_provider.dart';
 import '../providers/reader_settings_provider.dart';
 import '../services/chapter_paginator.dart';
 import '../services/document_extractor.dart';
-import '../services/epub_service.dart';
 import '../widgets/reader_canvas.dart';
 import '../widgets/reader_search_hud.dart';
 import '../widgets/reader_settings_modal.dart';
@@ -142,7 +141,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   late final BookSearchController _searchNotifier;
   late final TtsSessionNotifier _ttsSessionNotifier;
 
-  bool get _isEpub => widget.document.isEpub;
+  bool get _isReflowable => widget.document.isReflowable;
 
   @override
   void initState() {
@@ -163,7 +162,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       }
     });
 
-    if (widget.document.isEpub) {
+    if (_isReflowable) {
       Future.microtask(() {
         if (mounted) {
           ref.read(activeReadingAnchorProvider.notifier).clearAnchor();
@@ -190,7 +189,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
       final existingCover = persisted.coverPath;
       final needsCover =
-          !_isEpub &&
+          !_isReflowable &&
           (existingCover == null ||
               existingCover.isEmpty ||
               !File(existingCover).existsSync());
@@ -269,7 +268,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         _activeChapterIndexNotifier.value = syncedChapter;
         _resolveChapterTitle(syncedChapter);
         final syncedAnchor = activeTts.currentSentenceStartAnchor;
-        if (_isEpub && syncedAnchor != null) {
+        if (_isReflowable && syncedAnchor != null) {
           ref
               .read(activeReadingAnchorProvider.notifier)
               .updateAnchor(
@@ -311,7 +310,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
         _resolveChapterTitle(_currentChapterIndex);
 
-        if (_isEpub) {
+        if (_isReflowable) {
           ref
               .read(activeReadingAnchorProvider.notifier)
               .updateAnchor(
@@ -326,7 +325,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           if (!mounted) return;
           final settings = ref.read(readerSettingsProvider);
           if (settings.isPaginated) {
-            if (_isEpub) {
+            if (_isReflowable) {
               _canvasKey.currentState?.jumpToPageInChapter(
                 _currentPageIndexInChapter,
               );
@@ -344,7 +343,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           });
         });
       } else if (mounted) {
-        if (_isEpub) {
+        if (_isReflowable) {
           ref
               .read(activeReadingAnchorProvider.notifier)
               .updateAnchor(chapterIndex: 0, paragraphIndex: 0, charOffset: 0);
@@ -386,7 +385,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       _navigateToPage(targetChapter);
     }
     final resumeAnchor = ttsState.currentSentenceStartAnchor;
-    if (_isEpub && resumeAnchor != null) {
+    if (_isReflowable && resumeAnchor != null) {
       ref
           .read(activeReadingAnchorProvider.notifier)
           .updateAnchor(
@@ -449,7 +448,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
     if (pageChanged) {
       final isContinuous = !ref.read(readerSettingsProvider).isPaginated;
-      if (isContinuous && widget.document.isEpub) {
+      if (isContinuous && _isReflowable) {
         _currentPageIndex = pageIndex;
         _currentChapterIndex = pageIndex;
         _currentPageIndexInChapter = 0;
@@ -507,7 +506,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     if (_currentChapterIndex < totalChapters - 1) {
       final targetChapter = _currentChapterIndex + 1;
       final settings = ref.read(readerSettingsProvider);
-      if (widget.document.isEpub && settings.isPaginated) {
+      if (_isReflowable && settings.isPaginated) {
         setState(() {
           _currentChapterIndex = targetChapter;
           _currentPageIndex = targetChapter;
@@ -528,7 +527,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     final targetChapter = _currentChapterIndex - 1;
     final settings = ref.read(readerSettingsProvider);
 
-    if (widget.document.isEpub && settings.isPaginated) {
+    if (_isReflowable && settings.isPaginated) {
       setState(() {
         _currentChapterIndex = targetChapter;
         _currentPageIndex = targetChapter;
@@ -555,7 +554,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       if (mounted) {
         final resolved = (title != null && title.trim().isNotEmpty)
             ? title.trim()
-            : (widget.document.isEpub
+            : (_isReflowable
                   ? 'Chapter ${chapterIndex + 1}'
                   : 'Page ${chapterIndex + 1}');
         if (_currentChapterTitle != resolved) {
@@ -614,7 +613,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     if (pageIndex < 0) return;
     final total = _effectivePageCount > 0 ? _effectivePageCount : 1;
     final clampedPage = pageIndex.clamp(0, total - 1);
-    final isEpub = widget.document.isEpub;
+    final isReflowable = _isReflowable;
 
     setState(() {
       _currentPageIndex = clampedPage;
@@ -626,7 +625,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
     final settings = ref.read(readerSettingsProvider);
     if (settings.isPaginated) {
-      if (isEpub) {
+      if (isReflowable) {
         _canvasKey.currentState?.jumpToPageInChapter(0);
       } else if (_pageController.hasClients &&
           _pageController.positions.length == 1) {
@@ -640,7 +639,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       }
     }
 
-    if (isEpub) {
+    if (isReflowable) {
       ref
           .read(activeReadingAnchorProvider.notifier)
           .updateAnchor(
@@ -659,7 +658,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   }
 
   Future<String> _extractSnippetForAnchor(ReadingAnchor anchor) async {
-    if (widget.document.isEpub) {
+    if (_isReflowable) {
       try {
         final nodes = await ref.read(
           documentChapterNodesProvider((
@@ -702,7 +701,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       return clean.length > 120 ? '${clean.substring(0, 117)}...' : clean;
     }
 
-    return widget.document.isEpub
+    return _isReflowable
         ? 'Chapter ${anchor.chapterIndex + 1} bookmark'
         : 'Page ${anchor.chapterIndex + 1} bookmark';
   }
@@ -730,7 +729,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           : null,
       activeAnchor: anchor,
       isPaginated: settings.isPaginated,
-      isEpub: widget.document.isEpub,
+      isEpub: _isReflowable,
     );
 
     final snippet = await _extractSnippetForAnchor(anchor);
@@ -772,7 +771,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   }
 
   void _openSearchDrawer() {
-    if (!widget.document.isEpub) return;
+    if (!_isReflowable) return;
     if (_isSearchHudVisible) {
       setState(() {
         _isSearchHudVisible = false;
@@ -793,10 +792,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     if (entry.pageIndex < 0) return;
     var paragraphIndex = 0;
     final fragment = entry.fragment;
-    if (_isEpub && fragment != null) {
+    if (_isReflowable && fragment != null) {
       try {
         paragraphIndex =
-            await EpubService.instance.resolveFragmentParagraphIndex(
+            await DocumentExtractor.resolveFragmentParagraphIndex(
               widget.document.filePath,
               entry.pageIndex,
               fragment,
@@ -822,9 +821,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   Future<void> _navigateToAnchor(ReadingAnchor anchor) async {
     final total = _effectivePageCount > 0 ? _effectivePageCount : 1;
     final clampedChapter = anchor.chapterIndex.clamp(0, total - 1);
-    final isEpub = widget.document.isEpub;
+    final isReflowable = _isReflowable;
 
-    if (!isEpub) {
+    if (!isReflowable) {
       _navigateToPage(clampedChapter);
       return;
     }
@@ -958,7 +957,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       _isUserDesyncedFromTts = false;
     });
     try {
-      if (widget.document.isEpub) {
+      if (_isReflowable) {
         final settings = ref.read(readerSettingsProvider);
         final totalChapters = _effectivePageCount > 0 ? _effectivePageCount : 1;
         final fallbackAnchor =
@@ -1023,7 +1022,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
           var chunkIdx = 0;
           final canvas = _canvasKey.currentState;
-          if (_isEpub) {
+          if (_isReflowable) {
             final safePage = canvas?.safeGetEpubPage();
             if (safePage != null) {
               chunkIdx = safePage.round();
@@ -1062,7 +1061,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
             return;
           }
           if (chunkIdx != _currentPageIndexInChapter) {
-            if (_isEpub) {
+            if (_isReflowable) {
               _canvasKey.currentState?.animateToPageInChapter(chunkIdx);
             } else if (_pageController.hasClients &&
                 _pageController.positions.length == 1) {
@@ -1203,8 +1202,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
         textToRead = textToRead.trim();
         if (textToRead.isEmpty ||
-            !TtsTextNormalizer.hasAlphanumeric(textToRead))
+            !TtsTextNormalizer.hasAlphanumeric(textToRead)) {
+          _showNoExtractableTtsTextNotice();
           return;
+        }
 
         if (mounted) {
           setState(() {
@@ -1388,8 +1389,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       textToRead = textToRead.replaceAll(RegExp(r'\[\s*\]'), '');
       textToRead = textToRead.trim();
 
-      if (textToRead.isEmpty || !TtsTextNormalizer.hasAlphanumeric(textToRead))
+      if (textToRead.isEmpty || !TtsTextNormalizer.hasAlphanumeric(textToRead)) {
+        _showNoExtractableTtsTextNotice();
         return;
+      }
 
       if (mounted) {
         setState(() {
@@ -1417,6 +1420,21 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         );
       }
     }
+  }
+
+  void _showNoExtractableTtsTextNotice() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text(
+            'No extractable text available for Read Aloud on this page.',
+          ),
+          behavior: SnackBarBehavior.floating,
+          duration: Duration(seconds: 3),
+        ),
+      );
   }
 
   void _toggleTtsPlayback() {
@@ -1481,7 +1499,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     final theme = ReaderTheme.of(context);
     final settings = ref.watch(readerSettingsProvider);
     final isTtsPlaying = ref.watch(ttsProvider.select((s) => s.isPlaying));
-    final isEpub = widget.document.isEpub;
+    final isReflowable = _isReflowable;
 
     // Keep mounted reader viewport synced when the headless TTS session
     // advances chapters (including after background/lock-screen playback).
@@ -1612,7 +1630,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           autofocus: true,
           child: Scaffold(
             key: _scaffoldKey,
-            backgroundColor: theme.bgCanvas,
+            backgroundColor: isReflowable
+                ? theme.bgCanvas
+                : theme.pdfViewportBackdrop,
             drawer: TocDrawer(
               documentId: widget.document.id,
               filePath: widget.document.filePath,
@@ -1654,7 +1674,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                 List<PageChunk>? epubChunks;
                 List<DocumentNode>? epubNodes;
 
-                if (isEpub) {
+                if (isReflowable) {
                   if (settings.isPaginated) {
                     final paginationParams = PaginationParams(
                       filePath: widget.document.filePath,
@@ -1728,7 +1748,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                         },
                         child: KeyedSubtree(
                           key: ValueKey(
-                            '${widget.document.id}_${isEpub ? (settings.isPaginated ? "paginated" : "continuous") : "pdf"}',
+                            '${widget.document.id}_${isReflowable ? (settings.isPaginated ? "paginated" : "continuous") : "fixed"}',
                           ),
                           child: ReaderCanvas(
                           key: _canvasKey,
@@ -1737,7 +1757,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                           pageCount: _effectivePageCount,
                           settings: settings,
                           initialPageIndex: _currentChapterIndex,
-                          initialChapterIndex: isEpub && !settings.isPaginated
+                          initialChapterIndex: isReflowable && !settings.isPaginated
                               ? _continuousInitialNodesChapter
                               : _currentChapterIndex,
                           initialScrollOffset: _currentScrollOffset,
@@ -1757,7 +1777,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                           isTtsBarVisible: _isTtsBarVisible,
                           epubChunks: epubChunks,
                           epubNodes: settings.isPaginated ? null : epubNodes,
-                          isEpub: isEpub,
+                          isEpub: isReflowable,
+                          isReflowable: isReflowable,
                           chapterIndex: _currentChapterIndex,
                           pageIndexInChapter: _currentPageIndexInChapter,
                           onNextChapter: _navigateToNextChapter,
@@ -1890,7 +1911,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                                   _currentPageIndexInChapter =
                                       _speakingPageIndexInChapter!;
                                 });
-                                if (_isEpub) {
+                                if (_isReflowable) {
                                   _canvasKey.currentState
                                       ?.animateToPageInChapter(
                                         _speakingPageIndexInChapter!,
@@ -2037,7 +2058,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                         return Text(
                           (chapterTitle != null && chapterTitle.isNotEmpty)
                               ? chapterTitle
-                              : (widget.document.isEpub
+                              : (_isReflowable
                                     ? 'Chapter ${activeChapterIdx + 1}'
                                     : 'Page ${activeChapterIdx + 1}'),
                           style: AppTypography.micro.copyWith(
@@ -2059,7 +2080,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           const SizedBox(width: Spacing.xs),
 
           // Search in Book Button (Ctrl+F)
-          if (widget.document.isEpub)
+          if (_isReflowable)
             IconButton(
               tooltip: 'Find in book (Ctrl+F)',
               icon: PhosphorIcon(
@@ -2160,7 +2181,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                             return Text(
                               (chapterTitle != null && chapterTitle.isNotEmpty)
                                   ? chapterTitle
-                                  : (widget.document.isEpub
+                                  : (_isReflowable
                                         ? 'Chapter ${activeChapterIdx + 1}'
                                         : 'Page ${activeChapterIdx + 1}'),
                               style: AppTypography.micro.copyWith(
@@ -2226,11 +2247,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                 icon: PhosphorIcon(
                   PhosphorIconsLight.magnifyingGlass,
                   size: 22,
-                  color: widget.document.isEpub
+                  color: _isReflowable
                       ? theme.textPrimary
                       : theme.textMuted.withValues(alpha: 0.35),
                 ),
-                onPressed: widget.document.isEpub ? _openSearchDrawer : null,
+                onPressed: _isReflowable ? _openSearchDrawer : null,
               ),
               IconButton(
                 tooltip: 'Read aloud',
@@ -2283,7 +2304,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
               : null,
           activeAnchor: activeAnchor,
           isPaginated: settings.isPaginated,
-          isEpub: widget.document.isEpub,
+          isEpub: _isReflowable,
         );
         final isBookmarked = activeBookmark != null;
 
