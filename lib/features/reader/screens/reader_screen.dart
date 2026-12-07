@@ -1612,7 +1612,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           autofocus: true,
           child: Scaffold(
             key: _scaffoldKey,
-            backgroundColor: theme.bgCanvas,
+            backgroundColor: isEpub
+                ? theme.bgCanvas
+                : theme.pdfViewportBackdrop,
             drawer: TocDrawer(
               documentId: widget.document.id,
               filePath: widget.document.filePath,
