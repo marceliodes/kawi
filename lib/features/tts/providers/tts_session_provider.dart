@@ -107,8 +107,16 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
 
   void updateTotalChapters(String documentId, int totalChapters) {
     if (!ref.mounted) return;
-    if (state.activeDocument?.id == documentId && totalChapters > 0) {
+    final doc = state.activeDocument;
+    if (doc?.id == documentId && totalChapters > 0) {
+      final changed = state.totalChapters != totalChapters;
       state = state.copyWith(totalChapters: totalChapters);
+      if (changed && doc != null) {
+        final title =
+            state.activeChapterTitle ??
+            _fallbackChapterTitle(doc, state.activeChapterIndex);
+        _updateMediaMetadata(doc, state.activeChapterIndex, title);
+      }
     }
   }
 
@@ -523,6 +531,27 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
     return fallback;
   }
 
+  String _formatMediaSubtitle(
+    DocumentEntry document,
+    int chapterIndex,
+    int totalChapters,
+    String chapterTitle,
+  ) {
+    final total = totalChapters > 0 ? totalChapters : 1;
+    final unitLabel = document.isReflowable
+        ? chapterTitle
+        : (chapterTitle != 'Page ${chapterIndex + 1}' &&
+                  chapterTitle.trim().isNotEmpty
+              ? 'Page ${chapterIndex + 1} of $total · $chapterTitle'
+              : 'Page ${chapterIndex + 1} of $total');
+
+    final author = document.author?.trim();
+    if (author != null && author.isNotEmpty) {
+      return '$unitLabel · $author';
+    }
+    return unitLabel;
+  }
+
   void _updateMediaMetadata(
     DocumentEntry document,
     int chapterIndex,
@@ -540,13 +569,18 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
       }
     }
 
+    final subtitle = _formatMediaSubtitle(
+      document,
+      chapterIndex,
+      state.totalChapters,
+      chapterTitle,
+    );
+
     service.mediaSessionBridge.updateMetadata(
       id: '${document.id}#ch$chapterIndex',
-      title: chapterTitle,
-      album: document.title,
-      artist: (document.author != null && document.author!.trim().isNotEmpty)
-          ? document.author!.trim()
-          : null,
+      title: document.title,
+      album: chapterTitle,
+      artist: subtitle,
       artUri: artUri,
     );
   }
