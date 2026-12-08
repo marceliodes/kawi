@@ -22,15 +22,16 @@ class ThemePresetNotifier extends Notifier<ReaderThemePreset> {
   }
 
   /// Hydrates the persisted [ReaderThemePreset] from `app_settings`.
-  Future<void> loadFromDatabase() async {
+  Future<void> loadFromDatabase({bool force = false}) async {
     try {
       final db = ref.read(databaseProvider);
       final saved = await db.getSetting(themePresetSettingKey);
-      if (!ref.mounted || _userModified || saved == null) return;
+      if (!ref.mounted || (!force && _userModified) || saved == null) return;
       final parsed = ReaderThemePreset.values
           .where((preset) => preset.name == saved)
           .firstOrNull;
       if (parsed != null) {
+        if (force) _userModified = false;
         state = parsed;
       }
     } catch (_) {

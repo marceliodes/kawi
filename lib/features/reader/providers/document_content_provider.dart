@@ -10,23 +10,22 @@ import '../models/document_models.dart';
 import '../models/reading_anchor.dart';
 import '../services/chapter_paginator.dart';
 import '../services/document_extractor.dart';
-import '../services/epub_service.dart';
 
 export '../models/reading_anchor.dart';
 
-/// Synchronously returns pre-parsed EPUB chapter nodes if already in memory.
+/// Synchronously returns pre-parsed reflowable chapter nodes if already in memory.
 List<DocumentNode>? getCachedEpubChapterNodes(
   String filePath,
   int chapterIndex,
 ) {
-  if (!filePath.toLowerCase().endsWith('.epub')) return null;
-  return EpubService.instance.getCachedChapterNodes(filePath, chapterIndex);
+  if (!DocumentFormat.isReflowable(filePath)) return null;
+  return DocumentExtractor.getCachedChapterNodes(filePath, chapterIndex);
 }
 
-/// Synchronously returns the cached raw HTML byte size for an EPUB chapter, if known.
+/// Synchronously returns the cached raw byte size for a reflowable chapter, if known.
 int? getCachedEpubChapterByteSize(String filePath, int chapterIndex) {
-  if (!filePath.toLowerCase().endsWith('.epub')) return null;
-  return EpubService.instance.getChapterByteSize(filePath, chapterIndex);
+  if (!DocumentFormat.isReflowable(filePath)) return null;
+  return DocumentExtractor.getCachedChapterByteSize(filePath, chapterIndex);
 }
 
 /// Looks up document metadata by [documentId] from Drift as a fallback
@@ -47,12 +46,12 @@ final documentTocProvider = FutureProvider.family<List<TocEntry>, String>((
   return DocumentExtractor.extractTableOfContents(filePath);
 });
 
-/// Returns the spine chapter count for an EPUB file, or `null` if unavailable.
+/// Returns the chapter count for a reflowable file, or `null` if unavailable.
 final epubChapterCountProvider = FutureProvider.family<int?, String>((
   ref,
   filePath,
 ) async {
-  if (!filePath.toLowerCase().endsWith('.epub')) return null;
+  if (!DocumentFormat.isReflowable(filePath)) return null;
   try {
     final meta = await DocumentExtractor.extractMetadata(
       filePath,
@@ -91,8 +90,8 @@ final documentChapterTitleProvider =
         }
       }
 
-      final isEpub = arg.filePath.toLowerCase().endsWith('.epub');
-      if (isEpub) {
+      final isReflowable = DocumentFormat.isReflowable(arg.filePath);
+      if (isReflowable) {
         return null;
       }
 

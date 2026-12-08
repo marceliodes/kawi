@@ -4,6 +4,7 @@ import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:path/path.dart' as p;
 
+import '../../features/reader/models/document_format.dart';
 import '../utils/app_data_directory.dart';
 
 import 'tables/app_settings.dart';
@@ -153,7 +154,10 @@ class AppDatabase extends _$AppDatabase {
         );
 
         final existingProgress = await getProgressForDocument(id);
-        final targetPage = doc.format.toLowerCase() == 'epub'
+        final isReflowable =
+            DocumentFormat.isReflowable(doc.format) ||
+            DocumentFormat.isReflowable(doc.filePath);
+        final targetPage = isReflowable
             ? (existingProgress?.lastReadPageIndex ?? 0)
             : (doc.pageCount > 0 ? doc.pageCount - 1 : 0);
 
@@ -431,6 +435,82 @@ class AppDatabase extends _$AppDatabase {
       highlights,
     )..where((t) => t.documentId.equals(documentId))).go();
   }
+
+  Future<List<DocumentEntry>> getAllDocuments() {
+    return (select(documents)..orderBy([
+          (t) => OrderingTerm(expression: t.addedAt, mode: OrderingMode.desc),
+        ]))
+        .get();
+  }
+
+  Future<List<Shelf>> getAllShelves() {
+    return (select(
+      shelves,
+    )..orderBy([(t) => OrderingTerm(expression: t.createdAt)])).get();
+  }
+
+  Future<List<DocumentShelf>> getAllDocumentShelves() {
+    return select(documentShelves).get();
+  }
+
+  Future<List<ReadingProgress>> getAllReadingProgresses() {
+    return select(readingProgresses).get();
+  }
+
+  Future<List<BookmarkEntry>> getAllBookmarks() {
+    return (select(bookmarks)..orderBy([
+          (t) => OrderingTerm(expression: t.createdAt),
+        ]))
+        .get();
+  }
+
+  Future<List<HighlightEntry>> getAllHighlights() {
+    return (select(highlights)..orderBy([
+          (t) => OrderingTerm(expression: t.createdAt),
+        ]))
+        .get();
+  }
+
+  Future<void> updateDocumentReadingState(
+    String id, {
+    DateTime? lastReadAt,
+    bool? isCompleted,
+  }) {
+    return (update(documents)..where((t) => t.id.equals(id))).write(
+      DocumentsCompanion(
+        lastReadAt: lastReadAt != null ? Value(lastReadAt) : const Value.absent(),
+        isCompleted:
+            isCompleted != null ? Value(isCompleted) : const Value.absent(),
+      ),
+    );
+  }
+
+  Future<LibraryDataSummary> getLibraryDataSummary() async {
+    final docsCount = await documents.count().getSingle();
+    final shelvesCount = await shelves.count().getSingle();
+    final bookmarksCount = await bookmarks.count().getSingle();
+    final highlightsCount = await highlights.count().getSingle();
+    return LibraryDataSummary(
+      documentCount: docsCount,
+      shelfCount: shelvesCount,
+      bookmarkCount: bookmarksCount,
+      highlightCount: highlightsCount,
+    );
+  }
+}
+
+class LibraryDataSummary {
+  const LibraryDataSummary({
+    required this.documentCount,
+    required this.shelfCount,
+    required this.bookmarkCount,
+    required this.highlightCount,
+  });
+
+  final int documentCount;
+  final int shelfCount;
+  final int bookmarkCount;
+  final int highlightCount;
 }
 
 LazyDatabase _openConnection() {

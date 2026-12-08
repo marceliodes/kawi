@@ -27,4 +27,43 @@ class ReaderThemeData {
   Color get hoverOverlay => isDark
       ? const Color.fromRGBO(255, 255, 255, 0.06)
       : const Color.fromRGBO(0, 0, 0, 0.04);
+
+  Color get pdfPageSurface =>
+      bgCard.computeLuminance() >= bgCanvas.computeLuminance()
+          ? bgCard
+          : bgCanvas;
+
+  Color get pdfViewportBackdrop {
+    if (isDark) {
+      return Color.lerp(bgCanvas, Colors.black, 0.25) ?? bgCanvas;
+    }
+    final darkerBase =
+        bgCanvas.computeLuminance() <= bgCard.computeLuminance()
+            ? bgCanvas
+            : bgCard;
+    return Color.lerp(darkerBase, borderSubtle, 0.50) ?? darkerBase;
+  }
+
+  Color get pdfPageBorder => borderSubtle;
+
+  List<BoxShadow> get pdfPageShadows => isDark
+      ? [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.32),
+            blurRadius: 12,
+            offset: const Offset(0, 3),
+          ),
+        ]
+      : [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.06),
+            blurRadius: 10,
+            offset: const Offset(0, 2),
+          ),
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.03),
+            blurRadius: 2,
+            offset: const Offset(0, 1),
+          ),
+        ];
 }

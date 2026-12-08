@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -11,6 +14,7 @@ import 'package:kawi/core/theme/reader_theme_tokens.dart';
 import 'package:kawi/core/theme/theme_provider.dart';
 import 'package:kawi/core/theme/typography.dart';
 import 'package:kawi/core/utils/app_info_service.dart';
+import 'package:kawi/features/library/services/backup_coordinator.dart';
 import 'package:kawi/features/reader/models/document_models.dart';
 import 'package:kawi/features/reader/models/reader_settings.dart';
 import 'package:kawi/features/reader/providers/document_content_provider.dart';
@@ -91,7 +95,7 @@ void main() {
 
   Widget createTestApp({
     required ProviderContainer container,
-    int initialTab = 0,
+    SettingsTab initialTab = SettingsTab.display,
     VoidCallback? onToggleTts,
   }) {
     final themeData = ReaderThemeTokens.fromPreset(ReaderThemePreset.paper);
@@ -142,6 +146,7 @@ void main() {
       expect(find.text('Settings'), findsOneWidget);
       expect(find.text('Display'), findsOneWidget);
       expect(find.text('Audio'), findsOneWidget);
+      expect(find.text('Data'), findsOneWidget);
       expect(find.text('About'), findsOneWidget);
 
       // Default Display tab is selected
@@ -368,7 +373,7 @@ void main() {
       expect(find.text('Page 2 of 3'), findsOneWidget);
     });
 
-    testWidgets('renders 3-segment header cleanly on narrow mobile viewport', (
+    testWidgets('renders 4-segment header cleanly on narrow mobile viewport', (
       tester,
     ) async {
       tester.view.physicalSize = const Size(360, 780);
@@ -386,6 +391,7 @@ void main() {
       expect(find.text('Settings'), findsOneWidget);
       expect(find.text('Display'), findsOneWidget);
       expect(find.text('Audio'), findsOneWidget);
+      expect(find.text('Data'), findsOneWidget);
       expect(find.text('About'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
@@ -406,7 +412,7 @@ void main() {
         addTearDown(container.dispose);
 
         await tester.pumpWidget(
-          createTestApp(container: container, initialTab: 1),
+          createTestApp(container: container, initialTab: SettingsTab.audio),
         );
         await tester.pumpAndSettle();
 
@@ -483,6 +489,40 @@ void main() {
         expect(find.text('FAQ'), findsOneWidget);
         expect(find.text('Report an Issue'), findsOneWidget);
 
+        // Verify tapping FAQ launches https://kawi.marcelio.web.id/faq externally
+        final launchedCalls = <MethodCall>[];
+        const urlLauncherChannel = MethodChannel('plugins.flutter.io/url_launcher');
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          urlLauncherChannel,
+          (call) async {
+            launchedCalls.add(call);
+            if (call.method == 'canLaunch') return true;
+            if (call.method == 'launch' || call.method == 'launchUrl') {
+              return true;
+            }
+            return null;
+          },
+        );
+        addTearDown(() {
+          tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            urlLauncherChannel,
+            null,
+          );
+        });
+
+        await tester.tap(find.text('FAQ'));
+        await tester.pumpAndSettle();
+
+        expect(
+          launchedCalls.any(
+            (call) =>
+                (call.method == 'launch' || call.method == 'launchUrl') &&
+                call.arguments is Map &&
+                (call.arguments as Map)['url'] == 'https://kawi.marcelio.web.id/faq',
+          ),
+          isTrue,
+        );
+
         // Diagnostics expand & copy
         expect(find.textContaining('id.web.marcelio.kawi'), findsNothing);
         await tester.tap(find.byTooltip('Show details'));
@@ -528,6 +568,163 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byType(LicensePage), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Data tab exports backup JSON, rejects invalid JSON, and confirms/applies valid restore',
+      (tester) async {
+        tester.view.physicalSize = const Size(1200, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        await db.insertOrUpdateDocument(
+          DocumentsCompanion.insert(
+            id: 'hash-1',
+            title: 'Meditations',
+            author: const Value('Marcus Aurelius'),
+            filePath: '/sandbox/meditations.epub',
+            format: 'epub',
+            pageCount: const Value(150),
+            addedAt: DateTime.utc(2026, 1, 1),
+          ),
+        );
+
+        String? savedFileName;
+        Uint8List? savedBytes;
+        PickedBackupFile? nextPick;
+
+        final container = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            saveBackupFileProvider.overrideWithValue(({
+              required String fileName,
+              required Uint8List bytes,
+              String? dialogTitle,
+            }) async {
+              savedFileName = fileName;
+              savedBytes = bytes;
+              return Uri.parse('content://com.android.externalstorage/document/$fileName');
+            }),
+            pickBackupFileProvider.overrideWithValue(({String? dialogTitle}) async {
+              return nextPick;
+            }),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          createTestApp(container: container, initialTab: SettingsTab.data),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('LIBRARY DATA'), findsOneWidget);
+        expect(find.text('BACKUP & RESTORE'), findsOneWidget);
+
+        // 1. Export Backup
+        await tester.tap(find.byKey(const Key('export_backup_button')));
+        await tester.pumpAndSettle();
+
+        expect(savedFileName, startsWith('kawi-backup-'));
+        expect(savedFileName, endsWith('.json'));
+        expect(savedBytes, isNotNull);
+        expect(
+          find.textContaining('Backup exported to $savedFileName'),
+          findsOneWidget,
+        );
+
+        // 2. Restore invalid JSON -> shows error banner without mutating DB
+        nextPick = PickedBackupFile(
+          name: 'broken.json',
+          bytes: Uint8List.fromList(utf8.encode('{bad json')),
+        );
+        await tester.tap(find.byKey(const Key('restore_backup_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Invalid backup file'), findsOneWidget);
+
+        // 3. Restore valid JSON -> shows confirmation dialog, then applies merge
+        final validBackup = jsonEncode({
+          'schemaVersion': 1,
+          'app': 'kawi',
+          'exportedAt': '2026-03-01T10:00:00Z',
+          'books': [
+            {
+              'contentHash': 'hash-1',
+              'title': 'Meditations',
+              'author': 'Marcus Aurelius',
+              'format': 'epub',
+              'fileName': 'meditations.epub',
+              'pageCount': 150,
+              'addedAt': '2026-01-01T00:00:00Z',
+              'isCompleted': false,
+            },
+            {
+              'contentHash': 'hash-missing',
+              'title': 'Missing Book',
+              'format': 'pdf',
+              'fileName': 'missing.pdf',
+              'pageCount': 20,
+              'addedAt': '2026-01-01T00:00:00Z',
+              'isCompleted': false,
+            },
+          ],
+          'shelves': [
+            {
+              'id': 'shelf-stoic',
+              'name': 'Stoicism',
+              'createdAt': '2026-01-01T00:00:00Z',
+            },
+          ],
+          'bookShelves': [
+            {'bookHash': 'hash-1', 'shelfId': 'shelf-stoic'},
+          ],
+          'readingProgress': [
+            {
+              'bookHash': 'hash-1',
+              'lastPage': 42,
+              'lastSentenceIndex': 0,
+              'lastScrollOffset': 0.0,
+              'progress': 0.28,
+              'isCompleted': false,
+              'updatedAt': '2026-03-01T10:00:00Z',
+            },
+          ],
+          'bookmarks': [],
+          'highlights': [],
+          'preferences': {'reader_font_size': '21.0'},
+        });
+        nextPick = PickedBackupFile(
+          name: 'kawi-backup-2026-03-01.json',
+          bytes: Uint8List.fromList(utf8.encode(validBackup)),
+        );
+
+        await tester.tap(find.byKey(const Key('restore_backup_button')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(find.text('Restore Backup?'), findsOneWidget);
+        expect(find.textContaining('1 shelves'), findsOneWidget);
+        expect(find.textContaining('1 reading progress entries'), findsOneWidget);
+
+        await tester.tap(find.text('Restore Backup'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(
+          find.text('Backup restored from kawi-backup-2026-03-01.json'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('Matched 1 book (1 by hash, 0 by metadata)'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('1 unmatched book skipped'),
+          findsOneWidget,
+        );
+        expect((await db.getProgressForDocument('hash-1'))?.lastReadPageIndex, 42);
+        expect((await db.getAllShelves()).length, 1);
       },
     );
   });

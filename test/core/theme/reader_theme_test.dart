@@ -65,5 +65,19 @@ void main() {
         expect(data.isDark, preset.isDark);
       }
     });
+
+    test('all presets expose contrasted PDF backdrop and elevated page sheet tokens', () {
+      for (final preset in ReaderThemePreset.values) {
+        final data = ReaderThemeTokens.fromPreset(preset);
+        expect(data.pdfViewportBackdrop, isNot(equals(data.pdfPageSurface)));
+        expect(
+          data.pdfViewportBackdrop.computeLuminance(),
+          lessThan(data.pdfPageSurface.computeLuminance()),
+          reason: '${preset.displayName} backdrop should be darker than page surface',
+        );
+        expect(data.pdfPageBorder, equals(data.borderSubtle));
+        expect(data.pdfPageShadows, isNotEmpty);
+      }
+    });
   });
 }

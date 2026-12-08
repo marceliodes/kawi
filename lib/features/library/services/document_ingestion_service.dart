@@ -12,15 +12,15 @@ import '../../../core/services/platform_window_service.dart';
 import '../../../core/utils/app_data_directory.dart';
 import '../../../core/utils/bmp_encoder.dart';
 import '../../../core/utils/logger.dart';
+import '../../reader/models/document_models.dart';
 import '../../reader/services/document_extractor.dart';
-import '../../reader/services/epub_service.dart';
 
 class DocumentIngestionService {
   DocumentIngestionService(this._database);
 
   final AppDatabase _database;
 
-  static const supportedExtensions = {'.epub', '.pdf', '.mobi', '.azw'};
+  static const supportedExtensions = DocumentFormat.supportedExtensionDots;
   static final Set<String> _healingDocumentIds = {};
   static final Set<String> _healedMetadataDocumentIds = {};
 
@@ -87,19 +87,27 @@ class DocumentIngestionService {
     return '.jpg';
   }
 
-  /// Self-heals a document's cover by extracting the real cover image from the EPUB archive.
+  /// Self-heals a document's cover by extracting an embedded cover image
+  /// (for `.epub` or `.fb2`).
   static Future<String?> healEpubCover({
+    required AppDatabase db,
+    required DocumentEntry document,
+  }) => healDocumentCover(db: db, document: document);
+
+  /// Self-heals an embedded-cover document (`.epub`, `.fb2`).
+  static Future<String?> healDocumentCover({
     required AppDatabase db,
     required DocumentEntry document,
   }) async {
     if (_healingDocumentIds.contains(document.id)) return null;
     _healingDocumentIds.add(document.id);
     try {
-      final epubFile = File(document.filePath);
-      if (!epubFile.existsSync()) return null;
+      final docFile = File(document.filePath);
+      if (!docFile.existsSync()) return null;
 
-      final coverBytes =
-          await EpubService.instance.extractEpubCoverBytes(document.filePath);
+      final coverBytes = await DocumentExtractor.extractCoverBytes(
+        document.filePath,
+      );
       if (coverBytes == null || coverBytes.isEmpty) return null;
 
       final appDocDir = await getKawiDataDirectory();
@@ -132,13 +140,14 @@ class DocumentIngestionService {
     }
   }
 
-  /// Self-heals all existing EPUB books in the database whose cover is missing or all-black.
+  /// Self-heals all embedded-cover books (`.epub`, `.fb2`) in the database
+  /// whose cover is missing or all-black.
   Future<void> selfHealLibraryCovers() async {
     try {
       final docs = await _database.select(_database.documents).get();
       for (final doc in docs) {
-        if (doc.format.toLowerCase() == 'epub' &&
-            File(doc.filePath).existsSync()) {
+        final fmt = doc.normalizedFormat;
+        if ((fmt == 'epub' || fmt == 'fb2') && File(doc.filePath).existsSync()) {
           final hasCover =
               doc.coverPath != null && File(doc.coverPath!).existsSync();
           bool isBlack = false;
@@ -154,19 +163,19 @@ class DocumentIngestionService {
             }
           }
           if (!hasCover || isBlack) {
-            await healEpubCover(db: _database, document: doc);
+            await healDocumentCover(db: _database, document: doc);
           }
         }
       }
     } catch (_) {}
   }
 
-  /// Reconciles stale EPUB `pageCount` values in SQLite against canonical OPF spine counts.
+  /// Reconciles stale reflowable `pageCount` values in SQLite against canonical metadata.
   Future<void> selfHealLibraryMetadata() async {
     try {
       final docs = await _database.select(_database.documents).get();
       for (final doc in docs) {
-        if (doc.format.toLowerCase() != 'epub') continue;
+        if (!doc.isReflowable) continue;
         if (_healedMetadataDocumentIds.contains(doc.id)) continue;
         if (!File(doc.filePath).existsSync()) continue;
 
@@ -197,7 +206,7 @@ class DocumentIngestionService {
       files = await FilePicker.pickFiles(
         dialogTitle: 'Import Documents',
         type: FileType.custom,
-        allowedExtensions: ['epub', 'pdf', 'mobi', 'azw'],
+        allowedExtensions: DocumentFormat.supportedExtensions,
         linuxOptions: FilePickerLinuxOptions(
           parentWindow: parentWindow,
           lockParentWindow: true,
@@ -223,6 +232,7 @@ class DocumentIngestionService {
     String? shelfId,
   }) async {
     final ingested = <DocumentEntry>[];
+    DocumentImportException? firstError;
 
     for (final rawPath in paths) {
       final file = File(rawPath);
@@ -231,13 +241,21 @@ class DocumentIngestionService {
       final ext = p.extension(rawPath).toLowerCase();
       if (!supportedExtensions.contains(ext)) continue;
 
-      final doc = await ingestSingleFile(file);
-      if (doc != null) {
-        ingested.add(doc);
-        if (shelfId != null) {
-          await _database.addDocumentToShelf(doc.id, shelfId);
+      try {
+        final doc = await ingestSingleFile(file);
+        if (doc != null) {
+          ingested.add(doc);
+          if (shelfId != null) {
+            await _database.addDocumentToShelf(doc.id, shelfId);
+          }
         }
+      } on DocumentImportException catch (e) {
+        firstError ??= e;
       }
+    }
+
+    if (ingested.isEmpty && firstError != null) {
+      throw firstError;
     }
 
     return ingested;
@@ -245,10 +263,16 @@ class DocumentIngestionService {
 
   /// Ingests a single file: hashes, sandboxes, extracts metadata/cover, and stores in SQLite.
   Future<DocumentEntry?> ingestSingleFile(File sourceFile) async {
-    final bytes = await sourceFile.readAsBytes();
-    final hash = sha256.convert(bytes).toString();
     final ext = p.extension(sourceFile.path).toLowerCase();
     final cleanExt = ext.startsWith('.') ? ext.substring(1) : ext;
+    if (!DocumentFormat.isSupported(cleanExt)) {
+      throw DocumentImportException(
+        'Unsupported file format: ${ext.isEmpty ? 'unknown' : ext}',
+      );
+    }
+
+    final bytes = await sourceFile.readAsBytes();
+    final hash = sha256.convert(bytes).toString();
 
     final appDocDir = await getKawiDataDirectory();
     final sandboxedDocsDir = Directory(
@@ -267,14 +291,16 @@ class DocumentIngestionService {
 
     final targetDocPath = p.join(sandboxedDocsDir.path, '$hash$ext');
     final targetDocFile = File(targetDocPath);
-    if (!await targetDocFile.exists()) {
+    final createdSandboxCopy = !await targetDocFile.exists();
+    if (createdSandboxCopy) {
       await targetDocFile.writeAsBytes(bytes);
     }
 
     // Check if record already exists in database
     final existing = await _database.getDocumentById(hash);
     if (existing != null) {
-      if (cleanExt == 'epub' && File(existing.filePath).existsSync()) {
+      if (DocumentFormat.isReflowable(cleanExt) &&
+          File(existing.filePath).existsSync()) {
         try {
           final meta = await DocumentExtractor.extractMetadata(
             existing.filePath,
@@ -292,26 +318,34 @@ class DocumentIngestionService {
       return existing;
     }
 
-    // Extract metadata & cover raster via background isolate (MuPDF)
-    DocumentMetadata metadata;
+    // Extract metadata & cover raster via format service in background isolate
+    final DocumentMetadata metadata;
     try {
       metadata = await DocumentExtractor.extractMetadata(targetDocPath);
-    } catch (_) {
-      metadata = const DocumentMetadata(
-        title: null,
-        author: null,
-        pageCount: 0,
+    } catch (e) {
+      if (createdSandboxCopy && targetDocFile.existsSync()) {
+        try {
+          await targetDocFile.delete();
+        } catch (_) {}
+      }
+      if (e is DocumentImportException) rethrow;
+      throw DocumentImportException(
+        'Could not import ${DocumentFormat.badgeLabel(cleanExt)} file: $e',
       );
     }
 
     String? coverPath;
-    if (cleanExt == 'epub') {
+    if (cleanExt == 'epub' || cleanExt == 'fb2') {
       try {
-        final coverBytes =
-            await EpubService.instance.extractEpubCoverBytes(targetDocPath);
+        final coverBytes = await DocumentExtractor.extractCoverBytes(
+          targetDocPath,
+        );
         if (coverBytes != null && coverBytes.isNotEmpty) {
-          final ext = detectImageExtension(coverBytes);
-          final targetCoverPath = p.join(sandboxedCoversDir.path, '$hash$ext');
+          final imgExt = detectImageExtension(coverBytes);
+          final targetCoverPath = p.join(
+            sandboxedCoversDir.path,
+            '$hash$imgExt',
+          );
           await File(targetCoverPath).writeAsBytes(coverBytes);
           coverPath = targetCoverPath;
         }
@@ -336,9 +370,13 @@ class DocumentIngestionService {
     }
 
     final originalName = p.basenameWithoutExtension(sourceFile.path);
+    final sandboxBaseName = p.basenameWithoutExtension(targetDocPath);
+    final extractedTitle = metadata.title?.trim();
     final finalTitle =
-        (metadata.title != null && metadata.title!.trim().isNotEmpty)
-        ? metadata.title!.trim()
+        (extractedTitle != null &&
+            extractedTitle.isNotEmpty &&
+            extractedTitle != sandboxBaseName)
+        ? extractedTitle
         : originalName;
 
     final companion = DocumentsCompanion.insert(

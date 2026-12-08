@@ -1,11 +1,12 @@
 import 'dart:typed_data';
 
-import 'package:path/path.dart' as p;
-
 import '../models/document_models.dart';
 import 'document_service.dart';
 import 'epub_service.dart';
+import 'fb2_document_service.dart';
+import 'markdown_document_service.dart';
 import 'mupdf_document_service.dart';
+import 'plain_text_document_service.dart';
 
 class DocumentMetadata {
   const DocumentMetadata({
@@ -85,15 +86,107 @@ class PageContent {
 }
 
 /// Headless document extraction gateway that delegates to the appropriate
-/// [DocumentService] based on file format (e.g., [EpubService] for EPUBs,
-/// [MuPdfDocumentService] for PDFs).
+/// [DocumentService] based on file format (`.epub` -> [EpubService],
+/// `.fb2` -> [Fb2DocumentService], `.md` -> [MarkdownDocumentService],
+/// `.txt` -> [PlainTextDocumentService], fixed-layout -> [MuPdfDocumentService]).
 abstract final class DocumentExtractor {
   static DocumentService _serviceFor(String filePath) {
-    final ext = p.extension(filePath).toLowerCase();
-    if (ext == '.epub') {
-      return EpubService.instance;
-    }
-    return MuPdfDocumentService.instance;
+    return switch (DocumentFormat.normalize(filePath)) {
+      'epub' => EpubService.instance,
+      'fb2' => Fb2DocumentService.instance,
+      'md' => MarkdownDocumentService.instance,
+      'txt' => PlainTextDocumentService.instance,
+      _ => MuPdfDocumentService.instance,
+    };
+  }
+
+  /// Synchronously returns pre-parsed chapter nodes for reflowable formats if
+  /// already cached in memory.
+  static List<DocumentNode>? getCachedChapterNodes(
+    String filePath,
+    int chapterIndex,
+  ) {
+    return switch (DocumentFormat.normalize(filePath)) {
+      'epub' => EpubService.instance.getCachedChapterNodes(
+        filePath,
+        chapterIndex,
+      ),
+      'fb2' => Fb2DocumentService.instance.getCachedChapterNodes(
+        filePath,
+        chapterIndex,
+      ),
+      'md' => MarkdownDocumentService.instance.getCachedChapterNodes(
+        filePath,
+        chapterIndex,
+      ),
+      'txt' => PlainTextDocumentService.instance.getCachedChapterNodes(
+        filePath,
+        chapterIndex,
+      ),
+      _ => null,
+    };
+  }
+
+  /// Synchronously returns the cached raw byte/text size for a reflowable chapter.
+  static int? getCachedChapterByteSize(String filePath, int chapterIndex) {
+    return switch (DocumentFormat.normalize(filePath)) {
+      'epub' => EpubService.instance.getChapterByteSize(filePath, chapterIndex),
+      'fb2' => Fb2DocumentService.instance.getCachedChapterByteSize(
+        filePath,
+        chapterIndex,
+      ),
+      'md' => MarkdownDocumentService.instance.getCachedChapterByteSize(
+        filePath,
+        chapterIndex,
+      ),
+      'txt' => PlainTextDocumentService.instance.getCachedChapterByteSize(
+        filePath,
+        chapterIndex,
+      ),
+      _ => null,
+    };
+  }
+
+  /// Extracts original embedded cover image bytes for formats that carry
+  /// embedded covers (`.epub`, `.fb2`).
+  static Future<Uint8List?> extractCoverBytes(String filePath) {
+    return switch (DocumentFormat.normalize(filePath)) {
+      'epub' => EpubService.instance.extractEpubCoverBytes(filePath),
+      'fb2' => Fb2DocumentService.instance.extractCoverBytes(filePath),
+      _ => Future.value(),
+    };
+  }
+
+  /// Resolves a TOC fragment identifier (`#id`) within [chapterIndex] to a
+  /// paragraph node index for reflowable documents.
+  static Future<int?> resolveFragmentParagraphIndex(
+    String filePath,
+    int chapterIndex,
+    String fragmentId,
+  ) {
+    return switch (DocumentFormat.normalize(filePath)) {
+      'epub' => EpubService.instance.resolveFragmentParagraphIndex(
+        filePath,
+        chapterIndex,
+        fragmentId,
+      ),
+      'fb2' => Fb2DocumentService.instance.resolveFragmentParagraphIndex(
+        filePath,
+        chapterIndex,
+        fragmentId,
+      ),
+      'md' => MarkdownDocumentService.instance.resolveFragmentParagraphIndex(
+        filePath,
+        chapterIndex,
+        fragmentId,
+      ),
+      'txt' => PlainTextDocumentService.instance.resolveFragmentParagraphIndex(
+        filePath,
+        chapterIndex,
+        fragmentId,
+      ),
+      _ => Future.value(),
+    };
   }
 
   /// Extracts document metadata, page/chapter count, and cover raster (if present).

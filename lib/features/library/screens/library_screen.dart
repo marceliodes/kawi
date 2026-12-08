@@ -7,11 +7,13 @@ import '../../../core/database/database_provider.dart';
 import '../../../core/theme/reader_theme.dart';
 import '../../../core/theme/spacing.dart';
 import '../../../core/theme/typography.dart';
+import '../../reader/models/document_format.dart';
 import '../../reader/screens/reader_screen.dart';
 import '../../tts/providers/tts_session_provider.dart';
 import '../providers/library_provider.dart';
 import '../widgets/add_from_library_dialog.dart';
 import '../widgets/book_card.dart';
+import '../widgets/library_toolbar.dart';
 
 class LibraryScreen extends ConsumerWidget {
   const LibraryScreen({super.key});
@@ -21,13 +23,28 @@ class LibraryScreen extends ConsumerWidget {
     final theme = ReaderTheme.of(context);
     final filter = ref.watch(libraryFilterProvider);
     final documentsAsync = ref.watch(documentsStreamProvider);
+    final searchQuery = ref.watch(librarySearchQueryProvider);
+    final sortOption = ref.watch(librarySortProvider);
 
     return documentsAsync.when(
       data: (documents) {
         if (documents.isEmpty) {
           return _buildEmptyState(context, ref, theme, filter);
         }
-        return _buildDocumentGrid(context, ref, theme, filter, documents);
+        final visibleDocuments = filterAndSortDocuments(
+          documents,
+          query: searchQuery,
+          sortOption: sortOption,
+        );
+        return _buildDocumentGrid(
+          context,
+          ref,
+          theme,
+          filter,
+          totalCount: documents.length,
+          documents: visibleDocuments,
+          searchQuery: searchQuery,
+        );
       },
       loading: () =>
           Center(child: CircularProgressIndicator(color: theme.accent)),
@@ -183,9 +200,11 @@ class LibraryScreen extends ConsumerWidget {
     BuildContext context,
     WidgetRef ref,
     ReaderThemeData theme,
-    LibraryFilterState filter,
-    List<DocumentEntry> documents,
-  ) {
+    LibraryFilterState filter, {
+    required int totalCount,
+    required List<DocumentEntry> documents,
+    required String searchQuery,
+  }) {
     final title = switch (filter.category) {
       LibraryFilterCategory.all => 'All Documents',
       LibraryFilterCategory.reading => 'Currently Reading',
@@ -195,7 +214,6 @@ class LibraryScreen extends ConsumerWidget {
     final isShelf =
         filter.category == LibraryFilterCategory.shelf &&
         filter.shelfId != null;
-    final isCompleted = filter.category == LibraryFilterCategory.completed;
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -207,168 +225,119 @@ class LibraryScreen extends ConsumerWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Top Bar with Section Title and Import Action
-            Wrap(
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: Spacing.sm,
-              runSpacing: Spacing.xs,
-              children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      title,
-                      style: AppTypography.headline.copyWith(
-                        color: theme.textPrimary,
-                      ),
-                    ),
-                    const SizedBox(width: Spacing.xs),
-                    Text(
-                      '(${documents.length})',
-                      style: AppTypography.headline.copyWith(
-                        color: theme.textMuted,
-                      ),
-                    ),
-                  ],
-                ),
-                if (isShelf)
-                  Wrap(
-                    spacing: Spacing.xs,
-                    runSpacing: Spacing.xs,
-                    children: [
-                      FilledButton.tonalIcon(
-                        onPressed: () => _openAddFromLibraryDialog(
-                          context,
-                          ref,
-                          filter.shelfId!,
-                          filter.shelfName ?? 'Shelf',
-                        ),
-                        icon: const PhosphorIcon(
-                          PhosphorIconsLight.books,
-                          size: 16,
-                        ),
-                        label: const Text('Add from Library'),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: theme.accent.withValues(alpha: 0.15),
-                          foregroundColor: theme.accent,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(Radii.sm),
-                          ),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: Spacing.md,
-                            vertical: Spacing.xs,
-                          ),
-                        ),
-                      ),
-                      FilledButton.tonalIcon(
-                        onPressed: () => _importDocuments(
-                          context,
-                          ref,
-                          shelfId: filter.shelfId,
-                        ),
-                        icon: const PhosphorIcon(
-                          PhosphorIconsLight.folderSimplePlus,
-                          size: 16,
-                        ),
-                        label: const Text('Import from Disk'),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: theme.accent.withValues(alpha: 0.15),
-                          foregroundColor: theme.accent,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(Radii.sm),
-                          ),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: Spacing.md,
-                            vertical: Spacing.xs,
-                          ),
-                        ),
-                      ),
-                    ],
-                  )
-                else if (isCompleted)
-                  FilledButton.tonalIcon(
-                    onPressed: () => _openMarkCompletedDialog(context, ref),
-                    icon: const PhosphorIcon(
-                      PhosphorIconsLight.checkCircle,
-                      size: 16,
-                    ),
-                    label: const Text('Mark Completed'),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: theme.accent.withValues(alpha: 0.15),
-                      foregroundColor: theme.accent,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(Radii.sm),
-                      ),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: Spacing.md,
-                        vertical: Spacing.xs,
-                      ),
-                    ),
-                  )
-                else
-                  FilledButton.tonalIcon(
-                    onPressed: () => _importDocuments(context, ref),
-                    icon: const PhosphorIcon(
-                      PhosphorIconsLight.folderSimplePlus,
-                      size: 16,
-                    ),
-                    label: const Text('Import'),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: theme.accent.withValues(alpha: 0.15),
-                      foregroundColor: theme.accent,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(Radii.sm),
-                      ),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: Spacing.md,
-                        vertical: Spacing.xs,
-                      ),
-                    ),
-                  ),
-              ],
+            LibraryToolbar(
+              title: title,
+              totalCount: totalCount,
+              filteredCount: documents.length,
+              filter: filter,
+              onImportDocuments: () =>
+                  _importDocuments(context, ref, shelfId: filter.shelfId),
+              onOpenAddFromLibrary: () {
+                if (filter.shelfId != null) {
+                  _openAddFromLibraryDialog(
+                    context,
+                    ref,
+                    filter.shelfId!,
+                    filter.shelfName ?? 'Shelf',
+                  );
+                }
+              },
+              onOpenMarkCompleted: () => _openMarkCompletedDialog(context, ref),
             ),
             const SizedBox(height: Spacing.md),
-            // Responsive Card Grid
-            Expanded(
-              child: GridView.builder(
-                padding: const EdgeInsets.only(bottom: Spacing.xl),
-                gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                  maxCrossAxisExtent: 180,
-                  childAspectRatio: 0.46,
-                  crossAxisSpacing: Spacing.md,
-                  mainAxisSpacing: Spacing.md,
+            if (documents.isEmpty)
+              Expanded(
+                child: _buildEmptySearchState(
+                  ref: ref,
+                  theme: theme,
+                  query: searchQuery,
                 ),
-                itemCount: documents.length,
-                itemBuilder: (context, index) {
-                  final doc = documents[index];
-                  return BookCard(
-                    document: doc,
-                    shelfName: isShelf ? filter.shelfName : null,
-                    onRemoveFromShelf: isShelf && filter.shelfId != null
-                        ? () => _removeDocumentFromShelf(
-                            context,
-                            ref,
-                            doc,
-                            filter.shelfId!,
-                            filter.shelfName ?? 'Shelf',
-                          )
-                        : null,
-                    onDeleteFromLibrary: () =>
-                        _confirmAndDeleteDocument(context, ref, doc),
-                    onTap: () {
-                      Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (context) => ReaderScreen(document: doc),
-                        ),
-                      );
-                    },
-                  );
-                },
+              )
+            else
+              // Responsive Card Grid
+              Expanded(
+                child: GridView.builder(
+                  padding: const EdgeInsets.only(bottom: Spacing.xl),
+                  gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                    maxCrossAxisExtent: 180,
+                    childAspectRatio: 0.46,
+                    crossAxisSpacing: Spacing.md,
+                    mainAxisSpacing: Spacing.md,
+                  ),
+                  itemCount: documents.length,
+                  itemBuilder: (context, index) {
+                    final doc = documents[index];
+                    return BookCard(
+                      document: doc,
+                      shelfName: isShelf ? filter.shelfName : null,
+                      onRemoveFromShelf: isShelf && filter.shelfId != null
+                          ? () => _removeDocumentFromShelf(
+                              context,
+                              ref,
+                              doc,
+                              filter.shelfId!,
+                              filter.shelfName ?? 'Shelf',
+                            )
+                          : null,
+                      onDeleteFromLibrary: () =>
+                          _confirmAndDeleteDocument(context, ref, doc),
+                      onTap: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (context) => ReaderScreen(document: doc),
+                          ),
+                        );
+                      },
+                    );
+                  },
+                ),
               ),
-            ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildEmptySearchState({
+    required WidgetRef ref,
+    required ReaderThemeData theme,
+    required String query,
+  }) {
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          PhosphorIcon(
+            PhosphorIconsLight.magnifyingGlass,
+            size: 52,
+            color: theme.textMuted,
+          ),
+          const SizedBox(height: Spacing.md),
+          Text(
+            'No matching documents',
+            style: AppTypography.largeTitle.copyWith(color: theme.textPrimary),
+          ),
+          const SizedBox(height: Spacing.xs),
+          Text(
+            'No books matched "${query.trim()}".',
+            style: AppTypography.body.copyWith(color: theme.textMuted),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: Spacing.lg),
+          FilledButton.tonalIcon(
+            onPressed: () =>
+                ref.read(librarySearchQueryProvider.notifier).clear(),
+            icon: const PhosphorIcon(PhosphorIconsLight.x, size: 16),
+            label: const Text('Clear search'),
+            style: FilledButton.styleFrom(
+              backgroundColor: theme.accent.withValues(alpha: 0.15),
+              foregroundColor: theme.accent,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(Radii.sm),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -515,8 +484,11 @@ class LibraryScreen extends ConsumerWidget {
       }
     } catch (e) {
       if (context.mounted) {
+        final msg = e is DocumentImportException
+            ? e.message
+            : 'Failed to import document: $e';
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to import document: $e')),
+          SnackBar(content: Text(msg)),
         );
       }
     }

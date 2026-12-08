@@ -40,7 +40,7 @@ class _AboutTabState extends ConsumerState<AboutTab> {
     ),
     (
       label: 'FAQ',
-      url: 'https://github.com/marceliodes/kawi/blob/main/docs/faq.md',
+      url: 'https://kawi.marcelio.web.id/faq',
       icon: PhosphorIconsLight.question,
     ),
     (

@@ -138,9 +138,22 @@ class ChapterPaginator {
           fontSize: (textStyle.fontSize ?? 16.0) * scale,
           fontWeight: FontWeight.bold,
         );
+      } else if (currentNode is ParagraphNode && currentNode.isCodeBlock) {
+        nodeStyle = textStyle.copyWith(
+          fontFamily: 'monospace',
+          fontSize: ((textStyle.fontSize ?? 16.0) * 0.9).clamp(11.0, 24.0),
+        );
+      } else if (currentNode is ParagraphNode && currentNode.isBlockquote) {
+        nodeStyle = textStyle.copyWith(fontStyle: FontStyle.italic);
       } else {
         nodeStyle = textStyle;
       }
+
+      final effectiveNodeWidth =
+          (currentNode is ParagraphNode &&
+                  (currentNode.isCodeBlock || currentNode.isBlockquote))
+              ? (maxWidth - 24.0).clamp(80.0, maxWidth)
+              : maxWidth;
 
       final List<TextSegment> segments = currentNode is ParagraphNode
           ? currentNode.segments
@@ -159,9 +172,14 @@ class ChapterPaginator {
           hasDropCap: hasDropCap,
         ),
       );
-      painter.layout(maxWidth: maxWidth);
+      painter.layout(maxWidth: effectiveNodeWidth);
 
-      final nodeTotalHeight = painter.height + paragraphSpacing;
+      final extraBlockPadding =
+          (currentNode is ParagraphNode && currentNode.isCodeBlock)
+              ? 24.0
+              : 0.0;
+      final nodeTotalHeight =
+          painter.height + paragraphSpacing + extraBlockPadding;
       final requiresBuffer = currentPageNodes.isNotEmpty;
       if (nodeTotalHeight + (requiresBuffer ? nodeHeadroomSlack : 0.0) <=
           remainingHeight) {
@@ -283,14 +301,22 @@ class ChapterPaginator {
               nodeStyle,
               hasDropCap: hasDropCap,
             ),
-          )..layout(maxWidth: maxWidth);
+          )..layout(maxWidth: effectiveNodeWidth);
         }
 
         final topNode = currentNode is ParagraphNode
-            ? ParagraphNode(split.top)
+            ? ParagraphNode(
+                split.top,
+                isBlockquote: currentNode.isBlockquote,
+                isCodeBlock: currentNode.isCodeBlock,
+              )
             : HeadingNode((currentNode as HeadingNode).level, split.top);
         final bottomNode = currentNode is ParagraphNode
-            ? ParagraphNode(split.bottom)
+            ? ParagraphNode(
+                split.bottom,
+                isBlockquote: currentNode.isBlockquote,
+                isCodeBlock: currentNode.isCodeBlock,
+              )
             : HeadingNode((currentNode as HeadingNode).level, split.bottom);
 
         currentPageNodes.add(topNode);
@@ -388,6 +414,7 @@ class ChapterPaginator {
                     isItalic: s.isItalic,
                   )
                 : TextStyle(
+                    fontFamily: s.isCode ? 'monospace' : null,
                     fontWeight: s.isBold ? FontWeight.bold : null,
                     fontStyle: s.isItalic ? FontStyle.italic : null,
                   ),
@@ -418,6 +445,7 @@ class ChapterPaginator {
                   seg.text,
                   isBold: seg.isBold,
                   isItalic: seg.isItalic,
+                  isCode: seg.isCode,
                   href: seg.href,
                 )
               : seg,
@@ -435,6 +463,7 @@ class ChapterPaginator {
               isBold: seg.isBold,
               isItalic: seg.isItalic,
               isDropCap: seg.isDropCap && segStart == 0,
+              isCode: seg.isCode,
               href: seg.href,
             ),
           );
@@ -445,6 +474,7 @@ class ChapterPaginator {
               bottomStr,
               isBold: seg.isBold,
               isItalic: seg.isItalic,
+              isCode: seg.isCode,
               href: seg.href,
             ),
           );
