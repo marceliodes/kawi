@@ -769,6 +769,7 @@ class AudioPlaybackService {
     }
 
     unawaited(_mediaSessionBridge.prepareForPlayback());
+    _mediaSessionBridge.clearTransientInterruption();
 
     if (currentState.isPaused) {
       if (_pausedAtSentenceBoundary) {

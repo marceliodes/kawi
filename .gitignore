@@ -65,3 +65,4 @@ android/app/src/main/jniLibs/arm64-v8a/libmupdf.so
 # Android / CMake native build caches
 android/build/
 **/.cxx/
+tmp/

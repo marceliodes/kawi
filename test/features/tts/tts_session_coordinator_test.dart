@@ -24,7 +24,10 @@ void _mockWorkerEntryPoint(SendPort mainSendPort) {
 
 class _MetadataSpyBridge implements MediaSessionBridge {
   MediaSessionCallbacks? callbacks;
-  final List<({String id, String title, String album})> metadataUpdates = [];
+  final List<
+    ({String id, String title, String album, String? artist, Uri? artUri})
+  >
+  metadataUpdates = [];
   final StreamController<void> _clicks = StreamController<void>.broadcast();
 
   @override
@@ -49,7 +52,13 @@ class _MetadataSpyBridge implements MediaSessionBridge {
     String? artist,
     Uri? artUri,
   }) {
-    metadataUpdates.add((id: id, title: title, album: album));
+    metadataUpdates.add((
+      id: id,
+      title: title,
+      album: album,
+      artist: artist,
+      artUri: artUri,
+    ));
   }
 
   @override
@@ -164,7 +173,12 @@ void main() {
           container.read(ttsSessionProvider).activeChapterIndex,
           equals(0),
         );
-        expect(bridge.metadataUpdates.last.title, equals('Chapter 1'));
+        expect(bridge.metadataUpdates.last.title, equals('War and Peace'));
+        expect(
+          bridge.metadataUpdates.last.artist,
+          equals('Chapter 1 · Leo Tolstoy'),
+        );
+        expect(bridge.metadataUpdates.last.album, equals('Chapter 1'));
 
         // Complete Chapter 0 without any UI frame tick
         player.triggerComplete();
@@ -182,7 +196,12 @@ void main() {
           container.read(ttsSessionProvider).activeChapterIndex,
           equals(2),
         );
-        expect(bridge.metadataUpdates.last.title, equals('Chapter 3'));
+        expect(bridge.metadataUpdates.last.title, equals('War and Peace'));
+        expect(
+          bridge.metadataUpdates.last.artist,
+          equals('Chapter 3 · Leo Tolstoy'),
+        );
+        expect(bridge.metadataUpdates.last.album, equals('Chapter 3'));
 
         // Verify Drift ReadingProgresses persisted chapter 2
         await Future<void>.delayed(const Duration(milliseconds: 30));
