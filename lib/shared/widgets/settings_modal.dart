@@ -16,19 +16,27 @@ import '../../features/tts/providers/tts_provider.dart';
 import '../../features/tts/providers/voice_manager_provider.dart';
 import '../../features/tts/screens/voice_manager_screen.dart';
 import 'about_tab.dart';
+import 'data_backup_tab.dart';
 
-/// Unified modal dialog for Kawi settings with segmented tabs for "Display", "Audio", and "About".
+/// Tabs in [SettingsModal].
+enum SettingsTab { display, audio, data, about }
+
+/// Unified modal dialog for Kawi settings with segmented tabs for "Display",
+/// "Audio", "Data", and "About".
 class SettingsModal extends ConsumerStatefulWidget {
-  const SettingsModal({super.key, this.initialTab = 0, this.onToggleTts});
+  const SettingsModal({
+    super.key,
+    this.initialTab = SettingsTab.display,
+    this.onToggleTts,
+  });
 
-  /// 0 = Display, 1 = Audio, 2 = About
-  final int initialTab;
+  final SettingsTab initialTab;
   final VoidCallback? onToggleTts;
 
   /// Shows the unified settings modal dialog.
   static Future<void> show(
     BuildContext context, {
-    int initialTab = 0,
+    SettingsTab initialTab = SettingsTab.display,
     VoidCallback? onToggleTts,
   }) {
     return showDialog<void>(
@@ -44,13 +52,13 @@ class SettingsModal extends ConsumerStatefulWidget {
 }
 
 class _SettingsModalState extends ConsumerState<SettingsModal> {
-  late int _selectedTab;
+  late SettingsTab _selectedTab;
   late final ScrollController _scrollController;
 
   @override
   void initState() {
     super.initState();
-    _selectedTab = widget.initialTab.clamp(0, 2);
+    _selectedTab = widget.initialTab;
     _scrollController = ScrollController();
   }
 
@@ -105,47 +113,71 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
                 children: [
                   _buildHeader(theme),
 
-                  // Segmented Tab Bar (Display / Audio / About)
+                  // Segmented Tab Bar (Display / Audio / Data / About)
                   Padding(
                     padding: const EdgeInsets.symmetric(
                       horizontal: Spacing.lg,
                       vertical: Spacing.xs,
                     ),
-                    child: SegmentedButton<int>(
-                      showSelectedIcon: false,
-                      segments: const [
-                        ButtonSegment<int>(
-                          value: 0,
-                          label: Text('Display'),
-                          icon: PhosphorIcon(
-                            PhosphorIconsLight.textAa,
-                            size: 16,
-                          ),
-                        ),
-                        ButtonSegment<int>(
-                          value: 1,
-                          label: Text('Audio'),
-                          icon: PhosphorIcon(
-                            PhosphorIconsLight.speakerHigh,
-                            size: 16,
-                          ),
-                        ),
-                        ButtonSegment<int>(
-                          value: 2,
-                          label: Text('About'),
-                          icon: PhosphorIcon(PhosphorIconsLight.info, size: 16),
-                        ),
-                      ],
-                      selected: {_selectedTab},
-                      onSelectionChanged: (selection) {
-                        setState(() {
-                          _selectedTab = selection.first;
-                        });
-                        if (_scrollController.hasClients) {
-                          _scrollController.jumpTo(0.0);
-                        }
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final showIcons = constraints.maxWidth >= 420;
+                        return SegmentedButton<SettingsTab>(
+                          showSelectedIcon: false,
+                          segments: [
+                            ButtonSegment<SettingsTab>(
+                              value: SettingsTab.display,
+                              label: _buildSegmentLabel('Display'),
+                              icon: showIcons
+                                  ? const PhosphorIcon(
+                                      PhosphorIconsLight.textAa,
+                                      size: 16,
+                                    )
+                                  : null,
+                            ),
+                            ButtonSegment<SettingsTab>(
+                              value: SettingsTab.audio,
+                              label: _buildSegmentLabel('Audio'),
+                              icon: showIcons
+                                  ? const PhosphorIcon(
+                                      PhosphorIconsLight.speakerHigh,
+                                      size: 16,
+                                    )
+                                  : null,
+                            ),
+                            ButtonSegment<SettingsTab>(
+                              value: SettingsTab.data,
+                              label: _buildSegmentLabel('Data'),
+                              icon: showIcons
+                                  ? const PhosphorIcon(
+                                      PhosphorIconsLight.database,
+                                      size: 16,
+                                    )
+                                  : null,
+                            ),
+                            ButtonSegment<SettingsTab>(
+                              value: SettingsTab.about,
+                              label: _buildSegmentLabel('About'),
+                              icon: showIcons
+                                  ? const PhosphorIcon(
+                                      PhosphorIconsLight.info,
+                                      size: 16,
+                                    )
+                                  : null,
+                            ),
+                          ],
+                          selected: {_selectedTab},
+                          onSelectionChanged: (selection) {
+                            setState(() {
+                              _selectedTab = selection.first;
+                            });
+                            if (_scrollController.hasClients) {
+                              _scrollController.jumpTo(0.0);
+                            }
+                          },
+                          style: _segmentedButtonStyle(theme),
+                        );
                       },
-                      style: _segmentedButtonStyle(theme),
                     ),
                   ),
 
@@ -164,19 +196,20 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
                         ),
                         child: RepaintBoundary(
                           child: switch (_selectedTab) {
-                            0 => _buildDisplayTab(
+                            SettingsTab.display => _buildDisplayTab(
                               theme: theme,
                               settings: settings,
                               settingsNotifier: settingsNotifier,
                               activePreset: activePreset,
                               presetNotifier: presetNotifier,
                             ),
-                            1 => _buildAudioTab(
+                            SettingsTab.audio => _buildAudioTab(
                               theme: theme,
                               settings: settings,
                               settingsNotifier: settingsNotifier,
                             ),
-                            _ => const AboutTab(),
+                            SettingsTab.data => const DataBackupTab(),
+                            SettingsTab.about => const AboutTab(),
                           },
                         ),
                       ),
