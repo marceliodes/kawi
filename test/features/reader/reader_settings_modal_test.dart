@@ -489,6 +489,40 @@ void main() {
         expect(find.text('FAQ'), findsOneWidget);
         expect(find.text('Report an Issue'), findsOneWidget);
 
+        // Verify tapping FAQ launches https://kawi.marcelio.web.id/faq externally
+        final launchedCalls = <MethodCall>[];
+        const urlLauncherChannel = MethodChannel('plugins.flutter.io/url_launcher');
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          urlLauncherChannel,
+          (call) async {
+            launchedCalls.add(call);
+            if (call.method == 'canLaunch') return true;
+            if (call.method == 'launch' || call.method == 'launchUrl') {
+              return true;
+            }
+            return null;
+          },
+        );
+        addTearDown(() {
+          tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            urlLauncherChannel,
+            null,
+          );
+        });
+
+        await tester.tap(find.text('FAQ'));
+        await tester.pumpAndSettle();
+
+        expect(
+          launchedCalls.any(
+            (call) =>
+                (call.method == 'launch' || call.method == 'launchUrl') &&
+                call.arguments is Map &&
+                (call.arguments as Map)['url'] == 'https://kawi.marcelio.web.id/faq',
+          ),
+          isTrue,
+        );
+
         // Diagnostics expand & copy
         expect(find.textContaining('id.web.marcelio.kawi'), findsNothing);
         await tester.tap(find.byTooltip('Show details'));
