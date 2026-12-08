@@ -15,6 +15,8 @@ class ReaderSettingsNotifier extends Notifier<ReaderSettings> {
     return const ReaderSettings();
   }
 
+  Future<void> reloadFromDatabase() => _loadFromDatabase();
+
   Future<void> _loadFromDatabase() async {
     try {
       final db = ref.read(databaseProvider);

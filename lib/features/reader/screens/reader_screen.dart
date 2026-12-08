@@ -919,7 +919,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     }
   }
 
-  Future<void> _openSettingsModal([int initialTab = 0]) async {
+  Future<void> _openSettingsModal([
+    SettingsTab initialTab = SettingsTab.display,
+  ]) async {
     _canvasKey.currentState?.clearAllSelections();
     await ReaderSettingsModal.show(
       context,
