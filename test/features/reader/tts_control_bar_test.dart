@@ -1,3 +1,4 @@
+import 'package:clock/clock.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,6 +9,7 @@ import 'package:kawi/core/theme/reader_theme_tokens.dart';
 import 'package:kawi/features/reader/widgets/tts_control_bar.dart';
 import 'package:kawi/features/tts/models/tts_models.dart';
 import 'package:kawi/features/tts/providers/tts_provider.dart';
+import 'package:kawi/features/tts/providers/tts_sleep_timer_provider.dart';
 import 'package:kawi/features/tts/providers/voice_manager_provider.dart';
 
 class MockTtsNotifier extends TtsStateNotifier {
@@ -461,6 +463,226 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('tts_mini_capsule')));
         await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey('tts_expanded_pill')), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'sleep timer button opens desktop popover, selects 15 min, extends +5 min, and turns Off',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final now = DateTime(2026, 12, 8, 22, 0, 0);
+        final mockNotifier = MockTtsNotifier(
+          const TtsState(
+            playbackState: TtsPlaybackState.playing,
+            currentSentenceIndex: 2,
+            totalSentences: 10,
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              ttsStateProvider.overrideWith(() => mockNotifier),
+              hasInstalledTtsModelsProvider.overrideWithValue(true),
+              sleepTimerClockProvider.overrideWithValue(Clock(() => now)),
+            ],
+            child: ReaderTheme(
+              data: ReaderThemeTokens.fromPreset(ReaderThemePreset.paper),
+              child: MaterialApp(
+                home: Scaffold(
+                  body: Align(
+                    alignment: Alignment.bottomCenter,
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 32),
+                      child: TtsControlBar(onClose: () {}),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        expect(
+          find.byKey(const ValueKey('tts_sleep_timer_button')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('tts_sleep_timer_badge')),
+          findsNothing,
+        );
+
+        // Open desktop popover
+        await tester.tap(find.byKey(const ValueKey('tts_sleep_timer_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Sleep Timer'), findsOneWidget);
+        expect(find.text('15 min'), findsOneWidget);
+        expect(find.text('30 min'), findsOneWidget);
+        expect(find.text('45 min'), findsOneWidget);
+        expect(find.text('60 min'), findsOneWidget);
+        expect(find.text('End of Chapter'), findsOneWidget);
+
+        // Select 15 min
+        await tester.tap(find.byKey(const ValueKey('sleep_timer_option_15m')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('tts_sleep_timer_badge')),
+          findsOneWidget,
+        );
+        expect(find.text('15:00'), findsOneWidget);
+
+        // Re-open popover and tap +5 min
+        await tester.tap(find.byKey(const ValueKey('tts_sleep_timer_button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('sleep_timer_extend_5m')));
+        await tester.pump();
+        expect(find.text('20:00'), findsWidgets);
+
+        // Turn Off
+        await tester.tap(find.byKey(const ValueKey('sleep_timer_option_off')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('tts_sleep_timer_badge')),
+          findsNothing,
+        );
+
+        await tester.pump(const Duration(seconds: 4));
+      },
+    );
+
+    testWidgets(
+      'sleep timer bottom sheet on 360x780 mobile viewport renders zero overflow for countdown and End of Pg.',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 780);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final now = DateTime(2026, 12, 8, 22, 0, 0);
+        final mockNotifier = MockTtsNotifier(
+          const TtsState(
+            playbackState: TtsPlaybackState.paused,
+            currentSentenceIndex: 11,
+            totalSentences: 120,
+            speechRate: 1.25,
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              ttsStateProvider.overrideWith(() => mockNotifier),
+              hasInstalledTtsModelsProvider.overrideWithValue(true),
+              sleepTimerClockProvider.overrideWithValue(Clock(() => now)),
+            ],
+            child: ReaderTheme(
+              data: ReaderThemeTokens.fromPreset(ReaderThemePreset.oledBlack),
+              child: MaterialApp(
+                home: Scaffold(
+                  body: Align(
+                    alignment: Alignment.bottomCenter,
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 24),
+                      child: TtsControlBar(
+                        onClose: () {},
+                        isReflowable: false,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        // Open mobile bottom sheet
+        await tester.tap(find.byKey(const ValueKey('tts_sleep_timer_button')));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('End of Current Page'), findsOneWidget);
+
+        // Select End of Current Page
+        await tester.tap(
+          find.byKey(const ValueKey('sleep_timer_option_end_of_unit')),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('End of Pg.'), findsOneWidget);
+
+        // Switch to 15 min countdown on 360px viewport
+        await tester.tap(find.byKey(const ValueKey('tts_sleep_timer_button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('sleep_timer_option_15m')));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('15:00'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'sleep timer badge renders cleanly across Paper, OLED Black, Cupertino Dark, and Gruvbox Dark themes',
+      (tester) async {
+        for (final preset in const [
+          ReaderThemePreset.paper,
+          ReaderThemePreset.oledBlack,
+          ReaderThemePreset.cupertinoDark,
+          ReaderThemePreset.gruvboxDark,
+        ]) {
+          final mockNotifier = MockTtsNotifier(
+            const TtsState(
+              playbackState: TtsPlaybackState.paused,
+              totalSentences: 5,
+            ),
+          );
+
+          await tester.pumpWidget(
+            ProviderScope(
+              overrides: [
+                ttsStateProvider.overrideWith(() => mockNotifier),
+                hasInstalledTtsModelsProvider.overrideWithValue(true),
+              ],
+              child: ReaderTheme(
+                data: ReaderThemeTokens.fromPreset(preset),
+                child: MaterialApp(
+                  home: Scaffold(
+                    body: Consumer(
+                      builder: (context, ref, _) {
+                        return Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            TextButton(
+                              onPressed: () {
+                                ref
+                                    .read(ttsSleepTimerProvider.notifier)
+                                    .setEndOfUnit();
+                              },
+                              child: const Text('Arm'),
+                            ),
+                            TtsControlBar(onClose: () {}),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+
+          await tester.tap(find.text('Arm'));
+          await tester.pump();
+          expect(find.text('End of Ch.'), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        }
       },
     );
   });

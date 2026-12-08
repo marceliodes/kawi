@@ -143,6 +143,9 @@ class TtsIsolateWorker {
         }
         _pause();
 
+      case PauseAtSentenceCommand(:final sentenceIndex, :final generation):
+        _pauseAtSentence(sentenceIndex, generation: generation);
+
       case StopCommand(:final generation):
         _stop(generation: generation);
 
@@ -648,6 +651,28 @@ class TtsIsolateWorker {
     _state = _state.copyWith(playbackState: TtsPlaybackState.paused);
     _emitState();
     _toMainPort.send(PauseAudioEvent(generation: _playbackGeneration));
+  }
+
+  void _pauseAtSentence(int sentenceIndex, {int? generation}) {
+    _invalidateLookahead(generation);
+    _engineBridge?.stop();
+    if (_sentences.isEmpty) {
+      _state = _state.copyWith(playbackState: TtsPlaybackState.paused);
+      _emitState();
+      return;
+    }
+    _currentIndex = sentenceIndex.clamp(0, _sentences.length - 1);
+    final chunk = _sentences[_currentIndex];
+    _state = _state.copyWith(
+      playbackState: TtsPlaybackState.paused,
+      currentSentenceIndex: _currentIndex,
+      totalSentences: _sentences.length,
+      currentSentenceText: chunk.text,
+      currentSentenceStartAnchor: chunk.startAnchor,
+      currentSentenceEndAnchor: chunk.endAnchor,
+      clearSentenceAnchors: chunk.startAnchor == null,
+    );
+    _emitState();
   }
 
   void _stop({int? generation}) {

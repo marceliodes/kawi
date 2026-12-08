@@ -13,6 +13,7 @@ import '../models/tts_models.dart';
 import '../services/audio_playback_service.dart';
 import '../services/tts_text_normalizer.dart';
 import 'tts_provider.dart';
+import 'tts_sleep_timer_provider.dart';
 
 /// Tracks the active document-level TTS session across screen locks,
 /// backgrounding, and route transitions.
@@ -68,6 +69,8 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
   TtsPlaybackState _lastPlaybackState = TtsPlaybackState.stopped;
   bool _isAdvancingChapter = false;
   int _sessionGeneration = 0;
+
+  bool get isAdvancingChapter => _isAdvancingChapter;
 
   @override
   TtsSessionState build() {
@@ -160,10 +163,15 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
     final doc = state.activeDocument;
     final chapter = state.activeChapterIndex;
     final title = state.activeChapterTitle;
+    final sentenceIndex = _service?.currentState.currentSentenceIndex ?? 0;
 
     if (doc != null) {
-      unawaited(_persistProgress(doc, chapter, title));
+      unawaited(
+        _persistProgress(doc, chapter, title, sentenceIndex: sentenceIndex),
+      );
     }
+
+    ref.read(ttsSleepTimerProvider.notifier).cancel();
 
     state = state.copyWith(
       clearActiveDocument: true,
@@ -172,6 +180,19 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
       totalChapters: 0,
     );
     ref.read(ttsStateProvider.notifier).stop();
+  }
+
+  /// Persists the active session's current chapter and sentence index.
+  Future<void> persistCurrentProgress({int? sentenceIndex}) async {
+    final doc = state.activeDocument;
+    if (doc == null) return;
+    await _persistProgress(
+      doc,
+      state.activeChapterIndex,
+      state.activeChapterTitle,
+      sentenceIndex:
+          sentenceIndex ?? _service?.currentState.currentSentenceIndex ?? 0,
+    );
   }
 
   Future<void> advanceToNextChapter() async {
@@ -193,6 +214,7 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
             doc,
             state.activeChapterIndex,
             state.activeChapterTitle,
+            sentenceIndex: next.currentSentenceIndex,
           ),
         );
       }
@@ -205,7 +227,14 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
       final doc = state.activeDocument!;
       final chapter = state.activeChapterIndex;
       final title = state.activeChapterTitle;
-      unawaited(_persistProgress(doc, chapter, title));
+      unawaited(
+        _persistProgress(
+          doc,
+          chapter,
+          title,
+          sentenceIndex: next.currentSentenceIndex,
+        ),
+      );
       state = state.copyWith(
         clearActiveDocument: true,
         clearChapterTitle: true,
@@ -219,6 +248,35 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
         next.playbackState == TtsPlaybackState.completed &&
         state.activeDocument != null &&
         !_isAdvancingChapter) {
+      final shouldStopAtBoundary = ref
+          .read(ttsSleepTimerProvider.notifier)
+          .consumeChapterBoundaryStop();
+      if (shouldStopAtBoundary) {
+        final doc = state.activeDocument!;
+        final hasNextUnit = state.activeChapterIndex + 1 < state.totalChapters;
+        final savedChapter = hasNextUnit
+            ? state.activeChapterIndex + 1
+            : state.activeChapterIndex;
+        final savedSentence = hasNextUnit ? 0 : next.currentSentenceIndex;
+        final savedTitle = hasNextUnit ? null : state.activeChapterTitle;
+        unawaited(
+          _persistProgress(
+            doc,
+            savedChapter,
+            savedTitle,
+            sentenceIndex: savedSentence,
+          ),
+        );
+        state = state.copyWith(
+          clearActiveDocument: true,
+          clearChapterTitle: true,
+          activeChapterIndex: 0,
+          totalChapters: 0,
+        );
+        ref.read(ttsStateProvider.notifier).stop();
+        return;
+      }
+
       unawaited(
         _advanceFromChapter(state.activeChapterIndex, _sessionGeneration),
       );
@@ -496,15 +554,16 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
   Future<void> _persistProgress(
     DocumentEntry document,
     int chapterIndex,
-    String? chapterTitle,
-  ) async {
+    String? chapterTitle, {
+    int sentenceIndex = 0,
+  }) async {
     try {
       final db = ref.read(databaseProvider);
       await db.updateProgress(
         ReadingProgressesCompanion.insert(
           documentId: document.id,
           lastReadPageIndex: Value(chapterIndex),
-          lastReadSentenceIndex: const Value(0),
+          lastReadSentenceIndex: Value(sentenceIndex),
           lastReadScrollOffset: const Value(0.0),
           currentChapter: Value(chapterTitle),
           updatedAt: DateTime.now(),

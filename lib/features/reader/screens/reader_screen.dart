@@ -35,6 +35,7 @@ import '../widgets/tts_control_bar.dart';
 import '../providers/search_provider.dart';
 import '../../tts/providers/tts_provider.dart';
 import '../../tts/providers/tts_session_provider.dart';
+import '../../tts/providers/tts_sleep_timer_provider.dart';
 import '../../tts/providers/voice_manager_provider.dart';
 import '../../tts/screens/voice_manager_screen.dart';
 import '../../tts/services/tts_text_normalizer.dart';
@@ -140,6 +141,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   late final AppDatabase _db;
   late final BookSearchController _searchNotifier;
   late final TtsSessionNotifier _ttsSessionNotifier;
+  late final TtsSleepTimerNotifier _sleepTimerNotifier;
 
   bool get _isReflowable => widget.document.isReflowable;
 
@@ -150,6 +152,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     _effectivePageCount = widget.document.pageCount;
     _searchNotifier = ref.read(searchControllerProvider.notifier);
     _ttsSessionNotifier = ref.read(ttsSessionProvider.notifier);
+    _sleepTimerNotifier = ref.read(ttsSleepTimerProvider.notifier);
     WidgetsBinding.instance.addObserver(this);
     _scrollController = ScrollController();
     _pageController = PageController();
@@ -331,8 +334,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
               );
             } else if (_pageController.hasClients &&
                 _pageController.positions.length == 1 &&
-                _currentPageIndexInChapter > 0) {
-              _pageController.jumpToPage(_currentPageIndexInChapter);
+                _currentPageIndex > 0) {
+              _pageController.jumpToPage(_currentPageIndex);
             }
           } else if (_currentPageIndex > 0) {
             _continuousInitialNodesChapter = _currentPageIndex;
@@ -362,6 +365,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         state == AppLifecycleState.hidden) {
       unawaited(_flushSaveProgress());
     } else if (state == AppLifecycleState.resumed) {
+      _sleepTimerNotifier.syncWithClock();
       _syncWithActiveTtsSessionOnResume();
     }
   }
@@ -405,6 +409,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   @override
   void dispose() {
     try {
+      _sleepTimerNotifier.cancelOnReaderExit(widget.document.id);
       _ttsSessionNotifier.markReaderMounted(widget.document.id, false);
     } catch (_) {}
     WidgetsBinding.instance.removeObserver(this);
@@ -1944,6 +1949,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                           child: TtsControlBar(
                             onPlay: _startTts,
                             collapseTrigger: _ttsBarCollapseTrigger,
+                            isReflowable: isReflowable,
+                            documentId: widget.document.id,
                             onClose: () {
                               setState(() => _isTtsBarVisible = false);
                             },

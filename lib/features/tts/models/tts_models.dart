@@ -286,6 +286,12 @@ class PauseCommand extends TtsCommand {
   final int? generation;
 }
 
+class PauseAtSentenceCommand extends TtsCommand {
+  const PauseAtSentenceCommand(this.sentenceIndex, {this.generation});
+  final int sentenceIndex;
+  final int? generation;
+}
+
 class StopCommand extends TtsCommand {
   const StopCommand({this.generation});
   final int? generation;

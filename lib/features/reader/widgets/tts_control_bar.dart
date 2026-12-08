@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -6,13 +7,17 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
 import '../../../core/theme/reader_theme.dart';
+import '../../../core/theme/reader_theme_data.dart';
 import '../../../core/theme/spacing.dart';
 import '../../../core/theme/typography.dart';
 import '../../../core/utils/logger.dart';
 import '../../tts/models/tts_models.dart';
+import '../../tts/models/tts_sleep_timer_state.dart';
 import '../../tts/providers/tts_provider.dart';
+import '../../tts/providers/tts_sleep_timer_provider.dart';
 import '../../tts/providers/voice_manager_provider.dart';
 import '../../tts/screens/voice_manager_screen.dart';
+import 'tts_sleep_timer_sheet.dart';
 
 /// A compact floating pill media control bar for real-time TTS playback.
 ///
@@ -27,11 +32,15 @@ class TtsControlBar extends ConsumerStatefulWidget {
     required this.onClose,
     this.onPlay,
     this.collapseTrigger,
+    this.isReflowable = true,
+    this.documentId,
   });
 
   final VoidCallback onClose;
   final VoidCallback? onPlay;
   final ValueListenable<int>? collapseTrigger;
+  final bool isReflowable;
+  final String? documentId;
 
   static const List<double> _speeds = [0.75, 1.0, 1.25, 1.5, 2.0];
 
@@ -41,7 +50,9 @@ class TtsControlBar extends ConsumerStatefulWidget {
 
 class _TtsControlBarState extends ConsumerState<TtsControlBar> {
   bool _isCollapsed = false;
+  bool _isSleepTimerMenuOpen = false;
   Timer? _inactivityTimer;
+  final GlobalKey _sleepTimerButtonKey = GlobalKey();
 
   static const Duration _inactivityDuration = Duration(milliseconds: 3500);
 
@@ -76,9 +87,10 @@ class _TtsControlBarState extends ConsumerState<TtsControlBar> {
   }
 
   void _startInactivityTimer() {
+    if (_isSleepTimerMenuOpen) return;
     _inactivityTimer?.cancel();
     _inactivityTimer = Timer(_inactivityDuration, () {
-      if (!mounted) return;
+      if (!mounted || _isSleepTimerMenuOpen) return;
       final ttsState = ref.read(ttsStateProvider);
       if (ttsState.isPlaying) {
         setState(() {
@@ -141,9 +153,10 @@ class _TtsControlBarState extends ConsumerState<TtsControlBar> {
     final currentSpeed = ttsState.speechRate;
 
     final isCompact = MediaQuery.sizeOf(context).width < 420.0;
-    final maxPillWidth = (MediaQuery.sizeOf(context).width - 16.0).clamp(
-      240.0,
-      560.0,
+    final maxPillWidth = (MediaQuery.sizeOf(context).width - (isCompact ? 12.0 : 16.0))
+        .clamp(240.0, 620.0);
+    final isSleepTimerActive = ref.watch(
+      ttsSleepTimerProvider.select((s) => s.isActive),
     );
 
     return MouseRegion(
@@ -189,13 +202,14 @@ class _TtsControlBarState extends ConsumerState<TtsControlBar> {
                 switchOutCurve: Curves.easeInOutCubic,
                 child: _isCollapsed
                     ? SizedBox(
-                        width: 130.0,
+                        width: isSleepTimerActive ? 176.0 : 130.0,
                         child: _buildMiniCapsule(
                           theme: theme,
                           ttsState: ttsState,
                           ttsNotifier: ttsNotifier,
                           isPlaying: isPlaying,
                           hasSentences: hasSentences,
+                          isSleepTimerActive: isSleepTimerActive,
                         ),
                       )
                     : _buildExpandedPill(
@@ -207,6 +221,7 @@ class _TtsControlBarState extends ConsumerState<TtsControlBar> {
                         hasSentences: hasSentences,
                         currentSpeed: currentSpeed,
                         isCompact: isCompact,
+                        isSleepTimerActive: isSleepTimerActive,
                       ),
               ),
             ),
@@ -217,12 +232,31 @@ class _TtsControlBarState extends ConsumerState<TtsControlBar> {
     );
   }
 
+  Future<void> _openSleepTimerPicker() async {
+    _isSleepTimerMenuOpen = true;
+    _cancelInactivityTimer();
+    try {
+      await TtsSleepTimerPicker.show(
+        context: context,
+        anchorKey: _sleepTimerButtonKey,
+        isReflowable: widget.isReflowable,
+        documentId: widget.documentId,
+      );
+    } finally {
+      _isSleepTimerMenuOpen = false;
+      if (mounted && ref.read(ttsStateProvider).isPlaying) {
+        _startInactivityTimer();
+      }
+    }
+  }
+
   Widget _buildMiniCapsule({
     required ReaderThemeData theme,
     required TtsState ttsState,
     required dynamic ttsNotifier,
     required bool isPlaying,
     required bool hasSentences,
+    required bool isSleepTimerActive,
   }) {
     return Row(
       key: const ValueKey('tts_mini_capsule'),
@@ -271,6 +305,14 @@ class _TtsControlBarState extends ConsumerState<TtsControlBar> {
             overflow: TextOverflow.ellipsis,
           ),
         ),
+
+        if (isSleepTimerActive) ...[
+          const SizedBox(width: 6),
+          _MiniSleepTimerIndicator(
+            theme: theme,
+            isReflowable: widget.isReflowable,
+          ),
+        ],
       ],
     );
   }
@@ -284,19 +326,23 @@ class _TtsControlBarState extends ConsumerState<TtsControlBar> {
     required bool hasSentences,
     required double currentSpeed,
     required bool isCompact,
+    required bool isSleepTimerActive,
   }) {
-    final btnWidth = isCompact ? 34.0 : 36.0;
+    final btnWidth = isCompact ? 30.0 : 36.0;
     final btnHeight = 44.0;
-    final btnIconSize = isCompact ? 18.0 : 19.0;
-    final playWidth = isCompact ? 42.0 : 44.0;
+    final btnIconSize = isCompact ? 17.0 : 19.0;
+    final playWidth = isCompact ? 38.0 : 44.0;
     final playHeight = 44.0;
-    final playIconSize = isCompact ? 22.0 : 23.0;
-    final trailingWidth = isCompact ? 34.0 : 36.0;
+    final playIconSize = isCompact ? 20.0 : 23.0;
+    final trailingWidth = isCompact ? 30.0 : 36.0;
     final gap = isCompact ? 0.0 : Spacing.xxs;
     final divGap = isCompact ? 3.0 : Spacing.xs;
+    final showSentenceCounter =
+        hasSentences && !(isCompact && isSleepTimerActive);
     final compactButtonStyle = IconButton.styleFrom(
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       padding: EdgeInsets.zero,
+      minimumSize: Size.zero,
     );
 
     return Row(
@@ -419,7 +465,7 @@ class _TtsControlBarState extends ConsumerState<TtsControlBar> {
           onPressed: ttsState.isStopped ? null : ttsNotifier.stop,
         ),
 
-        if (hasSentences) ...[
+        if (showSentenceCounter) ...[
           SizedBox(width: divGap),
           Container(width: 1, height: 18, color: theme.borderSubtle),
           SizedBox(width: divGap),
@@ -476,6 +522,21 @@ class _TtsControlBarState extends ConsumerState<TtsControlBar> {
 
         SizedBox(width: gap),
 
+        // Sleep Timer Button & Active Countdown Badge
+        _SleepTimerButton(
+          key: _sleepTimerButtonKey,
+          theme: theme,
+          isReflowable: widget.isReflowable,
+          isCompact: isCompact,
+          btnIconSize: btnIconSize,
+          trailingWidth: trailingWidth,
+          btnHeight: btnHeight,
+          compactButtonStyle: compactButtonStyle,
+          onPressed: _openSleepTimerPicker,
+        ),
+
+        SizedBox(width: gap),
+
         // Voice Manager / Settings Button
         IconButton(
           tooltip: 'Voice Settings',
@@ -513,6 +574,177 @@ class _TtsControlBarState extends ConsumerState<TtsControlBar> {
             widget.onClose();
           },
         ),
+      ],
+    );
+  }
+}
+
+class _SleepTimerButton extends ConsumerWidget {
+  const _SleepTimerButton({
+    super.key,
+    required this.theme,
+    required this.isReflowable,
+    required this.isCompact,
+    required this.btnIconSize,
+    required this.trailingWidth,
+    required this.btnHeight,
+    required this.compactButtonStyle,
+    required this.onPressed,
+  });
+
+  final ReaderThemeData theme;
+  final bool isReflowable;
+  final bool isCompact;
+  final double btnIconSize;
+  final double trailingWidth;
+  final double btnHeight;
+  final ButtonStyle compactButtonStyle;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final timerState = ref.watch(ttsSleepTimerProvider);
+    final notifier = ref.read(ttsSleepTimerProvider.notifier);
+
+    if (!timerState.isActive) {
+      return IconButton(
+        key: const ValueKey('tts_sleep_timer_button'),
+        tooltip: 'Sleep Timer',
+        style: compactButtonStyle,
+        iconSize: btnIconSize,
+        padding: EdgeInsets.zero,
+        constraints: BoxConstraints(
+          minWidth: trailingWidth,
+          minHeight: btnHeight,
+        ),
+        icon: PhosphorIcon(PhosphorIconsLight.moon, color: theme.textPrimary),
+        onPressed: onPressed,
+      );
+    }
+
+    return Tooltip(
+      message: 'Sleep Timer',
+      child: InkWell(
+        key: const ValueKey('tts_sleep_timer_button'),
+        borderRadius: BorderRadius.circular(14),
+        onTap: onPressed,
+        child: Container(
+          height: 30,
+          padding: EdgeInsets.symmetric(horizontal: isCompact ? 7 : 9),
+          decoration: BoxDecoration(
+            color: theme.accent.withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: theme.accent.withValues(alpha: 0.35),
+              width: 1,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              PhosphorIcon(
+                PhosphorIconsFill.moon,
+                size: isCompact ? 13 : 14,
+                color: theme.accent,
+              ),
+              const SizedBox(width: 4),
+              if (timerState.isEndOfUnit)
+                Text(
+                  isReflowable ? 'End of Ch.' : 'End of Pg.',
+                  key: const ValueKey('tts_sleep_timer_badge'),
+                  maxLines: 1,
+                  softWrap: false,
+                  style: AppTypography.micro.copyWith(
+                    color: theme.accent,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 11,
+                  ),
+                )
+              else
+                ValueListenableBuilder<Duration?>(
+                  valueListenable: notifier.remainingListenable,
+                  builder: (context, remaining, _) {
+                    final label = timerState.isAwaitingSentenceEnd
+                        ? '00:00'
+                        : formatSleepTimerDuration(
+                            remaining ??
+                                timerState.pausedRemaining ??
+                                Duration.zero,
+                          );
+                    return Text(
+                      label,
+                      key: const ValueKey('tts_sleep_timer_badge'),
+                      maxLines: 1,
+                      softWrap: false,
+                      style: AppTypography.micro.copyWith(
+                        color: theme.accent,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 11,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    );
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MiniSleepTimerIndicator extends ConsumerWidget {
+  const _MiniSleepTimerIndicator({
+    required this.theme,
+    required this.isReflowable,
+  });
+
+  final ReaderThemeData theme;
+  final bool isReflowable;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final timerState = ref.watch(ttsSleepTimerProvider);
+    final notifier = ref.read(ttsSleepTimerProvider.notifier);
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        PhosphorIcon(
+          PhosphorIconsFill.moon,
+          size: 11,
+          color: theme.accent,
+        ),
+        const SizedBox(width: 2),
+        if (timerState.isEndOfUnit)
+          Text(
+            isReflowable ? 'Ch.' : 'Pg.',
+            style: AppTypography.micro.copyWith(
+              color: theme.accent,
+              fontWeight: FontWeight.w700,
+              fontSize: 10,
+            ),
+          )
+        else
+          ValueListenableBuilder<Duration?>(
+            valueListenable: notifier.remainingListenable,
+            builder: (context, remaining, _) {
+              final label = timerState.isAwaitingSentenceEnd
+                  ? '00:00'
+                  : formatSleepTimerDuration(
+                      remaining ?? timerState.pausedRemaining ?? Duration.zero,
+                    );
+              return Text(
+                label,
+                style: AppTypography.micro.copyWith(
+                  color: theme.accent,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 10,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              );
+            },
+          ),
       ],
     );
   }
