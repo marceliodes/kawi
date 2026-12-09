@@ -34,7 +34,7 @@ Kawi is a distraction-free, cross-platform document reader designed for quiet fo
 |---|---|---|
 | **Linux (x64)** | Active (Primary) | CI-built `libmupdf.so` (or built locally via `bash tools/build_mupdf.sh`), vendored `piper_tts`, and shared ONNX Runtime `1.18.1`. Distributed as `.tar.gz` and `.AppImage`. |
 | **Android (ARM64)** | Active | `arm64-v8a` release `.apk` with CI-built `libmupdf.so`, `MediaSessionCompat` foreground audio service, and lock-screen controls. |
-| **Windows (x64)** | Experimental | CI-built `mupdf.dll` and portable `.zip` release; Inno Setup `.exe` installer deferred. |
+| **Windows (x64)** | Active | CI-built `mupdf.dll` and portable `.zip` release; Inno Setup `.exe` installer deferred. |
 | **macOS (Universal)** | Deferred | Runner, `flutter_onnxruntime`, and FFI loader scaffolding present; CI builds and `.dmg` packaging deferred post-v0.9.0. |
 
 ## Building from Source
@@ -122,7 +122,7 @@ install -Dm644 linux/packaging/icons/kawi-icon.svg \
 
 *(Ensure `kawi` from `build/linux/x64/release/bundle/kawi` is on your `PATH`, or update `Exec=` in the installed `.desktop` file to point to the bundle executable.)*
 
-### Windows (Experimental)
+### Windows
 
 #### 1. Prerequisites
 

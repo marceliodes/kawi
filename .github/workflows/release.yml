@@ -168,7 +168,7 @@ jobs:
           path: dist/*
 
   android:
-    name: Android (arm64-v8a)
+    name: Android
     needs: resolve-version
     runs-on: ubuntu-latest
     steps:
@@ -230,7 +230,7 @@ jobs:
           path: dist/*
 
   windows:
-    name: Windows (x64, Experimental)
+    name: Windows (x64)
     needs: resolve-version
     runs-on: windows-latest
     continue-on-error: true
@@ -367,7 +367,7 @@ jobs:
           }
 
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $ZipPath = "dist\kawi-$env:VERSION-windows-x64-experimental.zip"
+          $ZipPath = "dist\kawi-$env:VERSION-windows-x64.zip"
           Compress-Archive -Path "$ReleaseDir\*" -DestinationPath $ZipPath -Force
 
       - name: Upload Windows artifact
