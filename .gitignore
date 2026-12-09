@@ -59,8 +59,12 @@ docs
 # Vendored ONNX Runtime binaries
 plugins/flutter_onnxruntime/linux/onnxruntime/
 
-# Android NDK prebuilt native libraries (built locally or in CI)
+# Prebuilt native MuPDF libraries (built locally or in CI)
 android/app/src/main/jniLibs/arm64-v8a/libmupdf.so
+native/prebuilt/linux/x64/libmupdf.so
+native/prebuilt/**/*.so
+native/prebuilt/**/*.dll
+native/prebuilt/**/*.dylib
 
 # Android / CMake native build caches
 android/build/

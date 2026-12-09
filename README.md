@@ -32,7 +32,7 @@ Kawi is a distraction-free, cross-platform document reader designed for quiet fo
 
 | Platform | Status | Notes |
 |---|---|---|
-| **Linux (x64)** | Active (Primary) | Includes prebuilt `native/prebuilt/linux/x64/libmupdf.so`, vendored `piper_tts`, and shared ONNX Runtime `1.18.1`. Distributed as `.tar.gz` and `.AppImage`. |
+| **Linux (x64)** | Active (Primary) | CI-built `libmupdf.so` (or built locally via `bash tools/build_mupdf.sh`), vendored `piper_tts`, and shared ONNX Runtime `1.18.1`. Distributed as `.tar.gz` and `.AppImage`. |
 | **Android (ARM64)** | Active | `arm64-v8a` release `.apk` with CI-built `libmupdf.so`, `MediaSessionCompat` foreground audio service, and lock-screen controls. |
 | **Windows (x64)** | Experimental | CI-built `mupdf.dll` and portable `.zip` release; Inno Setup `.exe` installer deferred. |
 | **macOS (Universal)** | Deferred | Runner, `flutter_onnxruntime`, and FFI loader scaffolding present; CI builds and `.dmg` packaging deferred post-v0.9.0. |
@@ -78,7 +78,15 @@ rm /tmp/onnxruntime-linux-x64-1.18.1.tgz
 
 > **Note:** `plugins/piper_tts` will also fall back to a system-installed `onnxruntime` package if present, though using the vendored `1.18.1` archive above ensures version parity with Kokoro and Piper.
 
-#### 3. Build, Test & Run
+#### 3. Build Native MuPDF Library
+
+Run the Linux MuPDF build script once after cloning to compile `native/prebuilt/linux/x64/libmupdf.so` (and update headers under `native/include/`):
+
+```bash
+bash tools/build_mupdf.sh
+```
+
+#### 4. Build, Test & Run
 
 ```bash
 # Install Dart/Flutter dependencies
@@ -97,7 +105,7 @@ flutter build linux --release
 
 The standalone release bundle is output to `build/linux/x64/release/bundle/`.
 
-#### 4. Optional: Desktop Entry & Icons (Linux)
+#### 5. Optional: Desktop Entry & Icons (Linux)
 
 Desktop integration assets live in `linux/packaging/`:
 

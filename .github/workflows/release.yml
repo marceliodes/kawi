@@ -81,6 +81,17 @@ jobs:
             plugins/flutter_onnxruntime/linux/onnxruntime/lib/libonnxruntime.so
           rm -rf /tmp/ort.nupkg /tmp/ort-nuget
 
+      - name: Cache Linux x64 libmupdf.so
+        id: cache-mupdf-linux
+        uses: actions/cache@v4
+        with:
+          path: native/prebuilt/linux/x64/libmupdf.so
+          key: mupdf-linux-x64-${{ hashFiles('native/src/**', 'tools/build_mupdf.sh') }}
+
+      - name: Build Linux x64 libmupdf.so
+        if: steps.cache-mupdf-linux.outputs.cache-hit != 'true'
+        run: bash tools/build_mupdf.sh
+
       - name: Install dependencies & verify
         run: |
           flutter pub get
@@ -189,7 +200,15 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Cache Android arm64-v8a libmupdf.so
+        id: cache-mupdf-android
+        uses: actions/cache@v4
+        with:
+          path: android/app/src/main/jniLibs/arm64-v8a/libmupdf.so
+          key: mupdf-android-arm64-${{ hashFiles('native/src/**', 'scripts/build_mupdf_android.sh') }}
+
       - name: Build Android arm64-v8a libmupdf.so
+        if: steps.cache-mupdf-android.outputs.cache-hit != 'true'
         env:
           JOBS: '4'
         run: ./scripts/build_mupdf_android.sh
@@ -231,7 +250,15 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Cache Windows x64 mupdf.dll
+        id: cache-mupdf-windows
+        uses: actions/cache@v4
+        with:
+          path: native/prebuilt/windows/x64/mupdf.dll
+          key: mupdf-windows-x64-${{ hashFiles('native/src/**', 'scripts/build_mupdf_windows.ps1') }}
+
       - name: Build Windows mupdf.dll
+        if: steps.cache-mupdf-windows.outputs.cache-hit != 'true'
         shell: pwsh
         run: ./scripts/build_mupdf_windows.ps1
 
