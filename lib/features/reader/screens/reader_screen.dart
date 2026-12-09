@@ -26,6 +26,7 @@ import '../providers/bookmarks_provider.dart';
 import '../providers/reader_settings_provider.dart';
 import '../services/chapter_paginator.dart';
 import '../services/document_extractor.dart';
+import '../services/pdf_page_raster_cache.dart';
 import '../widgets/reader_canvas.dart';
 import '../widgets/reader_search_hud.dart';
 import '../widgets/reader_settings_modal.dart';
@@ -436,6 +437,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     _chapterTitleNotifier.dispose();
     _ttsBarCollapseTrigger.dispose();
     _searchNotifier.clearSearch();
+    PdfPageRasterCache.instance.evictForDocument(widget.document.filePath);
     super.dispose();
   }
 
@@ -978,6 +980,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       initialTab: initialTab,
       onToggleTts: _toggleTtsPlayback,
       showTextAlignment: _isReflowable,
+      showPdfViewMode: !_isReflowable && _isTextSearchable,
+      activeFilePath: widget.document.filePath,
     );
     if (!mounted) return;
     _canvasKey.currentState?.requestFocus();
