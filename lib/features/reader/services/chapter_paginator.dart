@@ -24,6 +24,7 @@ class ChapterPaginator {
     int chapterIndex = 0,
     double safetyBuffer = 12.0,
     double bottomHeadroom = EpubPaginationMetrics.bottomHeadroom,
+    TextAlign textAlign = TextAlign.start,
   }) {
     if (nodes.isEmpty || maxWidth <= 0 || maxHeight <= 0) {
       return [
@@ -163,9 +164,16 @@ class ChapterPaginator {
           startOffsetInThisNode == 0 &&
           currentNode.hasDropCap;
 
+      final isBodyParagraph =
+          currentNode is ParagraphNode &&
+          !currentNode.isCodeBlock &&
+          !currentNode.isBlockquote;
+      final nodeTextAlign = isBodyParagraph ? textAlign : TextAlign.start;
+
       final span = _buildTextSpan(segments, nodeStyle);
       final painter = TextPainter(
         text: span,
+        textAlign: nodeTextAlign,
         textDirection: TextDirection.ltr,
         strutStyle: EpubPaginationMetrics.strutStyleFor(
           nodeStyle,
@@ -264,6 +272,7 @@ class ChapterPaginator {
         var split = _splitSegments(segments, splitOffset);
         var testPainter = TextPainter(
           text: _buildTextSpan(split.top, nodeStyle),
+          textAlign: nodeTextAlign,
           textDirection: TextDirection.ltr,
           strutStyle: EpubPaginationMetrics.strutStyleFor(
             nodeStyle,
@@ -296,6 +305,7 @@ class ChapterPaginator {
           split = _splitSegments(segments, splitOffset);
           testPainter = TextPainter(
             text: _buildTextSpan(split.top, nodeStyle),
+            textAlign: nodeTextAlign,
             textDirection: TextDirection.ltr,
             strutStyle: EpubPaginationMetrics.strutStyleFor(
               nodeStyle,

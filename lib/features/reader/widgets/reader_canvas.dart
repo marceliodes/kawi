@@ -2207,6 +2207,7 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
       maxHeight: columnHeight,
       textStyle: textStyle,
       paragraphSpacing: widget.settings.paragraphSpacing,
+      textAlign: widget.settings.textAlignment.toFlutterTextAlign(),
     );
 
     final pagesAsync = ref.watch(chapterPagesProvider(params));
@@ -4188,6 +4189,14 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
     final ttsHighlightStyle = ref.watch(
       readerSettingsProvider.select((s) => s.ttsHighlightStyle),
     );
+    final textAlignment = ref.watch(
+      readerSettingsProvider.select((s) => s.textAlignment),
+    );
+    final isBodyParagraph =
+        widget.node is ParagraphNode && !isCodeBlock && !isBlockquote;
+    final resolvedTextAlign = isBodyParagraph
+        ? textAlignment.toFlutterTextAlign()
+        : TextAlign.start;
 
     TextSpan buildContentSpan() {
       return HighlightSpanBuilder.buildSpans(
@@ -4425,7 +4434,7 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
           ? SelectableText.rich(
               span,
               cursorWidth: 0.0,
-              textAlign: TextAlign.start,
+              textAlign: resolvedTextAlign,
               strutStyle: strutStyle,
               textScaler: TextScaler.noScaling,
               onTap: () {
@@ -4448,7 +4457,7 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
               padding: const EdgeInsets.only(right: 1.0),
               child: Text.rich(
                 span,
-                textAlign: TextAlign.start,
+                textAlign: resolvedTextAlign,
                 strutStyle: strutStyle,
                 textScaler: TextScaler.noScaling,
               ),

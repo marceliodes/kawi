@@ -34,6 +34,7 @@ void main() {
       expect(settings.contentMaxWidth, 680.0);
       expect(settings.horizontalPadding, 24.0);
       expect(settings.mode, ReadingMode.continuous);
+      expect(settings.textAlignment, ReaderTextAlignment.left);
       expect(settings.isPaginated, isFalse);
     });
 
@@ -45,10 +46,18 @@ void main() {
         contentMaxWidth: 720.0,
         horizontalPadding: 32.0,
         mode: ReadingMode.paginated,
+        textAlignment: ReaderTextAlignment.justify,
       );
 
       final map = original.toSettingsMap();
+      expect(map['reader_text_alignment'], 'justify');
       final restored = ReaderSettings.fromSettingsMap(map);
+      expect(restored.textAlignment, ReaderTextAlignment.justify);
+
+      final fallback = ReaderSettings.fromSettingsMap(const {
+        'reader_text_alignment': 'unknown_value',
+      });
+      expect(fallback.textAlignment, ReaderTextAlignment.left);
 
       expect(restored.fontFamily, AppTypography.readerSans);
       expect(restored.fontSize, 22.0);
@@ -69,6 +78,7 @@ void main() {
       await notifier.setLineHeight(2.0);
       await notifier.setContentMaxWidth(800.0);
       await notifier.setReadingMode(ReadingMode.paginated);
+      await notifier.setTextAlignment(ReaderTextAlignment.justify);
 
       final current = container.read(readerSettingsProvider);
       expect(current.fontFamily, AppTypography.readerHighDistinction);
@@ -76,15 +86,24 @@ void main() {
       expect(current.lineHeight, 2.0);
       expect(current.contentMaxWidth, 800.0);
       expect(current.mode, ReadingMode.paginated);
+      expect(current.textAlignment, ReaderTextAlignment.justify);
 
       // Verify persistence in SQLite database
       final savedFamily = await db.getSetting('reader_font_family');
       final savedSize = await db.getSetting('reader_font_size');
       final savedMode = await db.getSetting('reader_mode');
+      final savedAlign = await db.getSetting('reader_text_alignment');
 
       expect(savedFamily, AppTypography.readerHighDistinction);
       expect(savedSize, '24.0');
       expect(savedMode, 'paginated');
+      expect(savedAlign, 'justify');
+
+      await notifier.reloadFromDatabase();
+      expect(
+        container.read(readerSettingsProvider).textAlignment,
+        ReaderTextAlignment.justify,
+      );
     });
   });
 }

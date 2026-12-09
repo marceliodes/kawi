@@ -212,6 +212,7 @@ class PaginationParams {
     required this.textStyle,
     required this.paragraphSpacing,
     this.bottomHeadroom = EpubPaginationMetrics.bottomHeadroom,
+    this.textAlign = TextAlign.start,
   });
 
   final String filePath;
@@ -221,6 +222,7 @@ class PaginationParams {
   final TextStyle textStyle;
   final double paragraphSpacing;
   final double bottomHeadroom;
+  final TextAlign textAlign;
 
   @override
   bool operator ==(Object other) =>
@@ -233,7 +235,8 @@ class PaginationParams {
           maxHeight == other.maxHeight &&
           textStyle == other.textStyle &&
           paragraphSpacing == other.paragraphSpacing &&
-          bottomHeadroom == other.bottomHeadroom;
+          bottomHeadroom == other.bottomHeadroom &&
+          textAlign == other.textAlign;
 
   @override
   int get hashCode => Object.hash(
@@ -244,6 +247,7 @@ class PaginationParams {
     textStyle,
     paragraphSpacing,
     bottomHeadroom,
+    textAlign,
   );
 }
 
@@ -268,6 +272,7 @@ final chapterPagesProvider =
         paragraphSpacing: params.paragraphSpacing,
         chapterIndex: params.chapterIndex,
         bottomHeadroom: params.bottomHeadroom,
+        textAlign: params.textAlign,
       );
     });
 

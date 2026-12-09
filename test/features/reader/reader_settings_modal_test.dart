@@ -727,5 +727,62 @@ void main() {
         expect((await db.getAllShelves()).length, 1);
       },
     );
+
+    testWidgets('shows Left/Justify toggle when showTextAlignment is true and hides it when false', (tester) async {
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final themeData = ReaderThemeTokens.fromPreset(ReaderThemePreset.paper);
+      final container = ProviderContainer(
+        overrides: [databaseProvider.overrideWithValue(db)],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: ReaderTheme(
+            data: themeData,
+            child: const MaterialApp(
+              home: Scaffold(body: ReaderSettingsModal(showTextAlignment: true)),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('TEXT ALIGNMENT'), findsOneWidget);
+      expect(find.text('Left'), findsOneWidget);
+      expect(find.text('Justify'), findsOneWidget);
+      expect(
+        container.read(readerSettingsProvider).textAlignment,
+        ReaderTextAlignment.left,
+      );
+
+      await tester.tap(find.text('Justify'));
+      await tester.pumpAndSettle();
+      expect(
+        container.read(readerSettingsProvider).textAlignment,
+        ReaderTextAlignment.justify,
+      );
+
+      // Re-render with showTextAlignment: false (fixed-layout documents)
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: ReaderTheme(
+            data: themeData,
+            child: const MaterialApp(
+              home: Scaffold(body: ReaderSettingsModal(showTextAlignment: false)),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('TEXT ALIGNMENT'), findsNothing);
+      expect(find.text('Justify'), findsNothing);
+    });
   });
 }

@@ -64,6 +64,11 @@ class ReaderSettingsNotifier extends Notifier<ReaderSettings> {
     await _persist('reader_mode', mode.name);
   }
 
+  Future<void> setTextAlignment(ReaderTextAlignment alignment) async {
+    state = state.copyWith(textAlignment: alignment);
+    await _persist('reader_text_alignment', alignment.name);
+  }
+
   Future<void> setTtsAutoAdvance(bool enabled) async {
     state = state.copyWith(ttsAutoAdvance: enabled);
     await _persist('reader_tts_auto_advance', enabled.toString());
