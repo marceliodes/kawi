@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:ffi';
 
 import 'package:ffi/ffi.dart';
@@ -116,6 +117,33 @@ final class KawiWord extends Struct {
       list.add(byte);
     }
     return String.fromCharCodes(list);
+  }
+}
+
+final class KawiLink extends Struct {
+  @Float()
+  external double x0;
+  @Float()
+  external double y0;
+  @Float()
+  external double x1;
+  @Float()
+  external double y1;
+  @Int32()
+  external int isExternal;
+  @Int32()
+  external int targetPage;
+  @Array(512)
+  external Array<Uint8> uri;
+
+  String get uriString {
+    final list = <int>[];
+    for (var i = 0; i < 512; i++) {
+      final byte = uri[i];
+      if (byte == 0) break;
+      list.add(byte);
+    }
+    return utf8.decode(list, allowMalformed: true);
   }
 }
 
@@ -602,7 +630,60 @@ class MuPdfBindings {
           >('kawi_outline_page_number')
           .asFunction();
     }
+
+    if (_dylib.providesSymbol('kawi_bound_page')) {
+      kawiBoundPage = _dylib
+          .lookup<
+            NativeFunction<
+              Int32 Function(
+                Pointer<FzContext>,
+                Pointer<FzPage>,
+                Pointer<FzRect>,
+              )
+            >
+          >('kawi_bound_page')
+          .asFunction();
+    }
+
+    if (_dylib.providesSymbol('kawi_extract_links') &&
+        _dylib.providesSymbol('kawi_free_links')) {
+      kawiExtractLinks = _dylib
+          .lookup<
+            NativeFunction<
+              Int32 Function(
+                Pointer<FzContext>,
+                Pointer<FzDocument>,
+                Pointer<FzPage>,
+                Pointer<Pointer<KawiLink>>,
+              )
+            >
+          >('kawi_extract_links')
+          .asFunction();
+
+      kawiFreeLinks = _dylib
+          .lookup<NativeFunction<Void Function(Pointer<KawiLink>)>>(
+            'kawi_free_links',
+          )
+          .asFunction();
+    }
   }
+
+  int Function(
+    Pointer<FzContext> ctx,
+    Pointer<FzPage> page,
+    Pointer<FzRect> outRect,
+  )?
+  kawiBoundPage;
+
+  int Function(
+    Pointer<FzContext> ctx,
+    Pointer<FzDocument> doc,
+    Pointer<FzPage> page,
+    Pointer<Pointer<KawiLink>> outLinks,
+  )?
+  kawiExtractLinks;
+
+  void Function(Pointer<KawiLink> links)? kawiFreeLinks;
 
   /// Creates a newly initialized [FzContext] with all document handlers registered.
   /// Must be freed using [dropContext].

@@ -784,5 +784,71 @@ void main() {
       expect(find.text('TEXT ALIGNMENT'), findsNothing);
       expect(find.text('Justify'), findsNothing);
     });
+
+    testWidgets(
+      'shows PDF VIEW toggle when showPdfViewMode is true without overflow on 360x780 mobile viewport',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 780);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final themeData = ReaderThemeTokens.fromPreset(ReaderThemePreset.paper);
+        final container = ProviderContainer(
+          overrides: [databaseProvider.overrideWithValue(db)],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: ReaderTheme(
+              data: themeData,
+              child: const MaterialApp(
+                home: Scaffold(
+                  body: ReaderSettingsModal(
+                    showTextAlignment: false,
+                    showPdfViewMode: true,
+                    activeFilePath: '/test/sample.pdf',
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.text('PDF VIEW'), findsOneWidget);
+        expect(find.text('Original'), findsOneWidget);
+        expect(find.text('Text Reflow'), findsOneWidget);
+
+        await tester.tap(find.text('Text Reflow'));
+        await tester.pumpAndSettle();
+        expect(
+          container.read(readerSettingsProvider).pdfViewMode,
+          PdfViewMode.textReflow,
+        );
+
+        // Hidden when showPdfViewMode is false (e.g., EPUB or CBZ)
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: ReaderTheme(
+              data: themeData,
+              child: const MaterialApp(
+                home: Scaffold(
+                  body: ReaderSettingsModal(
+                    showTextAlignment: false,
+                    showPdfViewMode: false,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('PDF VIEW'), findsNothing);
+      },
+    );
   });
 }

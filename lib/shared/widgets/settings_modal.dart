@@ -29,11 +29,15 @@ class SettingsModal extends ConsumerStatefulWidget {
     this.initialTab = SettingsTab.display,
     this.onToggleTts,
     this.showTextAlignment = true,
+    this.showPdfViewMode = false,
+    this.activeFilePath,
   });
 
   final SettingsTab initialTab;
   final VoidCallback? onToggleTts;
   final bool showTextAlignment;
+  final bool showPdfViewMode;
+  final String? activeFilePath;
 
   /// Shows the unified settings modal dialog.
   static Future<void> show(
@@ -41,6 +45,8 @@ class SettingsModal extends ConsumerStatefulWidget {
     SettingsTab initialTab = SettingsTab.display,
     VoidCallback? onToggleTts,
     bool showTextAlignment = true,
+    bool showPdfViewMode = false,
+    String? activeFilePath,
   }) {
     return showDialog<void>(
       context: context,
@@ -49,6 +55,8 @@ class SettingsModal extends ConsumerStatefulWidget {
         initialTab: initialTab,
         onToggleTts: onToggleTts,
         showTextAlignment: showTextAlignment,
+        showPdfViewMode: showPdfViewMode,
+        activeFilePath: activeFilePath,
       ),
     );
   }
@@ -359,6 +367,42 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
           style: _segmentedButtonStyle(theme),
         ),
         const SizedBox(height: Spacing.lg),
+
+        if (widget.showPdfViewMode) ...[
+          _buildSectionHeader(theme, 'PDF VIEW'),
+          const SizedBox(height: Spacing.xs),
+          SegmentedButton<PdfViewMode>(
+            showSelectedIcon: false,
+            segments: [
+              ButtonSegment<PdfViewMode>(
+                value: PdfViewMode.originalLayout,
+                label: _buildSegmentLabel('Original'),
+                icon: const PhosphorIcon(
+                  PhosphorIconsLight.filePdf,
+                  size: 16,
+                ),
+              ),
+              ButtonSegment<PdfViewMode>(
+                value: PdfViewMode.textReflow,
+                label: _buildSegmentLabel('Text Reflow'),
+                icon: const PhosphorIcon(
+                  PhosphorIconsLight.article,
+                  size: 16,
+                ),
+              ),
+            ],
+            selected: {
+              settings.effectivePdfViewModeFor(
+                widget.activeFilePath ?? 'document.pdf',
+              ),
+            },
+            onSelectionChanged: (newSelection) {
+              settingsNotifier.setPdfViewMode(newSelection.first);
+            },
+            style: _segmentedButtonStyle(theme),
+          ),
+          const SizedBox(height: Spacing.lg),
+        ],
 
         if (widget.showTextAlignment) ...[
           _buildSectionHeader(theme, 'TEXT ALIGNMENT'),

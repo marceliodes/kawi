@@ -280,6 +280,26 @@ KAWI_EXPORT void kawi_drop_page(fz_context *ctx, fz_page *page) {
     }
 }
 
+KAWI_EXPORT int kawi_bound_page(fz_context *ctx, fz_page *page, fz_rect *out_rect) {
+    int ok = 0;
+    if (!ctx || !page || !out_rect) {
+        return 0;
+    }
+    out_rect->x0 = 0.0f;
+    out_rect->y0 = 0.0f;
+    out_rect->x1 = 0.0f;
+    out_rect->y1 = 0.0f;
+    fz_var(ok);
+    fz_try(ctx) {
+        *out_rect = fz_bound_page(ctx, page);
+        ok = 1;
+    }
+    fz_catch(ctx) {
+        ok = 0;
+    }
+    return ok;
+}
+
 KAWI_EXPORT fz_stext_page *kawi_new_stext_page_from_page(
     fz_context *ctx,
     fz_page *page,
@@ -610,4 +630,114 @@ KAWI_EXPORT int kawi_page_number_from_location(fz_context *ctx, fz_document *doc
         page = -1;
     }
     return page;
+}
+
+// --- Page Hyperlink Extraction ---
+
+typedef struct {
+    float x0;
+    float y0;
+    float x1;
+    float y1;
+    int is_external;
+    int target_page;
+    char uri[512];
+} kawi_link_t;
+
+KAWI_EXPORT int kawi_extract_links(
+    fz_context *ctx,
+    fz_document *doc,
+    fz_page *page,
+    kawi_link_t **out_links
+) {
+    int count = 0;
+    int capacity = 16;
+    kawi_link_t *result = NULL;
+    fz_link *links = NULL;
+    fz_link *cur = NULL;
+
+    if (!out_links) return 0;
+    *out_links = NULL;
+    if (!ctx || !doc || !page) return 0;
+
+    fz_var(result);
+    fz_var(links);
+    fz_var(count);
+    fz_var(capacity);
+
+    fz_try(ctx) {
+        links = fz_load_links(ctx, page);
+        if (!links) {
+            return 0;
+        }
+
+        result = (kawi_link_t *)malloc(capacity * sizeof(kawi_link_t));
+        if (!result) {
+            fz_throw(ctx, FZ_ERROR_SYSTEM, "Out of memory allocating links array");
+        }
+
+        for (cur = links; cur; cur = cur->next) {
+            int is_ext = 0;
+            int target_page = -1;
+            const char *uri = cur->uri ? cur->uri : "";
+            size_t uri_len = strlen(uri);
+
+            if (count >= capacity) {
+                kawi_link_t *new_result;
+                capacity *= 2;
+                new_result = (kawi_link_t *)realloc(result, capacity * sizeof(kawi_link_t));
+                if (!new_result) {
+                    fz_throw(ctx, FZ_ERROR_SYSTEM, "Out of memory expanding links array");
+                }
+                result = new_result;
+            }
+
+            if (uri_len > 0) {
+                is_ext = fz_is_external_link(ctx, uri) ? 1 : 0;
+                if (!is_ext) {
+                    fz_location loc = fz_resolve_link(ctx, doc, uri, NULL, NULL);
+                    if (loc.chapter >= 0 && loc.page >= 0) {
+                        target_page = fz_page_number_from_location(ctx, doc, loc);
+                    } else if (loc.page >= 0) {
+                        target_page = loc.page;
+                    }
+                }
+            }
+
+            result[count].x0 = cur->rect.x0;
+            result[count].y0 = cur->rect.y0;
+            result[count].x1 = cur->rect.x1;
+            result[count].y1 = cur->rect.y1;
+            result[count].is_external = is_ext;
+            result[count].target_page = target_page;
+            if (uri_len >= sizeof(result[count].uri)) {
+                uri_len = sizeof(result[count].uri) - 1;
+            }
+            memcpy(result[count].uri, uri, uri_len);
+            result[count].uri[uri_len] = '\0';
+            count++;
+        }
+
+        *out_links = result;
+    }
+    fz_always(ctx) {
+        if (links) {
+            fz_drop_link(ctx, links);
+        }
+    }
+    fz_catch(ctx) {
+        if (result) {
+            free(result);
+        }
+        *out_links = NULL;
+        count = 0;
+    }
+
+    return count;
+}
+
+KAWI_EXPORT void kawi_free_links(kawi_link_t *links) {
+    if (links) {
+        free(links);
+    }
 }

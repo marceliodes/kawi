@@ -71,18 +71,48 @@ class WordBounds {
   final double y1;
 }
 
+class PdfLink {
+  const PdfLink({
+    required this.x0,
+    required this.y0,
+    required this.x1,
+    required this.y1,
+    required this.isExternal,
+    this.targetPageIndex,
+    this.uri,
+  });
+
+  final double x0;
+  final double y0;
+  final double x1;
+  final double y1;
+  final bool isExternal;
+  final int? targetPageIndex;
+  final String? uri;
+
+  bool get hasAction =>
+      (isExternal && uri != null && uri!.trim().isNotEmpty) ||
+      (!isExternal && targetPageIndex != null && targetPageIndex! >= 0);
+}
+
 class PageContent {
   const PageContent({
     required this.pageIndex,
     required this.plainText,
     required this.words,
     this.imageBytes,
+    this.pageWidth,
+    this.pageHeight,
+    this.links = const [],
   });
 
   final int pageIndex;
   final String plainText;
   final List<WordBounds> words;
   final Uint8List? imageBytes;
+  final double? pageWidth;
+  final double? pageHeight;
+  final List<PdfLink> links;
 }
 
 /// Headless document extraction gateway that delegates to the appropriate

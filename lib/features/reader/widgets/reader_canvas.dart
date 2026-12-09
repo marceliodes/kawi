@@ -28,6 +28,7 @@ import '../services/fixed_layout_text_normalizer.dart';
 import '../services/highlight_span_builder.dart';
 import 'highlight_note_dialog.dart';
 import 'chapter_skeleton_placeholder.dart';
+import 'original_layout_pdf_page.dart';
 import 'pdf_page_sheet.dart';
 import 'reader_selection_toolbar.dart';
 import '../../tts/models/tts_models.dart';
@@ -3117,7 +3118,46 @@ class _PageContentWidgetState extends ConsumerState<_PageContentWidget> {
                 ),
               ),
 
-            if (text.isEmpty &&
+            if (DocumentFormat.normalize(widget.filePath) == 'cbz' ||
+                ref.watch(
+                      readerSettingsProvider.select(
+                        (s) => s.effectivePdfViewModeFor(widget.filePath),
+                      ),
+                    ) ==
+                    PdfViewMode.originalLayout)
+              OriginalLayoutPdfPage(
+                filePath: widget.filePath,
+                pageIndex: widget.pageIndex,
+                content: content,
+                theme: theme,
+                isCbz: DocumentFormat.normalize(widget.filePath) == 'cbz',
+                isPaginated: isPaginated,
+                onRequestFocus: () => context
+                    .findAncestorStateOfType<ReaderCanvasState>()
+                    ?.requestFocus(),
+                onToggleChrome: () => context
+                    .findAncestorStateOfType<ReaderCanvasState>()
+                    ?.widget
+                    .onToggleChrome(),
+                onNavigateToPage: (targetPage) => context
+                    .findAncestorStateOfType<ReaderCanvasState>()
+                    ?.navigateToAnchor(
+                      ReadingAnchor(
+                        chapterIndex: targetPage,
+                        paragraphIndex: 0,
+                        charOffset: 0,
+                      ),
+                    ),
+                onProgrammaticScroll: widget.onProgrammaticScroll,
+                fallbackChild: text.isNotEmpty
+                    ? _buildReflowSelectableText(
+                        context: context,
+                        text: text,
+                        theme: theme,
+                      )
+                    : null,
+              )
+            else if (text.isEmpty &&
                 content.imageBytes != null &&
                 content.imageBytes!.isNotEmpty)
               GestureDetector(
@@ -3153,62 +3193,67 @@ class _PageContentWidgetState extends ConsumerState<_PageContentWidget> {
                 ),
               )
             else
-              Builder(
-                builder: (context) {
-                  final searchMatches = ref.watch(
-                    chapterSearchMatchesProvider(widget.pageIndex),
-                  );
-                  final activeSearchMatch = ref.watch(
-                    activeSearchMatchProvider.select(
-                      (m) => (m != null && m.chapterIndex == widget.pageIndex)
-                          ? m
-                          : null,
-                    ),
-                  );
-                  return SelectableText.rich(
-                    _buildHighlightedTextSpan(
-                      text: text,
-                      baseStyle: TextStyle(
-                        fontFamily: widget.settings.fontFamily,
-                        fontSize: widget.settings.fontSize,
-                        height: widget.settings.lineHeight,
-                        color: theme.textPrimary,
-                      ),
-                      theme: theme,
-                      ttsState: ref.watch(ttsStateProvider),
-                      searchMatches: searchMatches,
-                      activeSearchMatch: activeSearchMatch,
-                    ),
-                    textAlign: TextAlign.start,
-                    onTap: () {
-                      final hadSelection =
-                          _activeSelection != null &&
-                          !_activeSelection!.isCollapsed;
-                      if (!hadSelection) {
-                        clearSelection();
-                      }
-                      final canvasState = context
-                          .findAncestorStateOfType<ReaderCanvasState>();
-                      canvasState?.requestFocus();
-                      if (!hadSelection) {
-                        canvasState?.widget.onToggleChrome();
-                      }
-                    },
-                    onSelectionChanged: _handlePageSelectionChanged,
-                    contextMenuBuilder: (context, editableTextState) {
-                      _lastEditableTextState = editableTextState;
-                      return _buildReaderContextMenu(
-                        context,
-                        editableTextState,
-                        theme,
-                        onPlayFromHere: widget.onPlayFromHere,
-                        nodeText: text,
-                      );
-                    },
-                  );
-                },
+              _buildReflowSelectableText(
+                context: context,
+                text: text,
+                theme: theme,
               ),
           ],
+        );
+      },
+    );
+  }
+
+  Widget _buildReflowSelectableText({
+    required BuildContext context,
+    required String text,
+    required ReaderThemeData theme,
+  }) {
+    final searchMatches = ref.watch(
+      chapterSearchMatchesProvider(widget.pageIndex),
+    );
+    final activeSearchMatch = ref.watch(
+      activeSearchMatchProvider.select(
+        (m) => (m != null && m.chapterIndex == widget.pageIndex) ? m : null,
+      ),
+    );
+    return SelectableText.rich(
+      _buildHighlightedTextSpan(
+        text: text,
+        baseStyle: TextStyle(
+          fontFamily: widget.settings.fontFamily,
+          fontSize: widget.settings.fontSize,
+          height: widget.settings.lineHeight,
+          color: theme.textPrimary,
+        ),
+        theme: theme,
+        ttsState: ref.watch(ttsStateProvider),
+        searchMatches: searchMatches,
+        activeSearchMatch: activeSearchMatch,
+      ),
+      textAlign: TextAlign.start,
+      onTap: () {
+        final hadSelection =
+            _activeSelection != null && !_activeSelection!.isCollapsed;
+        if (!hadSelection) {
+          clearSelection();
+        }
+        final canvasState = context
+            .findAncestorStateOfType<ReaderCanvasState>();
+        canvasState?.requestFocus();
+        if (!hadSelection) {
+          canvasState?.widget.onToggleChrome();
+        }
+      },
+      onSelectionChanged: _handlePageSelectionChanged,
+      contextMenuBuilder: (context, editableTextState) {
+        _lastEditableTextState = editableTextState;
+        return _buildReaderContextMenu(
+          context,
+          editableTextState,
+          theme,
+          onPlayFromHere: widget.onPlayFromHere,
+          nodeText: text,
         );
       },
     );

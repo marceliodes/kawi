@@ -12,6 +12,7 @@ import '../../../core/utils/bmp_encoder.dart';
 import '../models/document_models.dart';
 import 'document_extractor.dart';
 import 'document_service.dart';
+import 'pdf_page_raster_cache.dart';
 
 /// MuPDF-backed implementation of [DocumentService] for fixed-layout PDF documents.
 class MuPdfDocumentService implements DocumentService {
@@ -35,6 +36,36 @@ class MuPdfDocumentService implements DocumentService {
   @override
   Future<PageContent> extractPageText(String filePath, int pageIndex) {
     return Isolate.run(() => _extractPageTextSync(filePath, pageIndex));
+  }
+
+  /// Rasterizes a fixed-layout page to a BMP image scaled to [targetWidthPx],
+  /// backed by [PdfPageRasterCache].
+  Future<Uint8List?> renderPageRaster(
+    String filePath,
+    int pageIndex, {
+    required int targetWidthPx,
+  }) async {
+    final widthBucket = PdfPageRasterCache.quantizeWidth(targetWidthPx);
+    final cached = PdfPageRasterCache.instance.get(
+      filePath,
+      pageIndex,
+      widthBucket,
+    );
+    if (cached != null) {
+      return cached;
+    }
+
+    if (!File(filePath).existsSync()) {
+      return null;
+    }
+
+    final bytes = await Isolate.run(
+      () => _renderPageRasterSync(filePath, pageIndex, widthBucket),
+    );
+    if (bytes != null && bytes.isNotEmpty) {
+      PdfPageRasterCache.instance.put(filePath, pageIndex, widthBucket, bytes);
+    }
+    return bytes;
   }
 
   @override
@@ -438,6 +469,15 @@ class MuPdfDocumentService implements DocumentService {
         }
 
         try {
+          final pageBounds = _resolvePageBounds(
+            bindings,
+            ctx,
+            doc,
+            page,
+            pageIndex,
+          );
+          final links = _extractPageLinks(bindings, ctx, doc, page);
+
           final stextPage = bindings.fzNewStextPageFromPage(ctx, page, nullptr);
           if (stextPage == nullptr) {
             final pageImageBytes = _rasterizePageAsBmp(
@@ -451,6 +491,9 @@ class MuPdfDocumentService implements DocumentService {
               plainText: '',
               words: const [],
               imageBytes: pageImageBytes,
+              pageWidth: pageBounds?.width,
+              pageHeight: pageBounds?.height,
+              links: links,
             );
           }
 
@@ -519,6 +562,9 @@ class MuPdfDocumentService implements DocumentService {
               plainText: plainText,
               words: words,
               imageBytes: pageImageBytes,
+              pageWidth: pageBounds?.width,
+              pageHeight: pageBounds?.height,
+              links: links,
             );
           } finally {
             bindings.fzDropStextPage(ctx, stextPage);
@@ -537,17 +583,152 @@ class MuPdfDocumentService implements DocumentService {
     }
   }
 
-  static const int _maxPageRasterDimPx = 1600;
+  static ({double width, double height})? _resolvePageBounds(
+    MuPdfBindings bindings,
+    Pointer<FzContext> ctx,
+    Pointer<FzDocument> doc,
+    Pointer<FzPage> page,
+    int pageIndex,
+  ) {
+    final boundFn = bindings.kawiBoundPage;
+    if (boundFn != null) {
+      final rectPtr = calloc<FzRect>();
+      try {
+        final ok = boundFn(ctx, page, rectPtr);
+        if (ok != 0) {
+          final w = rectPtr.ref.x1 - rectPtr.ref.x0;
+          final h = rectPtr.ref.y1 - rectPtr.ref.y0;
+          if (w > 0 && h > 0) {
+            return (width: w, height: h);
+          }
+        }
+      } finally {
+        calloc.free(rectPtr);
+      }
+    }
+
+    // Fallback when running against a prebuilt libmupdf.so without kawi_bound_page:
+    // measure identity 1x (72 DPI) pixmap dimensions.
+    final ctm = calloc<FzMatrix>();
+    Pointer<FzPixmap> pixmap = nullptr;
+    try {
+      FzMatrix.setIdentity(ctm);
+      final cs = bindings.fzDeviceRgb(ctx);
+      if (cs == nullptr) return null;
+      pixmap = bindings.fzNewPixmapFromPageNumber(
+        ctx,
+        doc,
+        pageIndex,
+        ctm.ref,
+        cs,
+        1,
+      );
+      if (pixmap == nullptr) return null;
+      final w = bindings.fzPixmapWidth(ctx, pixmap).toDouble();
+      final h = bindings.fzPixmapHeight(ctx, pixmap).toDouble();
+      if (w > 0 && h > 0) {
+        return (width: w, height: h);
+      }
+      return null;
+    } finally {
+      if (pixmap != nullptr) {
+        bindings.fzDropPixmap(ctx, pixmap);
+      }
+      calloc.free(ctm);
+    }
+  }
+
+  static List<PdfLink> _extractPageLinks(
+    MuPdfBindings bindings,
+    Pointer<FzContext> ctx,
+    Pointer<FzDocument> doc,
+    Pointer<FzPage> page,
+  ) {
+    final extractFn = bindings.kawiExtractLinks;
+    final freeFn = bindings.kawiFreeLinks;
+    if (extractFn == null || freeFn == null) {
+      return const [];
+    }
+
+    final links = <PdfLink>[];
+    final linksPtrPtr = calloc<Pointer<KawiLink>>();
+    try {
+      final count = extractFn(ctx, doc, page, linksPtrPtr);
+      final linksPtr = linksPtrPtr.value;
+      if (linksPtr != nullptr && count > 0) {
+        try {
+          for (var i = 0; i < count; i++) {
+            final kl = linksPtr[i];
+            final rawUri = kl.uriString.trim();
+            final isExternal = kl.isExternal != 0;
+            final targetPage = kl.targetPage >= 0 ? kl.targetPage : null;
+            final link = PdfLink(
+              x0: kl.x0,
+              y0: kl.y0,
+              x1: kl.x1,
+              y1: kl.y1,
+              isExternal: isExternal,
+              targetPageIndex: isExternal ? null : targetPage,
+              uri: rawUri.isNotEmpty ? rawUri : null,
+            );
+            if (link.hasAction) {
+              links.add(link);
+            }
+          }
+        } finally {
+          freeFn(linksPtr);
+        }
+      }
+    } finally {
+      calloc.free(linksPtrPtr);
+    }
+    return links;
+  }
+
+  static Uint8List? _renderPageRasterSync(
+    String filePath,
+    int pageIndex,
+    int targetWidthPx,
+  ) {
+    final bindings = MuPdfBindings.instance;
+    final ctx = bindings.createContext();
+    try {
+      final pathUtf8 = filePath.toNativeUtf8();
+      Pointer<FzDocument> doc = nullptr;
+      try {
+        doc = bindings.fzOpenDocument(ctx, pathUtf8);
+        if (doc == nullptr) {
+          return null;
+        }
+        return _rasterizePageAsBmp(
+          bindings,
+          ctx,
+          doc,
+          pageIndex,
+          targetWidthPx: targetWidthPx,
+        );
+      } finally {
+        if (doc != nullptr) {
+          bindings.fzDropDocument(ctx, doc);
+        }
+        calloc.free(pathUtf8);
+      }
+    } finally {
+      bindings.dropContext(ctx);
+    }
+  }
+
+  static const int _maxPageRasterDimPx = 2400;
 
   /// Rasterizes a PDF page to an uncompressed 32-bit BMP using MuPDF's
-  /// 4-channel RGBA pixmap (`fzDeviceRgb` + `alpha: 1`) clamped to
-  /// [_maxPageRasterDimPx] on its longest side.
+  /// 4-channel RGBA pixmap (`fzDeviceRgb` + `alpha: 1`).
   static Uint8List? _rasterizePageAsBmp(
     MuPdfBindings bindings,
     Pointer<FzContext> ctx,
     Pointer<FzDocument> doc,
-    int pageIndex,
-  ) {
+    int pageIndex, {
+    int? targetWidthPx,
+  }) {
     final ctm = calloc<FzMatrix>();
     Pointer<FzPixmap> pixmap = nullptr;
     try {
@@ -572,7 +753,11 @@ class MuPdfDocumentService implements DocumentService {
         return null;
       }
 
-      final targetScale = (_maxPageRasterDimPx / baseMaxDim).clamp(0.1, 2.0);
+      final double desiredScale = targetWidthPx != null && targetWidthPx > 0
+          ? (targetWidthPx / baseWidth)
+          : (1600.0 / baseMaxDim);
+      final double maxAllowedScale = _maxPageRasterDimPx / baseMaxDim;
+      final targetScale = desiredScale.clamp(0.5, maxAllowedScale.clamp(0.5, 3.0));
       if ((targetScale - 1.0).abs() > 0.05) {
         bindings.fzDropPixmap(ctx, pixmap);
         pixmap = nullptr;
