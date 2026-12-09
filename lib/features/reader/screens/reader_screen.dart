@@ -931,6 +931,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
               color: ReaderTheme.of(context).textPrimary,
             ),
             paragraphSpacing: settings.paragraphSpacing,
+            textAlign: settings.textAlignment.toFlutterTextAlign(),
           );
           final pages = await ref.read(
             chapterPagesProvider(paginationParams).future,
@@ -976,6 +977,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       context,
       initialTab: initialTab,
       onToggleTts: _toggleTtsPlayback,
+      showTextAlignment: _isReflowable,
     );
     if (!mounted) return;
     _canvasKey.currentState?.requestFocus();
@@ -1062,6 +1064,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                 color: theme.textPrimary,
               ),
               paragraphSpacing: settings.paragraphSpacing,
+              textAlign: settings.textAlignment.toFlutterTextAlign(),
             );
             try {
               pages = await ref.read(
@@ -1766,6 +1769,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                         color: theme.textPrimary,
                       ),
                       paragraphSpacing: settings.paragraphSpacing,
+                      textAlign: settings.textAlignment.toFlutterTextAlign(),
                     );
                     final pagesAsync = ref.watch(
                       chapterPagesProvider(paginationParams),

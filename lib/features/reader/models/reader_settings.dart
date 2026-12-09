@@ -1,4 +1,21 @@
+import 'dart:ui' show TextAlign;
+
 import '../../../core/theme/typography.dart';
+
+enum ReaderTextAlignment {
+  left,
+  justify;
+
+  String get displayName => switch (this) {
+    left => 'Left',
+    justify => 'Justify',
+  };
+
+  TextAlign toFlutterTextAlign() => switch (this) {
+    left => TextAlign.start,
+    justify => TextAlign.justify,
+  };
+}
 
 enum ReadingMode {
   continuous,
@@ -29,6 +46,7 @@ class ReaderSettings {
     this.contentMaxWidth = 680.0,
     this.horizontalPadding = 24.0,
     this.mode = ReadingMode.continuous,
+    this.textAlignment = ReaderTextAlignment.left,
     this.ttsAutoAdvance = true,
     this.ttsHighlightStyle = TtsHighlightStyle.background,
   });
@@ -40,6 +58,7 @@ class ReaderSettings {
   final double contentMaxWidth;
   final double horizontalPadding;
   final ReadingMode mode;
+  final ReaderTextAlignment textAlignment;
   final bool ttsAutoAdvance;
   final TtsHighlightStyle ttsHighlightStyle;
 
@@ -56,6 +75,7 @@ class ReaderSettings {
     double? contentMaxWidth,
     double? horizontalPadding,
     ReadingMode? mode,
+    ReaderTextAlignment? textAlignment,
     bool? ttsAutoAdvance,
     TtsHighlightStyle? ttsHighlightStyle,
   }) {
@@ -67,6 +87,7 @@ class ReaderSettings {
       contentMaxWidth: contentMaxWidth ?? this.contentMaxWidth,
       horizontalPadding: horizontalPadding ?? this.horizontalPadding,
       mode: mode ?? this.mode,
+      textAlignment: textAlignment ?? this.textAlignment,
       ttsAutoAdvance: ttsAutoAdvance ?? this.ttsAutoAdvance,
       ttsHighlightStyle: ttsHighlightStyle ?? this.ttsHighlightStyle,
     );
@@ -81,6 +102,7 @@ class ReaderSettings {
       'reader_content_max_width': contentMaxWidth.toString(),
       'reader_horizontal_padding': horizontalPadding.toString(),
       'reader_mode': mode.name,
+      'reader_text_alignment': textAlignment.name,
       'reader_tts_auto_advance': ttsAutoAdvance.toString(),
       'reader_tts_highlight_style': ttsHighlightStyle.name,
     };
@@ -100,6 +122,10 @@ class ReaderSettings {
       mode: map['reader_mode'] == ReadingMode.paginated.name
           ? ReadingMode.paginated
           : ReadingMode.continuous,
+      textAlignment: ReaderTextAlignment.values.firstWhere(
+        (e) => e.name == map['reader_text_alignment'],
+        orElse: () => ReaderTextAlignment.left,
+      ),
       ttsAutoAdvance: map['reader_tts_auto_advance'] == null
           ? true
           : (map['reader_tts_auto_advance'] == 'true'),
