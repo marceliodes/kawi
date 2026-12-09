@@ -24,6 +24,7 @@ import '../providers/highlights_provider.dart';
 import '../providers/reader_settings_provider.dart';
 import '../providers/search_provider.dart';
 import '../services/chapter_paginator.dart';
+import '../services/fixed_layout_text_normalizer.dart';
 import '../services/highlight_span_builder.dart';
 import 'highlight_note_dialog.dart';
 import 'chapter_skeleton_placeholder.dart';
@@ -3151,42 +3152,58 @@ class _PageContentWidgetState extends ConsumerState<_PageContentWidget> {
                 ),
               )
             else
-              SelectableText.rich(
-                _buildHighlightedTextSpan(
-                  text: text,
-                  baseStyle: TextStyle(
-                    fontFamily: widget.settings.fontFamily,
-                    fontSize: widget.settings.fontSize,
-                    height: widget.settings.lineHeight,
-                    color: theme.textPrimary,
-                  ),
-                  theme: theme,
-                  ttsState: ref.watch(ttsStateProvider),
-                ),
-                textAlign: TextAlign.start,
-                onTap: () {
-                  final hadSelection =
-                      _activeSelection != null &&
-                      !_activeSelection!.isCollapsed;
-                  if (!hadSelection) {
-                    clearSelection();
-                  }
-                  final canvasState = context
-                      .findAncestorStateOfType<ReaderCanvasState>();
-                  canvasState?.requestFocus();
-                  if (!hadSelection) {
-                    canvasState?.widget.onToggleChrome();
-                  }
-                },
-                onSelectionChanged: _handlePageSelectionChanged,
-                contextMenuBuilder: (context, editableTextState) {
-                  _lastEditableTextState = editableTextState;
-                  return _buildReaderContextMenu(
-                    context,
-                    editableTextState,
-                    theme,
-                    onPlayFromHere: widget.onPlayFromHere,
-                    nodeText: text,
+              Builder(
+                builder: (context) {
+                  final searchMatches = ref.watch(
+                    chapterSearchMatchesProvider(widget.pageIndex),
+                  );
+                  final activeSearchMatch = ref.watch(
+                    activeSearchMatchProvider.select(
+                      (m) => (m != null && m.chapterIndex == widget.pageIndex)
+                          ? m
+                          : null,
+                    ),
+                  );
+                  return SelectableText.rich(
+                    _buildHighlightedTextSpan(
+                      text: text,
+                      baseStyle: TextStyle(
+                        fontFamily: widget.settings.fontFamily,
+                        fontSize: widget.settings.fontSize,
+                        height: widget.settings.lineHeight,
+                        color: theme.textPrimary,
+                      ),
+                      theme: theme,
+                      ttsState: ref.watch(ttsStateProvider),
+                      searchMatches: searchMatches,
+                      activeSearchMatch: activeSearchMatch,
+                    ),
+                    textAlign: TextAlign.start,
+                    onTap: () {
+                      final hadSelection =
+                          _activeSelection != null &&
+                          !_activeSelection!.isCollapsed;
+                      if (!hadSelection) {
+                        clearSelection();
+                      }
+                      final canvasState = context
+                          .findAncestorStateOfType<ReaderCanvasState>();
+                      canvasState?.requestFocus();
+                      if (!hadSelection) {
+                        canvasState?.widget.onToggleChrome();
+                      }
+                    },
+                    onSelectionChanged: _handlePageSelectionChanged,
+                    contextMenuBuilder: (context, editableTextState) {
+                      _lastEditableTextState = editableTextState;
+                      return _buildReaderContextMenu(
+                        context,
+                        editableTextState,
+                        theme,
+                        onPlayFromHere: widget.onPlayFromHere,
+                        nodeText: text,
+                      );
+                    },
                   );
                 },
               ),
@@ -3201,6 +3218,8 @@ class _PageContentWidgetState extends ConsumerState<_PageContentWidget> {
     required TextStyle baseStyle,
     required ReaderThemeData theme,
     required TtsState ttsState,
+    List<SearchMatch> searchMatches = const [],
+    SearchMatch? activeSearchMatch,
   }) {
     final isTtsActive =
         (ttsState.isPlaying || ttsState.isPaused) &&
@@ -3216,16 +3235,11 @@ class _PageContentWidgetState extends ConsumerState<_PageContentWidget> {
           )
         : baseStyle.copyWith(backgroundColor: theme.ttsHighlight);
 
-    final paragraphRegex = RegExp(r'(?:\r?\n){2,}');
     final sentenceDelimiter = RegExp(
       r'''(?<!\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|vs|etc|e\.g|i\.e)\.["'”’]?)(?<=[.!?]["'”’]?)\s+(?=[A-Z0-9“"‘'])''',
     );
 
-    final paragraphs = text
-        .split(paragraphRegex)
-        .map((p) => p.trim())
-        .where((p) => p.isNotEmpty)
-        .toList();
+    final paragraphs = FixedLayoutTextNormalizer.extractParagraphs(text);
 
     if (paragraphs.isEmpty) {
       return TextSpan(text: text, style: baseStyle);
@@ -3240,34 +3254,115 @@ class _PageContentWidgetState extends ConsumerState<_PageContentWidget> {
       }
 
       final p = paragraphs[pIdx];
-      final sentences = p
-          .split(sentenceDelimiter)
-          .map((s) => s.replaceFirst(RegExp(r'''^[”’»\)\]]+\s*'''), '').trim())
-          .where((s) => s.isNotEmpty && RegExp(r'[a-zA-Z0-9]').hasMatch(s))
-          .toList();
+      final paragraphSearchSlices =
+          <({int start, int end, bool isActive})>[];
+      for (final m in searchMatches) {
+        if (m.paragraphIndex != pIdx) continue;
+        final start = m.startAnchor.charOffset.clamp(0, p.length);
+        final end = m.endAnchor.charOffset.clamp(0, p.length);
+        if (start < end) {
+          paragraphSearchSlices.add((
+            start: start,
+            end: end,
+            isActive: m.id == activeSearchMatch?.id,
+          ));
+        }
+      }
 
-      if (sentences.isEmpty) {
-        children.add(TextSpan(text: p, style: baseStyle));
+      if (paragraphSearchSlices.isEmpty) {
+        final sentences = p
+            .split(sentenceDelimiter)
+            .map((s) => s.replaceFirst(RegExp(r'''^[”’»\)\]]+\s*'''), '').trim())
+            .where((s) => s.isNotEmpty && RegExp(r'[a-zA-Z0-9]').hasMatch(s))
+            .toList();
+
+        if (sentences.isEmpty) {
+          children.add(TextSpan(text: p, style: baseStyle));
+          continue;
+        }
+
+        for (var sIdx = 0; sIdx < sentences.length; sIdx++) {
+          if (sIdx > 0) {
+            children.add(const TextSpan(text: ' '));
+          }
+
+          final sentence = sentences[sIdx];
+          final bool isMatch =
+              isTtsActive &&
+              !hasHighlighted &&
+              _isSentenceMatch(sentence, ttsState.currentSentenceText);
+
+          if (isMatch) {
+            hasHighlighted = true;
+            children.add(
+              TextSpan(text: sentence, style: sentenceHighlightStyle),
+            );
+          } else {
+            children.add(TextSpan(text: sentence, style: baseStyle));
+          }
+        }
         continue;
       }
 
-      for (var sIdx = 0; sIdx < sentences.length; sIdx++) {
-        if (sIdx > 0) {
-          children.add(const TextSpan(text: ' '));
-        }
-
-        final sentence = sentences[sIdx];
-        final bool isMatch =
-            isTtsActive &&
-            !hasHighlighted &&
-            _isSentenceMatch(sentence, ttsState.currentSentenceText);
-
-        if (isMatch) {
+      // Paragraph has search matches: slice at all search (and optional TTS) boundaries
+      int ttsStart = -1;
+      int ttsEnd = -1;
+      if (isTtsActive && !hasHighlighted) {
+        final target = ttsState.currentSentenceText.trim();
+        final idx = p.toLowerCase().indexOf(target.toLowerCase());
+        if (idx != -1) {
+          ttsStart = idx;
+          ttsEnd = (idx + target.length).clamp(0, p.length);
           hasHighlighted = true;
-          children.add(TextSpan(text: sentence, style: sentenceHighlightStyle));
-        } else {
-          children.add(TextSpan(text: sentence, style: baseStyle));
         }
+      }
+
+      final boundaries = <int>{0, p.length};
+      for (final s in paragraphSearchSlices) {
+        boundaries.add(s.start);
+        boundaries.add(s.end);
+      }
+      if (ttsStart >= 0 && ttsEnd > ttsStart) {
+        boundaries.add(ttsStart);
+        boundaries.add(ttsEnd);
+      }
+      final sorted = boundaries.toList()..sort();
+
+      for (var i = 0; i < sorted.length - 1; i++) {
+        final segStart = sorted[i];
+        final segEnd = sorted[i + 1];
+        if (segStart >= segEnd) continue;
+
+        final chunk = p.substring(segStart, segEnd);
+        final matchedSearch = paragraphSearchSlices
+            .where((s) => s.start <= segStart && s.end >= segEnd)
+            .lastOrNull;
+        final isTtsSlice =
+            ttsStart >= 0 && segStart >= ttsStart && segEnd <= ttsEnd;
+
+        TextStyle style = baseStyle;
+        if (matchedSearch != null) {
+          if (matchedSearch.isActive) {
+            style = style.copyWith(
+              backgroundColor: theme.isDark
+                  ? const Color(0xFFFF9800).withValues(alpha: 0.75)
+                  : const Color(0xFFFF9800).withValues(alpha: 0.60),
+              decoration: TextDecoration.underline,
+              decorationColor: theme.accent,
+              decorationThickness: 2.5,
+            );
+          } else {
+            style = style.copyWith(
+              backgroundColor: theme.isDark
+                  ? const Color(0xFFFFEB3B).withValues(alpha: 0.35)
+                  : const Color(0xFFFFD54F).withValues(alpha: 0.45),
+            );
+          }
+        } else if (isTtsSlice) {
+          style = sentenceHighlightStyle;
+        }
+
+        children.add(TextSpan(text: chunk, style: style));
       }
     }
 

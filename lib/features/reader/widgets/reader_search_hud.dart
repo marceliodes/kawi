@@ -82,6 +82,16 @@ class _ReaderSearchHudState extends ConsumerState<ReaderSearchHud> {
     final theme = ReaderTheme.of(context);
     final searchState = ref.watch(searchControllerProvider);
 
+    ref.listen<SearchState>(searchControllerProvider, (prev, next) {
+      if (next.query != prev?.query &&
+          next.query != _textController.text.trim()) {
+        _textController.value = TextEditingValue(
+          text: next.query,
+          selection: TextSelection.collapsed(offset: next.query.length),
+        );
+      }
+    });
+
     return Actions(
       // Isolate focus so reader navigation hotkeys (e.g. Space, Arrows) do not trigger while searching
       actions: <Type, Action<Intent>>{
@@ -156,16 +166,11 @@ class _ReaderSearchHudState extends ConsumerState<ReaderSearchHud> {
                   ),
                 ),
                 if (_textController.text.isNotEmpty)
-                  IconButton(
-                    icon: PhosphorIcon(
-                      PhosphorIconsLight.xCircle,
-                      size: 16,
-                      color: theme.textMuted,
-                    ),
+                  _buildHudIconButton(
+                    icon: PhosphorIconsLight.xCircle,
+                    color: theme.textMuted,
                     tooltip: 'Clear',
-                    splashRadius: 14,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                    size: 24,
                     onPressed: () {
                       _textController.clear();
                       ref.read(searchControllerProvider.notifier).clearSearch();
@@ -173,65 +178,41 @@ class _ReaderSearchHudState extends ConsumerState<ReaderSearchHud> {
                   ),
                 const SizedBox(width: Spacing.xxs),
                 // Counter badge
-                _buildMatchCounter(theme, searchState),
+                Flexible(
+                  flex: 0,
+                  child: _buildMatchCounter(theme, searchState),
+                ),
                 const SizedBox(width: Spacing.xxs),
                 // Previous button
-                IconButton(
-                  icon: PhosphorIcon(
-                    PhosphorIconsLight.caretUp,
-                    size: 16,
-                    color: searchState.hasMatches
-                        ? theme.textPrimary
-                        : theme.textMuted.withValues(alpha: 0.4),
-                  ),
+                _buildHudIconButton(
+                  icon: PhosphorIconsLight.caretUp,
+                  color: searchState.hasMatches
+                      ? theme.textPrimary
+                      : theme.textMuted.withValues(alpha: 0.4),
                   tooltip: 'Previous match (Shift+Enter)',
-                  splashRadius: 14,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
                   onPressed: searchState.hasMatches ? _handlePrevious : null,
                 ),
                 // Next button
-                IconButton(
-                  icon: PhosphorIcon(
-                    PhosphorIconsLight.caretDown,
-                    size: 16,
-                    color: searchState.hasMatches
-                        ? theme.textPrimary
-                        : theme.textMuted.withValues(alpha: 0.4),
-                  ),
+                _buildHudIconButton(
+                  icon: PhosphorIconsLight.caretDown,
+                  color: searchState.hasMatches
+                      ? theme.textPrimary
+                      : theme.textMuted.withValues(alpha: 0.4),
                   tooltip: 'Next match (Enter)',
-                  splashRadius: 14,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
                   onPressed: searchState.hasMatches ? _handleNext : null,
                 ),
-                if (widget.onOpenAllResults != null) ...[
-                  const SizedBox(width: Spacing.xxs),
-                  IconButton(
-                    icon: PhosphorIcon(
-                      PhosphorIconsLight.listBullets,
-                      size: 16,
-                      color: theme.textMuted,
-                    ),
+                if (widget.onOpenAllResults != null)
+                  _buildHudIconButton(
+                    icon: PhosphorIconsLight.listBullets,
+                    color: theme.textMuted,
                     tooltip: 'All results',
-                    splashRadius: 14,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
                     onPressed: widget.onOpenAllResults,
                   ),
-                ],
-                const SizedBox(width: Spacing.xxs),
                 // Close button
-                IconButton(
-                  icon: PhosphorIcon(
-                    PhosphorIconsLight.x,
-                    size: 16,
-                    color: theme.textMuted,
-                  ),
+                _buildHudIconButton(
+                  icon: PhosphorIconsLight.x,
+                  color: theme.textMuted,
                   tooltip: 'Close (Esc)',
-                  splashRadius: 14,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
                   onPressed: _handleClose,
                 ),
               ],
@@ -239,6 +220,28 @@ class _ReaderSearchHudState extends ConsumerState<ReaderSearchHud> {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildHudIconButton({
+    required PhosphorIconData icon,
+    required Color color,
+    required String tooltip,
+    required VoidCallback? onPressed,
+    double size = 26,
+  }) {
+    return IconButton(
+      icon: PhosphorIcon(icon, size: 16, color: color),
+      tooltip: tooltip,
+      splashRadius: 14,
+      padding: EdgeInsets.zero,
+      constraints: BoxConstraints(minWidth: size, minHeight: size),
+      style: IconButton.styleFrom(
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        minimumSize: Size(size, size),
+        padding: EdgeInsets.zero,
+      ),
+      onPressed: onPressed,
     );
   }
 

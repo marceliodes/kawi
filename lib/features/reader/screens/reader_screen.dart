@@ -45,6 +45,16 @@ class ToggleSearchIntent extends Intent {
   const ToggleSearchIntent();
 }
 
+/// Intent to jump to the next in-book search match.
+class NextSearchMatchIntent extends Intent {
+  const NextSearchMatchIntent();
+}
+
+/// Intent to jump to the previous in-book search match.
+class PreviousSearchMatchIntent extends Intent {
+  const PreviousSearchMatchIntent();
+}
+
 /// Intent to toggle bookmark state at the active reading anchor.
 class ToggleBookmarkIntent extends Intent {
   const ToggleBookmarkIntent();
@@ -144,6 +154,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   late final TtsSleepTimerNotifier _sleepTimerNotifier;
 
   bool get _isReflowable => widget.document.isReflowable;
+  bool get _isTextSearchable =>
+      DocumentFormat.isTextSearchable(widget.document.filePath);
 
   @override
   void initState() {
@@ -171,6 +183,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           ref.read(activeReadingAnchorProvider.notifier).clearAnchor();
         }
       });
+    }
+
+    if (_isTextSearchable) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           _searchNotifier.setDocumentFilePath(widget.document.filePath);
@@ -775,14 +790,43 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     _scaffoldKey.currentState?.openDrawer();
   }
 
+  void _openSearchHud() {
+    if (!_isTextSearchable) return;
+    if (_scaffoldKey.currentState?.isDrawerOpen == true) {
+      Navigator.of(context).pop();
+    }
+    setState(() {
+      _isSearchHudVisible = true;
+    });
+  }
+
+  void _openSearchFromShortcut() {
+    if (!_isTextSearchable) return;
+    final isMobile = MediaQuery.sizeOf(context).width < 600;
+    if (isMobile) {
+      _openSearchDrawer();
+    } else {
+      _openSearchHud();
+    }
+  }
+
   void _openSearchDrawer() {
-    if (!_isReflowable) return;
+    if (!_isTextSearchable) return;
     if (_isSearchHudVisible) {
       setState(() {
         _isSearchHudVisible = false;
       });
     }
     _openNavigationDrawer(autoFocusSearch: true);
+  }
+
+  void _stepSearchMatch({required bool forward}) {
+    if (!_isTextSearchable) return;
+    final notifier = ref.read(searchControllerProvider.notifier);
+    final match = forward ? notifier.nextMatch() : notifier.previousMatch();
+    if (match != null) {
+      _navigateToAnchor(match.startAnchor);
+    }
   }
 
   void _toggleNavigationDrawer() {
@@ -1542,6 +1586,20 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       const SingleActivator(LogicalKeyboardKey.keyF, meta: true):
           const ToggleSearchIntent(),
 
+      // Next / Previous Search Match: F3, Shift+F3, Ctrl/Cmd+G, Ctrl/Cmd+Shift+G
+      const SingleActivator(LogicalKeyboardKey.f3):
+          const NextSearchMatchIntent(),
+      const SingleActivator(LogicalKeyboardKey.f3, shift: true):
+          const PreviousSearchMatchIntent(),
+      const SingleActivator(LogicalKeyboardKey.keyG, control: true):
+          const NextSearchMatchIntent(),
+      const SingleActivator(LogicalKeyboardKey.keyG, meta: true):
+          const NextSearchMatchIntent(),
+      const SingleActivator(LogicalKeyboardKey.keyG, control: true, shift: true):
+          const PreviousSearchMatchIntent(),
+      const SingleActivator(LogicalKeyboardKey.keyG, meta: true, shift: true):
+          const PreviousSearchMatchIntent(),
+
       // Bookmark Toggle: Ctrl + D, Cmd + D
       const SingleActivator(LogicalKeyboardKey.keyD, control: true):
           const ToggleBookmarkIntent(),
@@ -1597,7 +1655,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
     final actions = <Type, Action<Intent>>{
       ToggleSearchIntent: CallbackAction<ToggleSearchIntent>(
-        onInvoke: (_) => _openSearchDrawer(),
+        onInvoke: (_) => _openSearchFromShortcut(),
+      ),
+      NextSearchMatchIntent: CallbackAction<NextSearchMatchIntent>(
+        onInvoke: (_) => _stepSearchMatch(forward: true),
+      ),
+      PreviousSearchMatchIntent: CallbackAction<PreviousSearchMatchIntent>(
+        onInvoke: (_) => _stepSearchMatch(forward: false),
       ),
       ToggleBookmarkIntent: CallbackAction<ToggleBookmarkIntent>(
         onInvoke: (_) => _toggleBookmark(),
@@ -1663,6 +1727,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
               onSelectTocEntry: (entry) {
                 Navigator.of(context).pop();
                 _navigateToTocEntry(entry);
+              },
+              onSelectSearchMatch: (match) {
+                Navigator.of(context).pop();
+                _navigateToAnchor(match.startAnchor);
+                setState(() {
+                  _isSearchHudVisible = true;
+                });
               },
             ),
             body: LayoutBuilder(
@@ -1982,6 +2053,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                             _navigateToAnchor(match.startAnchor);
                           },
                           onOpenAllResults: () {
+                            setState(() {
+                              _isSearchHudVisible = false;
+                            });
                             _openNavigationDrawer(autoFocusSearch: true);
                           },
                         ),
@@ -2089,7 +2163,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           const SizedBox(width: Spacing.xs),
 
           // Search in Book Button (Ctrl+F)
-          if (_isReflowable)
+          if (_isTextSearchable)
             IconButton(
               tooltip: 'Find in book (Ctrl+F)',
               icon: PhosphorIcon(
@@ -2097,7 +2171,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                 size: 20,
                 color: theme.textPrimary,
               ),
-              onPressed: _openSearchDrawer,
+              onPressed: _openSearchHud,
             ),
 
           // Bookmark Toggle Button
@@ -2256,11 +2330,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                 icon: PhosphorIcon(
                   PhosphorIconsLight.magnifyingGlass,
                   size: 22,
-                  color: _isReflowable
+                  color: _isTextSearchable
                       ? theme.textPrimary
                       : theme.textMuted.withValues(alpha: 0.35),
                 ),
-                onPressed: _isReflowable ? _openSearchDrawer : null,
+                onPressed: _isTextSearchable ? _openSearchDrawer : null,
               ),
               IconButton(
                 tooltip: 'Read aloud',

@@ -144,6 +144,9 @@ class SearchState {
     this.matches = const [],
     this.groups = const [],
     this.activeMatchIndex = -1,
+    this.scannedUnits = 0,
+    this.totalUnits = 0,
+    this.hasExtractableText = true,
     this.errorMessage,
   });
 
@@ -152,6 +155,9 @@ class SearchState {
   final List<SearchMatch> matches;
   final List<SearchResultGroup> groups;
   final int activeMatchIndex;
+  final int scannedUnits;
+  final int totalUnits;
+  final bool hasExtractableText;
   final String? errorMessage;
 
   int get totalMatches => matches.length;
@@ -172,6 +178,9 @@ class SearchState {
     List<SearchMatch>? matches,
     List<SearchResultGroup>? groups,
     int? activeMatchIndex,
+    int? scannedUnits,
+    int? totalUnits,
+    bool? hasExtractableText,
     String? errorMessage,
     bool clearError = false,
   }) {
@@ -181,6 +190,9 @@ class SearchState {
       matches: matches ?? this.matches,
       groups: groups ?? this.groups,
       activeMatchIndex: activeMatchIndex ?? this.activeMatchIndex,
+      scannedUnits: scannedUnits ?? this.scannedUnits,
+      totalUnits: totalUnits ?? this.totalUnits,
+      hasExtractableText: hasExtractableText ?? this.hasExtractableText,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
     );
   }
@@ -193,6 +205,9 @@ class SearchState {
           query == other.query &&
           isSearching == other.isSearching &&
           activeMatchIndex == other.activeMatchIndex &&
+          scannedUnits == other.scannedUnits &&
+          totalUnits == other.totalUnits &&
+          hasExtractableText == other.hasExtractableText &&
           errorMessage == other.errorMessage &&
           listEquals(matches, other.matches) &&
           listEquals(groups, other.groups);
@@ -202,6 +217,9 @@ class SearchState {
         query,
         isSearching,
         activeMatchIndex,
+        scannedUnits,
+        totalUnits,
+        hasExtractableText,
         errorMessage,
         Object.hashAll(matches),
         Object.hashAll(groups),

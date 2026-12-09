@@ -10,6 +10,7 @@ class BookSearchController extends Notifier<SearchState> {
   BookSearchSession? _currentSession;
   String? _currentFilePath;
   bool _isDisposed = false;
+  int _searchGeneration = 0;
 
   @override
   SearchState build() {
@@ -55,6 +56,7 @@ class BookSearchController extends Notifier<SearchState> {
 
     _currentSession?.cancel();
     _currentSession = null;
+    final generation = ++_searchGeneration;
 
     state = state.copyWith(
       query: query,
@@ -62,6 +64,9 @@ class BookSearchController extends Notifier<SearchState> {
       matches: const [],
       groups: const [],
       activeMatchIndex: -1,
+      scannedUnits: 0,
+      totalUnits: 0,
+      hasExtractableText: true,
       clearError: true,
     );
 
@@ -69,9 +74,11 @@ class BookSearchController extends Notifier<SearchState> {
       filePath: filePath,
       query: SearchQuery(query: query),
       onBatch: (newGroup) {
-        if (_isDisposed) return;
-        final updatedGroups = List<SearchResultGroup>.from(state.groups)..add(newGroup);
-        final updatedMatches = List<SearchMatch>.from(state.matches)..addAll(newGroup.matches);
+        if (_isDisposed || generation != _searchGeneration) return;
+        final updatedGroups = List<SearchResultGroup>.from(state.groups)
+          ..add(newGroup);
+        final updatedMatches = List<SearchMatch>.from(state.matches)
+          ..addAll(newGroup.matches);
 
         var nextActive = state.activeMatchIndex;
         if (nextActive == -1 && updatedMatches.isNotEmpty) {
@@ -84,19 +91,33 @@ class BookSearchController extends Notifier<SearchState> {
           activeMatchIndex: nextActive,
         );
       },
-      onProgress: (scanned, total) {},
+      onProgress: (scanned, total) {
+        if (_isDisposed || generation != _searchGeneration) return;
+        state = state.copyWith(
+          scannedUnits: scanned,
+          totalUnits: total,
+        );
+      },
+      onHasExtractableText: (hasExtractableText) {
+        if (_isDisposed || generation != _searchGeneration) return;
+        state = state.copyWith(hasExtractableText: hasExtractableText);
+      },
       onComplete: (total, durationMs) {
-        if (_isDisposed) return;
+        if (_isDisposed || generation != _searchGeneration) return;
         state = state.copyWith(isSearching: false);
       },
       onError: (err) {
-        if (_isDisposed) return;
+        if (_isDisposed || generation != _searchGeneration) return;
         state = state.copyWith(
           isSearching: false,
           errorMessage: err.toString(),
         );
       },
     ).then((session) {
+      if (_isDisposed || generation != _searchGeneration) {
+        session.cancel();
+        return;
+      }
       _currentSession = session;
     });
   }
@@ -129,6 +150,7 @@ class BookSearchController extends Notifier<SearchState> {
 
   /// Clears active search session and results.
   void clearSearch() {
+    _searchGeneration++;
     _debounceTimer?.cancel();
     _currentSession?.cancel();
     _currentSession = null;

@@ -196,5 +196,77 @@ void main() {
       await tester.pump();
       expect(closed, isTrue);
     });
+
+    testWidgets('syncs TextField when external search query changes', (tester) async {
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        _wrapWithTheme(
+          container: container,
+          child: ReaderSearchHud(
+            onClose: () {},
+            onNavigateToMatch: (_) {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      container.read(searchControllerProvider.notifier).state = const SearchState(
+        query: 'whale',
+      );
+      await tester.pump();
+
+      expect(find.text('whale'), findsOneWidget);
+    });
+
+    testWidgets('renders without overflow on narrow 360x780 mobile viewport', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 780));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+
+      final matches = List<SearchMatch>.generate(
+        125,
+        (i) => SearchMatch(
+          id: 'c0_p0_o$i',
+          chapterIndex: 0,
+          paragraphIndex: 0,
+          startAnchor: ReadingAnchor(chapterIndex: 0, paragraphIndex: 0, charOffset: i),
+          endAnchor: ReadingAnchor(chapterIndex: 0, paragraphIndex: 0, charOffset: i + 4),
+          matchedText: 'test',
+          snippet: 'test snippet',
+          snippetMatchStart: 0,
+          snippetMatchEnd: 4,
+          matchIndexInBook: i,
+        ),
+      );
+
+      container.read(searchControllerProvider.notifier).state = SearchState(
+        query: 'verylongsearchquery',
+        isSearching: true,
+        matches: matches,
+        activeMatchIndex: 99,
+      );
+
+      await tester.pumpWidget(
+        _wrapWithTheme(
+          container: container,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: ReaderSearchHud(
+              onClose: () {},
+              onNavigateToMatch: (_) {},
+              onOpenAllResults: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('100 of 125…'), findsOneWidget);
+    });
   });
 }

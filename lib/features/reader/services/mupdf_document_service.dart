@@ -328,16 +328,7 @@ class MuPdfDocumentService implements DocumentService {
           throw StateError('Failed to open document: $filePath');
         }
 
-        final outline = bindings.fzLoadOutline(ctx, doc);
-        if (outline == nullptr) {
-          return const [];
-        }
-
-        try {
-          return _parseOutlineList(bindings, ctx, doc, outline);
-        } finally {
-          bindings.fzDropOutline(ctx, outline);
-        }
+        return extractOutlineFromDoc(bindings, ctx, doc);
       } finally {
         if (doc != nullptr) {
           bindings.fzDropDocument(ctx, doc);
@@ -346,6 +337,23 @@ class MuPdfDocumentService implements DocumentService {
       }
     } finally {
       bindings.dropContext(ctx);
+    }
+  }
+
+  /// Extracts TOC entries from an already-opened MuPDF document.
+  static List<TocEntry> extractOutlineFromDoc(
+    MuPdfBindings bindings,
+    Pointer<FzContext> ctx,
+    Pointer<FzDocument> doc,
+  ) {
+    final outline = bindings.fzLoadOutline(ctx, doc);
+    if (outline == nullptr) {
+      return const [];
+    }
+    try {
+      return _parseOutlineList(bindings, ctx, doc, outline);
+    } finally {
+      bindings.fzDropOutline(ctx, outline);
     }
   }
 
