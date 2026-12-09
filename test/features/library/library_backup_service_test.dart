@@ -398,6 +398,23 @@ void main() {
       expect(await targetDb.getSetting('reader_font_size'), '16.0');
     });
 
+    test('round-trips reader_text_alignment preference in JSON backup', () async {
+      await sourceDb.setSetting('reader_text_alignment', 'justify');
+
+      final payload = await sourceService.createBackupPayload();
+      expect(payload.preferences['reader_text_alignment'], 'justify');
+
+      final jsonStr = jsonEncode(payload.toJson());
+      expect(jsonStr, contains('reader_text_alignment'));
+      expect(jsonStr, contains('justify'));
+
+      await targetService.restoreBackup(payload);
+      expect(
+        await targetDb.getSetting('reader_text_alignment'),
+        'justify',
+      );
+    });
+
     test('FilePickerWindows.buildWin32SaveFilterString formats filters', () {
       expect(
         FilePickerWindows.buildWin32SaveFilterString('kawi-backup-2026-04-09.json'),

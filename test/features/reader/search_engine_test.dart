@@ -1,9 +1,14 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kawi/features/reader/models/document_format.dart';
 import 'package:kawi/features/reader/models/search_models.dart';
 import 'package:kawi/features/reader/providers/document_content_provider.dart';
 import 'package:kawi/features/reader/providers/search_provider.dart';
 import 'package:kawi/features/reader/services/book_search_engine.dart';
+import 'package:kawi/features/reader/services/fixed_layout_text_normalizer.dart';
 
 void main() {
   group('Search Models Unit Tests', () {
@@ -310,6 +315,87 @@ void main() {
       expect(matches0, [mChap0]);
       expect(matches1, [mChap1]);
       expect(matches2, isEmpty);
+    });
+  });
+
+  group('Format Coverage & Fixed-Layout Search Tests', () {
+    test('DocumentFormat.isTextSearchable classifies all formats accurately', () {
+      for (final ext in ['epub', 'fb2', 'md', 'txt', 'pdf', 'mobi', 'xps']) {
+        expect(
+          DocumentFormat.isTextSearchable('book.$ext'),
+          isTrue,
+          reason: '$ext should be text-searchable',
+        );
+      }
+      expect(DocumentFormat.isTextSearchable('comic.cbz'), isFalse);
+      expect(DocumentFormat.isTextSearchable('unknown.bin'), isFalse);
+    });
+
+    test('FixedLayoutTextNormalizer extracts trimmed paragraphs consistently', () {
+      const raw = 'First line\nof paragraph one.\n\n  Second paragraph.  \n\n\n';
+      final paragraphs = FixedLayoutTextNormalizer.extractParagraphs(raw);
+      expect(paragraphs, [
+        'First line of paragraph one.',
+        'Second paragraph.',
+      ]);
+    });
+
+    test('BookSearchEngine returns clean error for non-searchable CBZ files', () async {
+      final tempDir = Directory.systemTemp.createTempSync('kawi_cbz_search_');
+      addTearDown(() => tempDir.deleteSync(recursive: true));
+      final cbzFile = File('${tempDir.path}/sample.cbz')..writeAsBytesSync([0x50, 0x4B]);
+
+      final errorCompleter = Completer<Object>();
+      await BookSearchEngine.startSearch(
+        filePath: cbzFile.path,
+        query: const SearchQuery(query: 'hello'),
+        onBatch: (_) {},
+        onProgress: (_, _) {},
+        onComplete: (_, _) {},
+        onError: (err) {
+          if (!errorCompleter.isCompleted) {
+            errorCompleter.complete(err);
+          }
+        },
+      );
+
+      final err = await errorCompleter.future.timeout(const Duration(seconds: 5));
+      expect(err.toString(), contains('CBZ'));
+    });
+
+    test('BookSearchEngine searches MuPDF PDF (test_assets/sample.pdf)', () async {
+      final samplePdf = File('test_assets/sample.pdf');
+      if (!samplePdf.existsSync()) return;
+
+      final groups = <SearchResultGroup>[];
+      final completer = Completer<int>();
+      Object? searchError;
+
+      await BookSearchEngine.startSearch(
+        filePath: samplePdf.absolute.path,
+        query: const SearchQuery(query: 'the'),
+        onBatch: groups.add,
+        onProgress: (_, _) {},
+        onComplete: (total, _) {
+          if (!completer.isCompleted) {
+            completer.complete(total);
+          }
+        },
+        onError: (err) {
+          searchError = err;
+          if (!completer.isCompleted) {
+            completer.complete(-1);
+          }
+        },
+      );
+
+      final total = await completer.future.timeout(const Duration(seconds: 10));
+      expect(searchError, isNull);
+      expect(total, greaterThanOrEqualTo(0));
+      for (final g in groups) {
+        expect(g.matches, isNotEmpty);
+        expect(g.chapterIndex, greaterThanOrEqualTo(0));
+      }
     });
   });
 }

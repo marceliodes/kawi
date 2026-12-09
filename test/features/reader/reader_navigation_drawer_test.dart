@@ -563,5 +563,138 @@ void main() {
         expect(seventhText.style?.fontWeight, FontWeight.w400);
       },
     );
+
+    testWidgets(
+      'displays errorMessage when search fails instead of No Results Found',
+      (tester) async {
+        final container = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            documentTocProvider(
+              '/test/drawer.epub',
+            ).overrideWith((ref) => Future.value(const [])),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          _wrapWithTestApp(
+            container: container,
+            drawer: ReaderNavigationDrawer(
+              documentId: 'doc-drawer-test',
+              filePath: '/test/drawer.epub',
+              currentPageIndex: 0,
+              onSelectPage: (_) {},
+            ),
+          ),
+        );
+
+        final scaffoldState = tester.state<ScaffoldState>(find.byType(Scaffold));
+        scaffoldState.openDrawer();
+        await tester.pumpAndSettle();
+
+        await tester.enterText(find.byType(TextField), 'boom');
+        container.read(searchControllerProvider.notifier).state = const SearchState(
+          query: 'boom',
+          errorMessage: 'Corrupt archive',
+        );
+        await tester.pump();
+
+        expect(find.text('Search Failed'), findsOneWidget);
+        expect(find.text('Corrupt archive'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'hides search input and shows notice for non-searchable CBZ format',
+      (tester) async {
+        final container = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            documentTocProvider(
+              '/test/comic.cbz',
+            ).overrideWith((ref) => Future.value(const [])),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          _wrapWithTestApp(
+            container: container,
+            drawer: ReaderNavigationDrawer(
+              documentId: 'doc-cbz',
+              filePath: '/test/comic.cbz',
+              currentPageIndex: 0,
+              onSelectPage: (_) {},
+            ),
+          ),
+        );
+
+        final scaffoldState = tester.state<ScaffoldState>(find.byType(Scaffold));
+        scaffoldState.openDrawer();
+        await tester.pumpAndSettle();
+
+        expect(find.byType(TextField), findsNothing);
+        expect(
+          find.text('Text search is not available for CBZ image archives.'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'uses Page N fallback header for untitled fixed-layout PDF search groups',
+      (tester) async {
+        final container = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            documentTocProvider(
+              '/test/sample.pdf',
+            ).overrideWith((ref) => Future.value(const [])),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        const pdfMatch = SearchMatch(
+          id: 'c2_p0_o0',
+          chapterIndex: 2,
+          paragraphIndex: 0,
+          startAnchor: ReadingAnchor(chapterIndex: 2, paragraphIndex: 0, charOffset: 0),
+          endAnchor: ReadingAnchor(chapterIndex: 2, paragraphIndex: 0, charOffset: 4),
+          matchedText: 'page',
+          snippet: 'page three text',
+          snippetMatchStart: 0,
+          snippetMatchEnd: 4,
+          matchIndexInBook: 0,
+        );
+
+        await tester.pumpWidget(
+          _wrapWithTestApp(
+            container: container,
+            drawer: ReaderNavigationDrawer(
+              documentId: 'doc-pdf',
+              filePath: '/test/sample.pdf',
+              currentPageIndex: 0,
+              onSelectPage: (_) {},
+            ),
+          ),
+        );
+
+        final scaffoldState = tester.state<ScaffoldState>(find.byType(Scaffold));
+        scaffoldState.openDrawer();
+        await tester.pumpAndSettle();
+
+        await tester.enterText(find.byType(TextField), 'page');
+        container.read(searchControllerProvider.notifier).state = const SearchState(
+          query: 'page',
+          matches: [pdfMatch],
+          groups: [SearchResultGroup(chapterIndex: 2, matches: [pdfMatch])],
+          activeMatchIndex: 0,
+        );
+        await tester.pump();
+
+        expect(find.text('Page 3'), findsOneWidget);
+      },
+    );
   });
 }

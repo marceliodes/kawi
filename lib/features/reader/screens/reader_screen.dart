@@ -26,6 +26,7 @@ import '../providers/bookmarks_provider.dart';
 import '../providers/reader_settings_provider.dart';
 import '../services/chapter_paginator.dart';
 import '../services/document_extractor.dart';
+import '../services/pdf_page_raster_cache.dart';
 import '../widgets/reader_canvas.dart';
 import '../widgets/reader_search_hud.dart';
 import '../widgets/reader_settings_modal.dart';
@@ -35,6 +36,7 @@ import '../widgets/tts_control_bar.dart';
 import '../providers/search_provider.dart';
 import '../../tts/providers/tts_provider.dart';
 import '../../tts/providers/tts_session_provider.dart';
+import '../../tts/providers/tts_sleep_timer_provider.dart';
 import '../../tts/providers/voice_manager_provider.dart';
 import '../../tts/screens/voice_manager_screen.dart';
 import '../../tts/services/tts_text_normalizer.dart';
@@ -42,6 +44,16 @@ import '../../tts/services/tts_text_normalizer.dart';
 /// Intent to toggle in-book search HUD.
 class ToggleSearchIntent extends Intent {
   const ToggleSearchIntent();
+}
+
+/// Intent to jump to the next in-book search match.
+class NextSearchMatchIntent extends Intent {
+  const NextSearchMatchIntent();
+}
+
+/// Intent to jump to the previous in-book search match.
+class PreviousSearchMatchIntent extends Intent {
+  const PreviousSearchMatchIntent();
 }
 
 /// Intent to toggle bookmark state at the active reading anchor.
@@ -140,8 +152,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   late final AppDatabase _db;
   late final BookSearchController _searchNotifier;
   late final TtsSessionNotifier _ttsSessionNotifier;
+  late final TtsSleepTimerNotifier _sleepTimerNotifier;
 
   bool get _isReflowable => widget.document.isReflowable;
+  bool get _isTextSearchable =>
+      DocumentFormat.isTextSearchable(widget.document.filePath);
 
   @override
   void initState() {
@@ -150,6 +165,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     _effectivePageCount = widget.document.pageCount;
     _searchNotifier = ref.read(searchControllerProvider.notifier);
     _ttsSessionNotifier = ref.read(ttsSessionProvider.notifier);
+    _sleepTimerNotifier = ref.read(ttsSleepTimerProvider.notifier);
     WidgetsBinding.instance.addObserver(this);
     _scrollController = ScrollController();
     _pageController = PageController();
@@ -168,6 +184,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           ref.read(activeReadingAnchorProvider.notifier).clearAnchor();
         }
       });
+    }
+
+    if (_isTextSearchable) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           _searchNotifier.setDocumentFilePath(widget.document.filePath);
@@ -331,8 +350,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
               );
             } else if (_pageController.hasClients &&
                 _pageController.positions.length == 1 &&
-                _currentPageIndexInChapter > 0) {
-              _pageController.jumpToPage(_currentPageIndexInChapter);
+                _currentPageIndex > 0) {
+              _pageController.jumpToPage(_currentPageIndex);
             }
           } else if (_currentPageIndex > 0) {
             _continuousInitialNodesChapter = _currentPageIndex;
@@ -362,6 +381,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         state == AppLifecycleState.hidden) {
       unawaited(_flushSaveProgress());
     } else if (state == AppLifecycleState.resumed) {
+      _sleepTimerNotifier.syncWithClock();
       _syncWithActiveTtsSessionOnResume();
     }
   }
@@ -405,6 +425,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   @override
   void dispose() {
     try {
+      _sleepTimerNotifier.cancelOnReaderExit(widget.document.id);
       _ttsSessionNotifier.markReaderMounted(widget.document.id, false);
     } catch (_) {}
     WidgetsBinding.instance.removeObserver(this);
@@ -416,6 +437,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     _chapterTitleNotifier.dispose();
     _ttsBarCollapseTrigger.dispose();
     _searchNotifier.clearSearch();
+    PdfPageRasterCache.instance.evictForDocument(widget.document.filePath);
     super.dispose();
   }
 
@@ -770,14 +792,43 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     _scaffoldKey.currentState?.openDrawer();
   }
 
+  void _openSearchHud() {
+    if (!_isTextSearchable) return;
+    if (_scaffoldKey.currentState?.isDrawerOpen == true) {
+      Navigator.of(context).pop();
+    }
+    setState(() {
+      _isSearchHudVisible = true;
+    });
+  }
+
+  void _openSearchFromShortcut() {
+    if (!_isTextSearchable) return;
+    final isMobile = MediaQuery.sizeOf(context).width < 600;
+    if (isMobile) {
+      _openSearchDrawer();
+    } else {
+      _openSearchHud();
+    }
+  }
+
   void _openSearchDrawer() {
-    if (!_isReflowable) return;
+    if (!_isTextSearchable) return;
     if (_isSearchHudVisible) {
       setState(() {
         _isSearchHudVisible = false;
       });
     }
     _openNavigationDrawer(autoFocusSearch: true);
+  }
+
+  void _stepSearchMatch({required bool forward}) {
+    if (!_isTextSearchable) return;
+    final notifier = ref.read(searchControllerProvider.notifier);
+    final match = forward ? notifier.nextMatch() : notifier.previousMatch();
+    if (match != null) {
+      _navigateToAnchor(match.startAnchor);
+    }
   }
 
   void _toggleNavigationDrawer() {
@@ -882,6 +933,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
               color: ReaderTheme.of(context).textPrimary,
             ),
             paragraphSpacing: settings.paragraphSpacing,
+            textAlign: settings.textAlignment.toFlutterTextAlign(),
           );
           final pages = await ref.read(
             chapterPagesProvider(paginationParams).future,
@@ -927,6 +979,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       context,
       initialTab: initialTab,
       onToggleTts: _toggleTtsPlayback,
+      showTextAlignment: _isReflowable,
+      showPdfViewMode: !_isReflowable && _isTextSearchable,
+      activeFilePath: widget.document.filePath,
     );
     if (!mounted) return;
     _canvasKey.currentState?.requestFocus();
@@ -1013,6 +1068,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                 color: theme.textPrimary,
               ),
               paragraphSpacing: settings.paragraphSpacing,
+              textAlign: settings.textAlignment.toFlutterTextAlign(),
             );
             try {
               pages = await ref.read(
@@ -1537,6 +1593,20 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       const SingleActivator(LogicalKeyboardKey.keyF, meta: true):
           const ToggleSearchIntent(),
 
+      // Next / Previous Search Match: F3, Shift+F3, Ctrl/Cmd+G, Ctrl/Cmd+Shift+G
+      const SingleActivator(LogicalKeyboardKey.f3):
+          const NextSearchMatchIntent(),
+      const SingleActivator(LogicalKeyboardKey.f3, shift: true):
+          const PreviousSearchMatchIntent(),
+      const SingleActivator(LogicalKeyboardKey.keyG, control: true):
+          const NextSearchMatchIntent(),
+      const SingleActivator(LogicalKeyboardKey.keyG, meta: true):
+          const NextSearchMatchIntent(),
+      const SingleActivator(LogicalKeyboardKey.keyG, control: true, shift: true):
+          const PreviousSearchMatchIntent(),
+      const SingleActivator(LogicalKeyboardKey.keyG, meta: true, shift: true):
+          const PreviousSearchMatchIntent(),
+
       // Bookmark Toggle: Ctrl + D, Cmd + D
       const SingleActivator(LogicalKeyboardKey.keyD, control: true):
           const ToggleBookmarkIntent(),
@@ -1592,7 +1662,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
     final actions = <Type, Action<Intent>>{
       ToggleSearchIntent: CallbackAction<ToggleSearchIntent>(
-        onInvoke: (_) => _openSearchDrawer(),
+        onInvoke: (_) => _openSearchFromShortcut(),
+      ),
+      NextSearchMatchIntent: CallbackAction<NextSearchMatchIntent>(
+        onInvoke: (_) => _stepSearchMatch(forward: true),
+      ),
+      PreviousSearchMatchIntent: CallbackAction<PreviousSearchMatchIntent>(
+        onInvoke: (_) => _stepSearchMatch(forward: false),
       ),
       ToggleBookmarkIntent: CallbackAction<ToggleBookmarkIntent>(
         onInvoke: (_) => _toggleBookmark(),
@@ -1659,6 +1735,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                 Navigator.of(context).pop();
                 _navigateToTocEntry(entry);
               },
+              onSelectSearchMatch: (match) {
+                Navigator.of(context).pop();
+                _navigateToAnchor(match.startAnchor);
+                setState(() {
+                  _isSearchHudVisible = true;
+                });
+              },
             ),
             body: LayoutBuilder(
               builder: (context, constraints) {
@@ -1690,6 +1773,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                         color: theme.textPrimary,
                       ),
                       paragraphSpacing: settings.paragraphSpacing,
+                      textAlign: settings.textAlignment.toFlutterTextAlign(),
                     );
                     final pagesAsync = ref.watch(
                       chapterPagesProvider(paginationParams),
@@ -1944,6 +2028,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                           child: TtsControlBar(
                             onPlay: _startTts,
                             collapseTrigger: _ttsBarCollapseTrigger,
+                            isReflowable: isReflowable,
+                            documentId: widget.document.id,
                             onClose: () {
                               setState(() => _isTtsBarVisible = false);
                             },
@@ -1975,6 +2061,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                             _navigateToAnchor(match.startAnchor);
                           },
                           onOpenAllResults: () {
+                            setState(() {
+                              _isSearchHudVisible = false;
+                            });
                             _openNavigationDrawer(autoFocusSearch: true);
                           },
                         ),
@@ -2082,7 +2171,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           const SizedBox(width: Spacing.xs),
 
           // Search in Book Button (Ctrl+F)
-          if (_isReflowable)
+          if (_isTextSearchable)
             IconButton(
               tooltip: 'Find in book (Ctrl+F)',
               icon: PhosphorIcon(
@@ -2090,7 +2179,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                 size: 20,
                 color: theme.textPrimary,
               ),
-              onPressed: _openSearchDrawer,
+              onPressed: _openSearchHud,
             ),
 
           // Bookmark Toggle Button
@@ -2249,11 +2338,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                 icon: PhosphorIcon(
                   PhosphorIconsLight.magnifyingGlass,
                   size: 22,
-                  color: _isReflowable
+                  color: _isTextSearchable
                       ? theme.textPrimary
                       : theme.textMuted.withValues(alpha: 0.35),
                 ),
-                onPressed: _isReflowable ? _openSearchDrawer : null,
+                onPressed: _isTextSearchable ? _openSearchDrawer : null,
               ),
               IconButton(
                 tooltip: 'Read aloud',

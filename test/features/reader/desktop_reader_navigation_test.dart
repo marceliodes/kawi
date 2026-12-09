@@ -516,6 +516,7 @@ void main() {
                 () => _TestReaderSettingsNotifier(
                   const ReaderSettings(
                     mode: ReadingMode.paginated,
+                    pdfViewMode: PdfViewMode.textReflow,
                     fontSize: 16.0,
                     lineHeight: 1.5,
                   ),
@@ -771,6 +772,7 @@ void main() {
                 () => _TestReaderSettingsNotifier(
                   const ReaderSettings(
                     mode: ReadingMode.paginated,
+                    pdfViewMode: PdfViewMode.textReflow,
                     fontSize: 16.0,
                     lineHeight: 1.5,
                   ),

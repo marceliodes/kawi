@@ -110,6 +110,7 @@ class ReaderNavigationDrawer extends ConsumerStatefulWidget {
     required this.onSelectPage,
     this.onSelectAnchor,
     this.onSelectTocEntry,
+    this.onSelectSearchMatch,
     this.isPaginated,
     this.initialTab = NavigationDrawerTab.contents,
     this.autoFocusSearch = false,
@@ -123,6 +124,7 @@ class ReaderNavigationDrawer extends ConsumerStatefulWidget {
   final ValueChanged<int> onSelectPage;
   final ValueChanged<ReadingAnchor>? onSelectAnchor;
   final ValueChanged<TocEntry>? onSelectTocEntry;
+  final ValueChanged<SearchMatch>? onSelectSearchMatch;
   final bool? isPaginated;
   final NavigationDrawerTab initialTab;
   final bool autoFocusSearch;
@@ -229,7 +231,9 @@ class _ReaderNavigationDrawerState
     final settings = ref.watch(readerSettingsProvider);
     final showPageNumbers = widget.isPaginated ?? settings.isPaginated;
     final searchState = ref.watch(searchStateProvider);
-    final isQueryNotEmpty = _searchController.text.trim().isNotEmpty;
+    final isTextSearchable = DocumentFormat.isTextSearchable(widget.filePath);
+    final isQueryNotEmpty =
+        isTextSearchable && _searchController.text.trim().isNotEmpty;
 
     return Drawer(
       backgroundColor: theme.bgCard,
@@ -244,8 +248,11 @@ class _ReaderNavigationDrawerState
 
             const Divider(height: 1),
 
-            // In-Book Full-Text Search Input
-            _buildSearchInput(theme),
+            // In-Book Full-Text Search Input (or non-searchable notice for CBZ)
+            if (isTextSearchable)
+              _buildSearchInput(theme)
+            else
+              _buildNonSearchableNotice(theme),
 
             const Divider(height: 1),
 
@@ -384,6 +391,35 @@ class _ReaderNavigationDrawerState
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildNonSearchableNotice(ReaderThemeData theme) {
+    final badge = DocumentFormat.badgeLabel(widget.filePath);
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: Spacing.md,
+        vertical: Spacing.xs,
+      ),
+      child: Row(
+        children: [
+          PhosphorIcon(
+            PhosphorIconsLight.magnifyingGlass,
+            size: 15,
+            color: theme.textMuted.withValues(alpha: 0.6),
+          ),
+          const SizedBox(width: Spacing.xs),
+          Expanded(
+            child: Text(
+              'Text search is not available for $badge image archives.',
+              style: AppTypography.micro.copyWith(
+                color: theme.textMuted,
+                fontSize: 12,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -2098,7 +2134,9 @@ class _ReaderNavigationDrawerState
               ],
               Text(
                 searchState.isSearching
-                    ? 'Searching (${searchState.totalMatches} found)…'
+                    ? (searchState.totalUnits > 0
+                          ? 'Searching (${searchState.totalMatches} found · ${searchState.scannedUnits}/${searchState.totalUnits})…'
+                          : 'Searching (${searchState.totalMatches} found)…')
                     : '${searchState.totalMatches} ${searchState.totalMatches == 1 ? "match" : "matches"} found',
                 style: AppTypography.micro.copyWith(
                   color: theme.textMuted,
@@ -2120,7 +2158,48 @@ class _ReaderNavigationDrawerState
     ReaderThemeData theme,
     SearchState searchState,
   ) {
+    final errorMessage = searchState.errorMessage;
+    if (!searchState.isSearching &&
+        errorMessage != null &&
+        errorMessage.isNotEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(Spacing.xl),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              PhosphorIcon(
+                PhosphorIconsLight.warningCircle,
+                size: 40,
+                color: theme.isDark
+                    ? const Color(0xFFEF5350)
+                    : const Color(0xFFE53935),
+              ),
+              const SizedBox(height: Spacing.sm),
+              Text(
+                'Search Failed',
+                style: AppTypography.headline.copyWith(
+                  color: theme.textPrimary,
+                  fontSize: 15,
+                ),
+              ),
+              const SizedBox(height: Spacing.xs),
+              Text(
+                errorMessage,
+                textAlign: TextAlign.center,
+                style: AppTypography.micro.copyWith(
+                  color: theme.textMuted,
+                  fontSize: 12,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     if (!searchState.isSearching && searchState.matches.isEmpty) {
+      final isNoExtractableText = !searchState.hasExtractableText;
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(Spacing.xl),
@@ -2134,7 +2213,9 @@ class _ReaderNavigationDrawerState
               ),
               const SizedBox(height: Spacing.sm),
               Text(
-                'No Results Found',
+                isNoExtractableText
+                    ? 'No Searchable Text'
+                    : 'No Results Found',
                 style: AppTypography.headline.copyWith(
                   color: theme.textPrimary,
                   fontSize: 15,
@@ -2142,7 +2223,9 @@ class _ReaderNavigationDrawerState
               ),
               const SizedBox(height: Spacing.xs),
               Text(
-                'No matches found for "${_searchController.text.trim()}". Try a different search term.',
+                isNoExtractableText
+                    ? 'No searchable text found in this document (it may be scanned or image-only).'
+                    : 'No matches found for "${_searchController.text.trim()}". Try a different search term.',
                 textAlign: TextAlign.center,
                 style: AppTypography.micro.copyWith(
                   color: theme.textMuted,
@@ -2154,6 +2237,8 @@ class _ReaderNavigationDrawerState
         ),
       );
     }
+
+    final isReflowable = DocumentFormat.isReflowable(widget.filePath);
 
     return ListView.builder(
       padding: const EdgeInsets.symmetric(
@@ -2168,7 +2253,7 @@ class _ReaderNavigationDrawerState
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // Chapter header
+              // Chapter / Page header
               Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: Spacing.xs,
@@ -2180,7 +2265,9 @@ class _ReaderNavigationDrawerState
                       child: Text(
                         group.chapterTitle?.isNotEmpty == true
                             ? group.chapterTitle!
-                            : 'Chapter ${group.chapterIndex + 1}',
+                            : (isReflowable
+                                  ? 'Chapter ${group.chapterIndex + 1}'
+                                  : 'Page ${group.chapterIndex + 1}'),
                         style: AppTypography.headline.copyWith(
                           color: theme.accent,
                           fontSize: 12,
@@ -2223,11 +2310,15 @@ class _ReaderNavigationDrawerState
                       ref
                           .read(searchControllerProvider.notifier)
                           .selectMatch(match);
-                      widget.onSelectAnchor?.call(match.startAnchor);
-                      if (widget.onSelectAnchor == null) {
-                        widget.onSelectPage(match.startAnchor.chapterIndex);
+                      if (widget.onSelectSearchMatch != null) {
+                        widget.onSelectSearchMatch!(match);
+                      } else {
+                        widget.onSelectAnchor?.call(match.startAnchor);
+                        if (widget.onSelectAnchor == null) {
+                          widget.onSelectPage(match.startAnchor.chapterIndex);
+                        }
+                        Navigator.of(context).pop();
                       }
-                      Navigator.of(context).pop();
                     },
                     borderRadius: BorderRadius.circular(Radii.sm),
                     child: Container(

@@ -599,6 +599,55 @@ void main() {
       expect(mockTts.state.isPaused, isTrue);
     },
   );
+
+  testWidgets(
+    'TextAlign.justify applies strictly to body ParagraphNodes and leaves headings, code blocks, and blockquotes left-aligned',
+    (tester) async {
+      final nodes = <DocumentNode>[
+        const HeadingNode(1, [TextSegment('Chapter Heading')]),
+        const ParagraphNode([TextSegment('Standard body paragraph text.')]),
+        const ParagraphNode([TextSegment('print("code");')], isCodeBlock: true),
+        const ParagraphNode([TextSegment('Quoted text block.')], isBlockquote: true),
+      ];
+
+      final container = ProviderContainer(
+        overrides: [
+          databaseProvider.overrideWithValue(db),
+          documentTocProvider.overrideWith((ref, _) => Future.value(const [])),
+          documentChapterNodesProvider.overrideWith((ref, _) => Future.value(nodes)),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await container
+          .read(readerSettingsProvider.notifier)
+          .setTextAlignment(ReaderTextAlignment.justify);
+
+      await tester.pumpWidget(
+        _createReaderTestApp(container: container, document: testDoc),
+      );
+      await tester.pumpAndSettle();
+
+      final richTexts = tester.widgetList<Text>(find.byType(Text));
+      final bodyText = richTexts.firstWhere(
+        (t) => t.textSpan?.toPlainText() == 'Standard body paragraph text.',
+      );
+      final headingText = richTexts.firstWhere(
+        (t) => t.textSpan?.toPlainText() == 'Chapter Heading',
+      );
+      final codeText = richTexts.firstWhere(
+        (t) => t.textSpan?.toPlainText() == 'print("code");',
+      );
+      final quoteText = richTexts.firstWhere(
+        (t) => t.textSpan?.toPlainText() == 'Quoted text block.',
+      );
+
+      expect(bodyText.textAlign, TextAlign.justify);
+      expect(headingText.textAlign, TextAlign.start);
+      expect(codeText.textAlign, TextAlign.start);
+      expect(quoteText.textAlign, TextAlign.start);
+    },
+  );
 }
 
 class _MockReaderTtsNotifier extends TtsStateNotifier {

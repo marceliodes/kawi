@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/painting.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -10,6 +11,7 @@ import '../models/document_models.dart';
 import '../models/reading_anchor.dart';
 import '../services/chapter_paginator.dart';
 import '../services/document_extractor.dart';
+import '../services/mupdf_document_service.dart';
 
 export '../models/reading_anchor.dart';
 
@@ -120,6 +122,19 @@ final documentPageContentProvider =
       return DocumentExtractor.extractPageText(arg.filePath, arg.pageIndex);
     });
 
+/// Renders and caches a rasterized BMP bitmap for a fixed-layout MuPDF page
+/// at a quantized [targetWidthPx] bucket.
+final documentPageRasterProvider = FutureProvider.autoDispose.family<
+  Uint8List?,
+  ({String filePath, int pageIndex, int targetWidthPx})
+>((ref, arg) {
+  return MuPdfDocumentService.instance.renderPageRaster(
+    arg.filePath,
+    arg.pageIndex,
+    targetWidthPx: arg.targetWidthPx,
+  );
+});
+
 /// Loads and caches semantic document AST nodes for a specific chapter.
 ///
 /// For continuous scroll mode, these nodes are rendered directly into a ListView.
@@ -212,6 +227,7 @@ class PaginationParams {
     required this.textStyle,
     required this.paragraphSpacing,
     this.bottomHeadroom = EpubPaginationMetrics.bottomHeadroom,
+    this.textAlign = TextAlign.start,
   });
 
   final String filePath;
@@ -221,6 +237,7 @@ class PaginationParams {
   final TextStyle textStyle;
   final double paragraphSpacing;
   final double bottomHeadroom;
+  final TextAlign textAlign;
 
   @override
   bool operator ==(Object other) =>
@@ -233,7 +250,8 @@ class PaginationParams {
           maxHeight == other.maxHeight &&
           textStyle == other.textStyle &&
           paragraphSpacing == other.paragraphSpacing &&
-          bottomHeadroom == other.bottomHeadroom;
+          bottomHeadroom == other.bottomHeadroom &&
+          textAlign == other.textAlign;
 
   @override
   int get hashCode => Object.hash(
@@ -244,6 +262,7 @@ class PaginationParams {
     textStyle,
     paragraphSpacing,
     bottomHeadroom,
+    textAlign,
   );
 }
 
@@ -268,6 +287,7 @@ final chapterPagesProvider =
         paragraphSpacing: params.paragraphSpacing,
         chapterIndex: params.chapterIndex,
         bottomHeadroom: params.bottomHeadroom,
+        textAlign: params.textAlign,
       );
     });
 

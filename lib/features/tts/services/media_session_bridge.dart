@@ -118,97 +118,91 @@ class NoopMediaSessionBridge implements MediaSessionBridge {
   }
 }
 
-/// Android implementation backed by `audio_service` (`MediaSessionCompat` +
-/// foreground media playback service) and `audio_session` (`AudioManager` focus
-/// + `ACTION_AUDIO_BECOMING_NOISY`).
-class AndroidMediaSessionBridge implements MediaSessionBridge {
-  static const MethodChannel _permissionsChannel = MethodChannel(
-    'id.web.marcelio.kawi/permissions',
-  );
+/// Handles hardware/Bluetooth media button clicks including single, double,
+/// and triple taps on single-button headsets (`MediaButton.media`).
+class MediaButtonClickHandler {
+  MediaButtonClickHandler({
+    required MediaSessionCallbacks? Function() getCallbacks,
+    this.multiTapWindow = const Duration(milliseconds: 350),
+  }) : _getCallbacks = getCallbacks;
 
-  _KawiAudioHandler? _handler;
-  AudioSession? _audioSession;
-  MediaSessionCallbacks? _callbacks;
+  final MediaSessionCallbacks? Function() _getCallbacks;
+  final Duration multiTapWindow;
 
-  Future<void>? _initFuture;
-  bool _initialized = false;
-  bool _requestedNotificationPermission = false;
-  bool _pausedByTransientInterruption = false;
+  Timer? _tapTimer;
+  int _tapCount = 0;
 
-  StreamSubscription<AudioInterruptionEvent>? _interruptionSub;
-  StreamSubscription<void>? _becomingNoisySub;
-  StreamSubscription<bool>? _notificationClickSub;
+  void handleClick(MediaButton button) {
+    final cb = _getCallbacks();
+    if (cb == null) return;
 
-  final StreamController<void> _notificationClickController =
-      StreamController<void>.broadcast();
-
-  @override
-  Stream<void> get onNotificationClicked => _notificationClickController.stream;
-
-  @override
-  void bindCallbacks(MediaSessionCallbacks callbacks) {
-    _callbacks = callbacks;
-    _handler?.callbacks = callbacks;
-  }
-
-  @override
-  Future<void> initialize() {
-    if (_initialized) return Future.value();
-    _initFuture ??= _doInitialize();
-    return _initFuture!;
-  }
-
-  Future<void> _doInitialize() async {
-    try {
-      _handler = await AudioService.init(
-        builder: () => _KawiAudioHandler(callbacks: _callbacks),
-        config: const AudioServiceConfig(
-          androidNotificationChannelId: 'id.web.marcelio.kawi.channel.tts',
-          androidNotificationChannelName: 'Audiobook & TTS Playback',
-          androidNotificationChannelDescription:
-              'Controls for offline text-to-speech playback',
-          androidNotificationIcon: 'drawable/ic_notification',
-          androidNotificationOngoing: true,
-        ),
-      );
-
-      _notificationClickSub = AudioService.notificationClicked.listen((
-        clicked,
-      ) {
-        if (clicked && !_notificationClickController.isClosed) {
-          _notificationClickController.add(null);
+    switch (button) {
+      case MediaButton.next:
+        _resetPendingTaps();
+        cb.onNext();
+      case MediaButton.previous:
+        _resetPendingTaps();
+        cb.onPrevious();
+      case MediaButton.media:
+        _tapCount++;
+        if (_tapCount >= 3) {
+          _resetPendingTaps();
+          cb.onPrevious();
+          return;
         }
-      });
-
-      final session = await AudioSession.instance;
-      await session.configure(const AudioSessionConfiguration.speech());
-      _audioSession = session;
-
-      _becomingNoisySub = session.becomingNoisyEventStream.listen((_) {
-        AppLogger.d(
-          '[AndroidMediaSessionBridge] Audio becoming noisy -> pausing TTS',
-        );
-        _pausedByTransientInterruption = false;
-        _callbacks?.onPause();
-      });
-
-      _interruptionSub = session.interruptionEventStream.listen(
-        _handleAudioInterruption,
-      );
-
-      _initialized = true;
-    } catch (e, st) {
-      AppLogger.w(
-        '[AndroidMediaSessionBridge] Initialization failed: $e',
-        e,
-        st,
-      );
-      _initFuture = null;
+        _tapTimer?.cancel();
+        _tapTimer = Timer(multiTapWindow, () {
+          final count = _tapCount;
+          _tapCount = 0;
+          _tapTimer = null;
+          final currentCb = _getCallbacks();
+          if (currentCb == null) return;
+          if (count == 1) {
+            if (currentCb.isPlaying()) {
+              currentCb.onPause();
+            } else {
+              currentCb.onPlay();
+            }
+          } else if (count == 2) {
+            currentCb.onNext();
+          }
+        });
     }
   }
 
-  void _handleAudioInterruption(AudioInterruptionEvent event) {
-    final cb = _callbacks;
+  void _resetPendingTaps() {
+    _tapTimer?.cancel();
+    _tapTimer = null;
+    _tapCount = 0;
+  }
+
+  void dispose() {
+    _resetPendingTaps();
+  }
+}
+
+/// Encapsulates Android audio-focus interruption and becoming-noisy policies.
+class AudioFocusPolicyHandler {
+  AudioFocusPolicyHandler({
+    required MediaSessionCallbacks? Function() getCallbacks,
+  }) : _getCallbacks = getCallbacks;
+
+  final MediaSessionCallbacks? Function() _getCallbacks;
+  bool _pausedByTransientInterruption = false;
+
+  @visibleForTesting
+  bool get pausedByTransientInterruption => _pausedByTransientInterruption;
+
+  void handleBecomingNoisy() {
+    _pausedByTransientInterruption = false;
+    final cb = _getCallbacks();
+    if (cb != null && cb.isPlaying()) {
+      cb.onPause();
+    }
+  }
+
+  void handleInterruption(AudioInterruptionEvent event) {
+    final cb = _getCallbacks();
     if (cb == null) return;
 
     if (event.begin) {
@@ -236,10 +230,123 @@ class AndroidMediaSessionBridge implements MediaSessionBridge {
     }
   }
 
+  void clearTransientInterruption() {
+    _pausedByTransientInterruption = false;
+  }
+}
+
+/// Android implementation backed by `audio_service` (`MediaSessionCompat` +
+/// foreground media playback service) and `audio_session` (`AudioManager` focus
+/// + `ACTION_AUDIO_BECOMING_NOISY`).
+class AndroidMediaSessionBridge implements MediaSessionBridge {
+  static const MethodChannel _permissionsChannel = MethodChannel(
+    'id.web.marcelio.kawi/permissions',
+  );
+
+  _KawiAudioHandler? _handler;
+  AudioSession? _audioSession;
+  MediaSessionCallbacks? _callbacks;
+  late final MediaButtonClickHandler _buttonClickHandler =
+      MediaButtonClickHandler(getCallbacks: () => _callbacks);
+  late final AudioFocusPolicyHandler _focusPolicyHandler =
+      AudioFocusPolicyHandler(getCallbacks: () => _callbacks);
+
+  MediaItem? _pendingMediaItem;
+  PlaybackState? _pendingPlaybackState;
+
+  Future<void>? _initFuture;
+  bool _initialized = false;
+  bool _requestedNotificationPermission = false;
+
+  StreamSubscription<AudioInterruptionEvent>? _interruptionSub;
+  StreamSubscription<void>? _becomingNoisySub;
+  StreamSubscription<bool>? _notificationClickSub;
+
+  final StreamController<void> _notificationClickController =
+      StreamController<void>.broadcast();
+
+  @override
+  Stream<void> get onNotificationClicked => _notificationClickController.stream;
+
+  @override
+  void bindCallbacks(MediaSessionCallbacks callbacks) {
+    _callbacks = callbacks;
+    _handler?.callbacks = callbacks;
+  }
+
+  @override
+  Future<void> initialize() {
+    if (_initialized) return Future.value();
+    _initFuture ??= _doInitialize();
+    return _initFuture!;
+  }
+
+  Future<void> _doInitialize() async {
+    try {
+      _handler = await AudioService.init(
+        builder: () => _KawiAudioHandler(
+          callbacks: _callbacks,
+          buttonClickHandler: _buttonClickHandler,
+        ),
+        config: const AudioServiceConfig(
+          androidNotificationChannelId: 'id.web.marcelio.kawi.channel.tts',
+          androidNotificationChannelName: 'Audiobook & TTS Playback',
+          androidNotificationChannelDescription:
+              'Controls for offline text-to-speech playback',
+          androidNotificationIcon: 'drawable/ic_notification',
+          androidNotificationOngoing: true,
+          artDownscaleWidth: 512,
+          artDownscaleHeight: 512,
+        ),
+      );
+
+      if (_pendingMediaItem != null) {
+        _handler!.mediaItem.add(_pendingMediaItem!);
+        _pendingMediaItem = null;
+      }
+      if (_pendingPlaybackState != null) {
+        _handler!.playbackState.add(_pendingPlaybackState!);
+        _pendingPlaybackState = null;
+      }
+
+      _notificationClickSub = AudioService.notificationClicked.listen((
+        clicked,
+      ) {
+        if (clicked && !_notificationClickController.isClosed) {
+          _notificationClickController.add(null);
+        }
+      });
+
+      final session = await AudioSession.instance;
+      await session.configure(const AudioSessionConfiguration.speech());
+      _audioSession = session;
+
+      _becomingNoisySub = session.becomingNoisyEventStream.listen((_) {
+        AppLogger.d(
+          '[AndroidMediaSessionBridge] Audio becoming noisy -> pausing TTS',
+        );
+        _focusPolicyHandler.handleBecomingNoisy();
+      });
+
+      _interruptionSub = session.interruptionEventStream.listen(
+        _focusPolicyHandler.handleInterruption,
+      );
+
+      _initialized = true;
+    } catch (e, st) {
+      AppLogger.w(
+        '[AndroidMediaSessionBridge] Initialization failed: $e',
+        e,
+        st,
+      );
+      _initFuture = null;
+    }
+  }
+
   @override
   Future<void> prepareForPlayback() async {
     await initialize();
-    _pausedByTransientInterruption = false;
+    _focusPolicyHandler.clearTransientInterruption();
 
     if (!_requestedNotificationPermission) {
       _requestedNotificationPermission = true;
@@ -263,7 +370,7 @@ class AndroidMediaSessionBridge implements MediaSessionBridge {
 
   @override
   Future<void> releaseAudioSession() async {
-    _pausedByTransientInterruption = false;
+    _focusPolicyHandler.clearTransientInterruption();
     try {
       await _audioSession?.setActive(false);
     } catch (e) {
@@ -281,18 +388,23 @@ class AndroidMediaSessionBridge implements MediaSessionBridge {
     String? artist,
     Uri? artUri,
   }) {
-    final handler = _handler;
-    if (handler == null) return;
-
-    handler.mediaItem.add(
-      MediaItem(
-        id: id,
-        title: title,
-        album: album,
-        artist: artist,
-        artUri: artUri,
-      ),
+    final item = MediaItem(
+      id: id,
+      title: title,
+      album: album,
+      artist: artist,
+      artUri: artUri,
+      displayTitle: title,
+      displaySubtitle: artist,
     );
+    final handler = _handler;
+    if (handler == null) {
+      _pendingMediaItem = item;
+      return;
+    }
+
+    _pendingMediaItem = null;
+    handler.mediaItem.add(item);
   }
 
   @override
@@ -301,9 +413,6 @@ class AndroidMediaSessionBridge implements MediaSessionBridge {
     required int sentenceIndex,
     required int totalSentences,
   }) {
-    final handler = _handler;
-    if (handler == null) return;
-
     final isPlaying = playbackState == TtsPlaybackState.playing;
     final processingState = switch (playbackState) {
       TtsPlaybackState.stopped => AudioProcessingState.idle,
@@ -321,32 +430,40 @@ class AndroidMediaSessionBridge implements MediaSessionBridge {
             MediaControl.stop,
           ];
 
-    handler.playbackState.add(
-      PlaybackState(
-        controls: controls,
-        systemActions: const {
-          MediaAction.playPause,
-          MediaAction.play,
-          MediaAction.pause,
-          MediaAction.stop,
-          MediaAction.skipToPrevious,
-          MediaAction.skipToNext,
-        },
-        androidCompactActionIndices: controls.length >= 3 ? const [0, 1, 2] : null,
-        processingState: processingState,
-        playing: isPlaying,
-        queueIndex: totalSentences > 0 ? sentenceIndex : null,
-      ),
+    final nextState = PlaybackState(
+      controls: controls,
+      systemActions: const {
+        MediaAction.playPause,
+        MediaAction.play,
+        MediaAction.pause,
+        MediaAction.stop,
+        MediaAction.skipToPrevious,
+        MediaAction.skipToNext,
+      },
+      androidCompactActionIndices: controls.length >= 3 ? const [0, 1, 2] : null,
+      processingState: processingState,
+      playing: isPlaying,
+      queueIndex: totalSentences > 0 ? sentenceIndex : null,
     );
+
+    final handler = _handler;
+    if (handler == null) {
+      _pendingPlaybackState = nextState;
+      return;
+    }
+
+    _pendingPlaybackState = null;
+    handler.playbackState.add(nextState);
   }
 
   @override
   void clearTransientInterruption() {
-    _pausedByTransientInterruption = false;
+    _focusPolicyHandler.clearTransientInterruption();
   }
 
   @override
   Future<void> dispose() async {
+    _buttonClickHandler.dispose();
     await _interruptionSub?.cancel();
     await _becomingNoisySub?.cancel();
     await _notificationClickSub?.cancel();
@@ -355,9 +472,10 @@ class AndroidMediaSessionBridge implements MediaSessionBridge {
 }
 
 class _KawiAudioHandler extends BaseAudioHandler {
-  _KawiAudioHandler({this.callbacks});
+  _KawiAudioHandler({this.callbacks, this.buttonClickHandler});
 
   MediaSessionCallbacks? callbacks;
+  final MediaButtonClickHandler? buttonClickHandler;
 
   @override
   Future<void> play() async {
@@ -372,6 +490,7 @@ class _KawiAudioHandler extends BaseAudioHandler {
   @override
   Future<void> stop() async {
     callbacks?.onStop();
+    await super.stop();
   }
 
   @override
@@ -382,5 +501,23 @@ class _KawiAudioHandler extends BaseAudioHandler {
   @override
   Future<void> skipToPrevious() async {
     callbacks?.onPrevious();
+  }
+
+  @override
+  Future<void> click([MediaButton button = MediaButton.media]) async {
+    final handler = buttonClickHandler;
+    if (handler != null) {
+      handler.handleClick(button);
+      return;
+    }
+    await super.click(button);
+  }
+
+  @override
+  Future<void> onTaskRemoved() async {
+    if (callbacks?.isPlaying() != true) {
+      await stop();
+    }
+    await super.onTaskRemoved();
   }
 }

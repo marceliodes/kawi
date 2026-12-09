@@ -28,22 +28,36 @@ class SettingsModal extends ConsumerStatefulWidget {
     super.key,
     this.initialTab = SettingsTab.display,
     this.onToggleTts,
+    this.showTextAlignment = true,
+    this.showPdfViewMode = false,
+    this.activeFilePath,
   });
 
   final SettingsTab initialTab;
   final VoidCallback? onToggleTts;
+  final bool showTextAlignment;
+  final bool showPdfViewMode;
+  final String? activeFilePath;
 
   /// Shows the unified settings modal dialog.
   static Future<void> show(
     BuildContext context, {
     SettingsTab initialTab = SettingsTab.display,
     VoidCallback? onToggleTts,
+    bool showTextAlignment = true,
+    bool showPdfViewMode = false,
+    String? activeFilePath,
   }) {
     return showDialog<void>(
       context: context,
       barrierColor: Colors.black.withValues(alpha: 0.35),
-      builder: (context) =>
-          SettingsModal(initialTab: initialTab, onToggleTts: onToggleTts),
+      builder: (context) => SettingsModal(
+        initialTab: initialTab,
+        onToggleTts: onToggleTts,
+        showTextAlignment: showTextAlignment,
+        showPdfViewMode: showPdfViewMode,
+        activeFilePath: activeFilePath,
+      ),
     );
   }
 
@@ -354,6 +368,74 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
         ),
         const SizedBox(height: Spacing.lg),
 
+        if (widget.showPdfViewMode) ...[
+          _buildSectionHeader(theme, 'PDF VIEW'),
+          const SizedBox(height: Spacing.xs),
+          SegmentedButton<PdfViewMode>(
+            showSelectedIcon: false,
+            segments: [
+              ButtonSegment<PdfViewMode>(
+                value: PdfViewMode.originalLayout,
+                label: _buildSegmentLabel('Original'),
+                icon: const PhosphorIcon(
+                  PhosphorIconsLight.filePdf,
+                  size: 16,
+                ),
+              ),
+              ButtonSegment<PdfViewMode>(
+                value: PdfViewMode.textReflow,
+                label: _buildSegmentLabel('Text Reflow'),
+                icon: const PhosphorIcon(
+                  PhosphorIconsLight.article,
+                  size: 16,
+                ),
+              ),
+            ],
+            selected: {
+              settings.effectivePdfViewModeFor(
+                widget.activeFilePath ?? 'document.pdf',
+              ),
+            },
+            onSelectionChanged: (newSelection) {
+              settingsNotifier.setPdfViewMode(newSelection.first);
+            },
+            style: _segmentedButtonStyle(theme),
+          ),
+          const SizedBox(height: Spacing.lg),
+        ],
+
+        if (widget.showTextAlignment) ...[
+          _buildSectionHeader(theme, 'TEXT ALIGNMENT'),
+          const SizedBox(height: Spacing.xs),
+          SegmentedButton<ReaderTextAlignment>(
+            showSelectedIcon: false,
+            segments: [
+              ButtonSegment<ReaderTextAlignment>(
+                value: ReaderTextAlignment.left,
+                label: _buildSegmentLabel('Left'),
+                icon: const PhosphorIcon(
+                  PhosphorIconsLight.textAlignLeft,
+                  size: 16,
+                ),
+              ),
+              ButtonSegment<ReaderTextAlignment>(
+                value: ReaderTextAlignment.justify,
+                label: _buildSegmentLabel('Justify'),
+                icon: const PhosphorIcon(
+                  PhosphorIconsLight.textAlignJustify,
+                  size: 16,
+                ),
+              ),
+            ],
+            selected: {settings.textAlignment},
+            onSelectionChanged: (newSelection) {
+              settingsNotifier.setTextAlignment(newSelection.first);
+            },
+            style: _segmentedButtonStyle(theme),
+          ),
+          const SizedBox(height: Spacing.lg),
+        ],
+
         _buildSectionHeader(theme, 'TYPEFACE'),
         const SizedBox(height: Spacing.xs),
         SegmentedButton<String>(
@@ -389,8 +471,12 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
             border: Border.all(color: theme.borderSubtle),
           ),
           child: Text(
-            'The quick brown fox jumps over the lazy dog.',
-            textAlign: TextAlign.center,
+            widget.showTextAlignment
+                ? 'The quick brown fox jumps over the lazy dog while moonlight drifts across quiet pages.'
+                : 'The quick brown fox jumps over the lazy dog.',
+            textAlign: widget.showTextAlignment
+                ? settings.textAlignment.toFlutterTextAlign()
+                : TextAlign.center,
             style: TextStyle(
               fontFamily: settings.fontFamily,
               fontSize: settings.fontSize,

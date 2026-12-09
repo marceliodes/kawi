@@ -823,5 +823,41 @@ void main() {
         expect(painter0.height + 16.0, lessThanOrEqualTo(220.0));
       }
     });
+
+    test('paginate with TextAlign.justify preserves chunk slicing and anchor resolution', () {
+      final nodes = [
+        const HeadingNode(1, [TextSegment('Chapter One')]),
+        ParagraphNode([
+          TextSegment(
+            List.generate(
+              40,
+              (i) => 'word$i',
+            ).join(' '),
+          ),
+        ]),
+        const ParagraphNode(
+          [TextSegment('const x = 42;')],
+          isCodeBlock: true,
+        ),
+      ];
+
+      final pages = ChapterPaginator.paginate(
+        nodes: nodes,
+        maxWidth: 300.0,
+        maxHeight: 260.0,
+        textStyle: const TextStyle(fontSize: 16.0, height: 1.5),
+        paragraphSpacing: 16.0,
+        textAlign: TextAlign.justify,
+      );
+
+      expect(pages, isNotEmpty);
+      final pageForLastCode = ChapterPaginator.findPageForAnchor(
+        pages: pages,
+        paragraphIndex: 2,
+        charOffset: 0,
+      );
+      expect(pageForLastCode, greaterThanOrEqualTo(0));
+      expect(pageForLastCode, lessThan(pages.length));
+    });
   });
 }

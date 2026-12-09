@@ -93,9 +93,13 @@ class AudioPlaybackService {
   VoidCallback? _onExternalStop;
   VoidCallback? _onExternalNext;
   VoidCallback? _onExternalPrevious;
+  bool Function()? _shouldGracefullyPauseNow;
+  void Function(int nextSentenceIndex)? _onGracefulPauseCompleted;
   StreamSubscription<void>? _playerCompleteSubscription;
   bool _isAudioPlaying = false;
   bool _isWaitingForAudio = false;
+  bool _pauseAfterCurrentSentence = false;
+  bool _pausedAtSentenceBoundary = false;
   int? _activePlayingIndex;
   int _awaitingSentenceIndex = 0;
   int _activePlayToken = 0;
@@ -123,6 +127,31 @@ class AudioPlaybackService {
     _onExternalStop = onStop;
     _onExternalNext = onNext;
     _onExternalPrevious = onPrevious;
+  }
+
+  /// Binds sleep-timer callbacks for graceful sentence-boundary pausing.
+  void bindSleepTimerCallbacks({
+    bool Function()? shouldGracefullyPauseNow,
+    void Function(int nextSentenceIndex)? onGracefulPauseCompleted,
+  }) {
+    _shouldGracefullyPauseNow = shouldGracefullyPauseNow;
+    _onGracefulPauseCompleted = onGracefulPauseCompleted;
+  }
+
+  /// Requests playback to pause cleanly as soon as the current sentence ends.
+  void requestPauseAfterCurrentSentence() {
+    if (!_isAudioPlaying) {
+      if (currentState.isPlaying || _isWaitingForAudio) {
+        _completeGracefulPauseAtSentence(_awaitingSentenceIndex);
+      }
+      return;
+    }
+    _pauseAfterCurrentSentence = true;
+  }
+
+  /// Cancels a pending sentence-boundary pause (e.g., when extending timer).
+  void cancelPauseAfterCurrentSentence() {
+    _pauseAfterCurrentSentence = false;
   }
 
   void _syncMediaSessionState() {
@@ -461,6 +490,10 @@ class AudioPlaybackService {
   }
 
   Future<void> _startPlayingChunk(_ReadyAudioChunk chunk) async {
+    if (_pauseAfterCurrentSentence || (_shouldGracefullyPauseNow?.call() ?? false)) {
+      _completeGracefulPauseAtSentence(chunk.sentenceIndex);
+      return;
+    }
     final token = ++_activePlayToken;
     final gen = _playbackGeneration;
 
@@ -555,6 +588,7 @@ class AudioPlaybackService {
 
     if (currentState.totalSentences > 0 &&
         nextIndex >= currentState.totalSentences) {
+      _pauseAfterCurrentSentence = false;
       _activePlayingIndex = null;
       _isWaitingForAudio = false;
       stateNotifier.value = currentState.copyWith(
@@ -566,6 +600,14 @@ class AudioPlaybackService {
           generation: _playbackGeneration,
         ),
       );
+      return;
+    }
+
+    final shouldGracefullyPause =
+        _pauseAfterCurrentSentence ||
+        (_shouldGracefullyPauseNow?.call() ?? false);
+    if (shouldGracefullyPause) {
+      _completeGracefulPauseAtSentence(nextIndex);
       return;
     }
 
@@ -598,6 +640,43 @@ class AudioPlaybackService {
     }
   }
 
+  void _completeGracefulPauseAtSentence(int targetSentenceIndex) {
+    final total = currentState.totalSentences;
+    final clampedIndex = total > 0
+        ? targetSentenceIndex.clamp(0, total - 1)
+        : targetSentenceIndex;
+    final cachedNext = _prebufferedQueue[clampedIndex];
+
+    _pauseAfterCurrentSentence = false;
+    _pausedAtSentenceBoundary = true;
+    _mediaSessionBridge.clearTransientInterruption();
+    unawaited(_mediaSessionBridge.releaseAudioSession());
+    _bumpGenerationAndCleanupTempFiles();
+    _awaitingSentenceIndex = clampedIndex;
+    try {
+      _audioPlayer.stop();
+    } catch (_) {}
+
+    final s = currentState;
+    stateNotifier.value = s.copyWith(
+      playbackState: TtsPlaybackState.paused,
+      currentSentenceIndex: clampedIndex,
+      currentSentenceText:
+          (cachedNext != null && cachedNext.sentenceText.isNotEmpty)
+          ? cachedNext.sentenceText
+          : s.currentSentenceText,
+      currentSentenceStartAnchor:
+          cachedNext?.startAnchor ?? s.currentSentenceStartAnchor,
+      currentSentenceEndAnchor:
+          cachedNext?.endAnchor ?? s.currentSentenceEndAnchor,
+    );
+
+    _sendCommand(
+      PauseAtSentenceCommand(clampedIndex, generation: _playbackGeneration),
+    );
+    _onGracefulPauseCompleted?.call(clampedIndex);
+  }
+
   /// Sets the active voice model and informs the isolate.
   void setActiveVoice(
     TtsVoiceModel? voice, {
@@ -625,6 +704,8 @@ class AudioPlaybackService {
 
   /// Loads text into the worker queue, replacing soft line breaks within paragraphs.
   void loadText(String text, {int startSentenceIndex = 0}) {
+    _pauseAfterCurrentSentence = false;
+    _pausedAtSentenceBoundary = false;
     _bumpGenerationAndCleanupTempFiles();
     _awaitingSentenceIndex = startSentenceIndex;
     final normalized = TtsTextNormalizer.normalizeParagraphWhitespace(text);
@@ -642,6 +723,8 @@ class AudioPlaybackService {
 
   /// Loads pre-segmented anchor-aware chunks into the worker queue.
   void loadChunks(List<SentenceChunk> chunks, {int startSentenceIndex = 0}) {
+    _pauseAfterCurrentSentence = false;
+    _pausedAtSentenceBoundary = false;
     _bumpGenerationAndCleanupTempFiles();
     _awaitingSentenceIndex = startSentenceIndex;
     AppLogger.d(
@@ -686,16 +769,28 @@ class AudioPlaybackService {
     }
 
     unawaited(_mediaSessionBridge.prepareForPlayback());
+    _mediaSessionBridge.clearTransientInterruption();
 
     if (currentState.isPaused) {
-      _isAudioPlaying = true;
-      stateNotifier.value = currentState.copyWith(
-        playbackState: TtsPlaybackState.playing,
-      );
-      try {
-        _audioPlayer.resume();
-      } catch (_) {}
+      if (_pausedAtSentenceBoundary) {
+        _pausedAtSentenceBoundary = false;
+        _isAudioPlaying = false;
+        _isWaitingForAudio = true;
+        _awaitingSentenceIndex = currentState.currentSentenceIndex;
+        stateNotifier.value = currentState.copyWith(
+          playbackState: TtsPlaybackState.playing,
+        );
+      } else {
+        _isAudioPlaying = true;
+        stateNotifier.value = currentState.copyWith(
+          playbackState: TtsPlaybackState.playing,
+        );
+        try {
+          _audioPlayer.resume();
+        } catch (_) {}
+      }
     } else if (!_isAudioPlaying) {
+      _pausedAtSentenceBoundary = false;
       _isWaitingForAudio = true;
       _awaitingSentenceIndex = currentState.currentSentenceIndex;
     }
@@ -705,6 +800,8 @@ class AudioPlaybackService {
 
   /// Pauses playback on the main thread and instructs the isolate.
   void pause() {
+    _pauseAfterCurrentSentence = false;
+    _pausedAtSentenceBoundary = false;
     _mediaSessionBridge.clearTransientInterruption();
     _isAudioPlaying = false;
     _isWaitingForAudio = false;
@@ -716,6 +813,8 @@ class AudioPlaybackService {
 
   /// Stops playback on the main thread and instructs the isolate.
   void stop() {
+    _pauseAfterCurrentSentence = false;
+    _pausedAtSentenceBoundary = false;
     _mediaSessionBridge.clearTransientInterruption();
     unawaited(_mediaSessionBridge.releaseAudioSession());
     _bumpGenerationAndCleanupTempFiles();
@@ -728,6 +827,8 @@ class AudioPlaybackService {
 
   /// Advances to the next sentence chunk.
   void nextSentence() {
+    _pauseAfterCurrentSentence = false;
+    _pausedAtSentenceBoundary = false;
     _bumpGenerationAndCleanupTempFiles();
     final target = (currentState.currentSentenceIndex + 1).clamp(
       0,
@@ -745,6 +846,8 @@ class AudioPlaybackService {
 
   /// Rewinds to the previous sentence chunk.
   void previousSentence() {
+    _pauseAfterCurrentSentence = false;
+    _pausedAtSentenceBoundary = false;
     _bumpGenerationAndCleanupTempFiles();
     final target = (currentState.currentSentenceIndex - 1).clamp(
       0,
@@ -762,6 +865,8 @@ class AudioPlaybackService {
 
   /// Seeks to a specific sentence chunk by index.
   void seekSentence(int sentenceIndex) {
+    _pauseAfterCurrentSentence = false;
+    _pausedAtSentenceBoundary = false;
     _bumpGenerationAndCleanupTempFiles();
     _awaitingSentenceIndex = sentenceIndex;
     if (currentState.isPlaying) {
@@ -799,6 +904,10 @@ class AudioPlaybackService {
 
   /// Cleans up player resources and isolates.
   void dispose() {
+    _pauseAfterCurrentSentence = false;
+    _pausedAtSentenceBoundary = false;
+    _shouldGracefullyPauseNow = null;
+    _onGracefulPauseCompleted = null;
     _initFuture = null;
     _isInitialized = false;
     _isAudioPlaying = false;

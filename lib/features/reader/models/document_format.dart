@@ -21,6 +21,12 @@ abstract final class DocumentFormat {
     'cbz',
     'xps',
   ];
+  static const List<String> textSearchableExtensions = [
+    ...reflowableExtensions,
+    'pdf',
+    'mobi',
+    'xps',
+  ];
   static const List<String> supportedExtensions = [
     ...reflowableExtensions,
     ...fixedLayoutExtensions,
@@ -71,6 +77,9 @@ abstract final class DocumentFormat {
 
   static bool isMuPdfBacked(String formatOrPath) =>
       isFixedLayout(formatOrPath);
+
+  static bool isTextSearchable(String formatOrPath) =>
+      textSearchableExtensions.contains(normalize(formatOrPath));
 
   static bool isSupported(String formatOrPath) =>
       supportedExtensions.contains(normalize(formatOrPath));
