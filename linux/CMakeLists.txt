@@ -176,7 +176,7 @@ install(CODE "
   if(EXISTS \"\${BUNDLE_LIB_DIR}\")
     execute_process(COMMAND \${CMAKE_COMMAND} -E create_symlink \"\${BUNDLE_LIB_DIR}\" \"${CMAKE_BINARY_DIR}/intermediates_do_not_run/lib\")
     execute_process(COMMAND \${CMAKE_COMMAND} -E create_symlink \"\${BUNDLE_LIB_DIR}\" \"${CMAKE_BINARY_DIR}/lib\")
-    execute_process(COMMAND \${CMAKE_COMMAND} -E create_symlink \"\${BUNDLE_LIB_DIR}\" \"\${CMAKE_INSTALL_PREFIX}/data/lib\")
+    execute_process(COMMAND \${CMAKE_COMMAND} -E create_symlink \"../lib\" \"\${CMAKE_INSTALL_PREFIX}/data/lib\")
   endif()
 " COMPONENT Runtime)
 
