@@ -120,8 +120,30 @@ jobs:
         run: |
           mkdir -p dist
           PKG_DIR="kawi-${VERSION}-linux-x64"
-          rm -rf "/tmp/${PKG_DIR}"
-          cp -a build/linux/x64/release/bundle "/tmp/${PKG_DIR}"
+          PKG_ROOT="/tmp/${PKG_DIR}"
+          rm -rf "${PKG_ROOT}"
+          cp -a build/linux/x64/release/bundle "${PKG_ROOT}"
+
+          # Replace any absolute runner data/lib symlink with a relative symlink
+          if [ -L "${PKG_ROOT}/data/lib" ] || [ -e "${PKG_ROOT}/data/lib" ]; then
+            ln -sfn ../lib "${PKG_ROOT}/data/lib"
+          fi
+          test "$(readlink "${PKG_ROOT}/data/lib")" = "../lib"
+
+          # Strip build-only pkgconfig metadata
+          rm -rf "${PKG_ROOT}/lib/pkgconfig"
+
+          # Expose app icon and desktop entry in standard XDG paths
+          install -Dm644 \
+            "${PKG_ROOT}/data/flutter_assets/assets/images/id.web.marcelio.kawi-512.png" \
+            "${PKG_ROOT}/share/icons/hicolor/512x512/apps/kawi.png"
+          install -Dm644 linux/packaging/kawi.desktop \
+            "${PKG_ROOT}/share/applications/kawi.desktop"
+          desktop-file-validate "${PKG_ROOT}/share/applications/kawi.desktop"
+
+          # Bundle idempotent install/uninstall script at archive root
+          install -Dm755 linux/packaging/install.sh "${PKG_ROOT}/install.sh"
+
           tar -czf "dist/${PKG_DIR}.tar.gz" -C /tmp "${PKG_DIR}"
 
       - name: Package .AppImage

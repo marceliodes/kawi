@@ -37,6 +37,32 @@ Kawi is a distraction-free, cross-platform document reader designed for quiet fo
 | **Windows (x64)** | Active | CI-built `mupdf.dll` and portable `.zip` release; Inno Setup `.exe` installer deferred. |
 | **macOS (Universal)** | Deferred | Runner, `flutter_onnxruntime`, and FFI loader scaffolding present; CI builds and `.dmg` packaging deferred post-v0.9.0. |
 
+## Installation
+
+### Linux (`.tar.gz`)
+
+Extract the release archive and run the bundled installer script to install Kawi into `/opt/kawi`, symlink `/usr/local/bin/kawi`, and register the desktop entry and icon:
+
+```bash
+tar -xzf kawi-<version>-linux-x64.tar.gz
+cd kawi-<version>-linux-x64
+./install.sh
+```
+
+To uninstall later:
+
+```bash
+/opt/kawi/install.sh --uninstall
+```
+
+If you prefer a portable extract into a custom directory without the top-level `kawi-<version>-linux-x64/` folder:
+
+```bash
+mkdir -p ~/.local/opt/kawi
+tar -xzf kawi-<version>-linux-x64.tar.gz --strip-components=1 -C ~/.local/opt/kawi
+~/.local/opt/kawi/kawi
+```
+
 ## Building from Source
 
 ### Linux
