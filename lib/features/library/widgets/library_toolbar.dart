@@ -10,6 +10,8 @@ import '../providers/library_provider.dart';
 /// Responsive library header toolbar with section title, item count, search
 /// input (collapsible on `< 600px` viewports), sort selector, and contextual
 /// library actions.
+const double _kToolbarControlHeight = 36;
+
 class LibraryToolbar extends ConsumerStatefulWidget {
   const LibraryToolbar({
     super.key,
@@ -20,6 +22,15 @@ class LibraryToolbar extends ConsumerStatefulWidget {
     required this.onImportDocuments,
     required this.onOpenAddFromLibrary,
     required this.onOpenMarkCompleted,
+    this.isSelectionMode = false,
+    this.selectedCount = 0,
+    this.allSelected = false,
+    this.allSelectedCompleted = false,
+    this.onToggleSelectAll,
+    this.onAddToCollection,
+    this.onToggleMarkCompleted,
+    this.onDeleteSelected,
+    this.onCancelSelection,
   });
 
   final String title;
@@ -29,6 +40,15 @@ class LibraryToolbar extends ConsumerStatefulWidget {
   final VoidCallback onImportDocuments;
   final VoidCallback onOpenAddFromLibrary;
   final VoidCallback onOpenMarkCompleted;
+  final bool isSelectionMode;
+  final int selectedCount;
+  final bool allSelected;
+  final bool allSelectedCompleted;
+  final VoidCallback? onToggleSelectAll;
+  final VoidCallback? onAddToCollection;
+  final VoidCallback? onToggleMarkCompleted;
+  final VoidCallback? onDeleteSelected;
+  final VoidCallback? onCancelSelection;
 
   @override
   ConsumerState<LibraryToolbar> createState() => _LibraryToolbarState();
@@ -102,6 +122,21 @@ class _LibraryToolbarState extends ConsumerState<LibraryToolbar> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final isNarrow = constraints.maxWidth < 600;
+
+        if (widget.isSelectionMode) {
+          return _SelectionActionBar(
+            selectedCount: widget.selectedCount,
+            allSelected: widget.allSelected,
+            allSelectedCompleted: widget.allSelectedCompleted,
+            compact: isNarrow,
+            theme: theme,
+            onToggleSelectAll: widget.onToggleSelectAll,
+            onAddToCollection: widget.onAddToCollection,
+            onToggleMarkCompleted: widget.onToggleMarkCompleted,
+            onDeleteSelected: widget.onDeleteSelected,
+            onCancelSelection: widget.onCancelSelection,
+          );
+        }
 
         if (isNarrow) {
           return Column(
@@ -215,8 +250,11 @@ class _LibraryToolbarState extends ConsumerState<LibraryToolbar> {
       ),
       padding: EdgeInsets.symmetric(
         horizontal: compact ? Spacing.sm : Spacing.md,
-        vertical: Spacing.xs,
       ),
+      minimumSize: const Size(0, _kToolbarControlHeight),
+      fixedSize: const Size.fromHeight(_kToolbarControlHeight),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      visualDensity: VisualDensity.standard,
     );
 
     if (isShelf) {
@@ -546,6 +584,216 @@ class _SortMenuButton extends StatelessWidget {
                 color: theme.textMuted,
               ),
             ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SelectionActionBar extends StatelessWidget {
+  const _SelectionActionBar({
+    required this.selectedCount,
+    required this.allSelected,
+    required this.allSelectedCompleted,
+    required this.compact,
+    required this.theme,
+    required this.onToggleSelectAll,
+    required this.onAddToCollection,
+    required this.onToggleMarkCompleted,
+    required this.onDeleteSelected,
+    required this.onCancelSelection,
+  });
+
+  final int selectedCount;
+  final bool allSelected;
+  final bool allSelectedCompleted;
+  final bool compact;
+  final ReaderThemeData theme;
+  final VoidCallback? onToggleSelectAll;
+  final VoidCallback? onAddToCollection;
+  final VoidCallback? onToggleMarkCompleted;
+  final VoidCallback? onDeleteSelected;
+  final VoidCallback? onCancelSelection;
+
+  @override
+  Widget build(BuildContext context) {
+    final hasSelection = selectedCount > 0;
+    final canAddToCollection = hasSelection && onAddToCollection != null;
+    final canToggleComplete = hasSelection && onToggleMarkCompleted != null;
+    final canDelete = hasSelection && onDeleteSelected != null;
+
+    final pillShape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(Radii.sm),
+    );
+    final pillPadding = EdgeInsets.symmetric(
+      horizontal: compact ? Spacing.sm : Spacing.md,
+    );
+    const buttonMinSize = Size(0, _kToolbarControlHeight);
+    const buttonFixedSize = Size.fromHeight(_kToolbarControlHeight);
+
+    final secondaryBg = theme.isDark
+        ? const Color(0xFF2D2F34)
+        : theme.textPrimary.withValues(alpha: 0.08);
+    final secondaryDisabledBg = theme.isDark
+        ? const Color(0xFF23252A)
+        : theme.textPrimary.withValues(alpha: 0.04);
+    final secondaryFg = theme.isDark ? Colors.white : theme.textPrimary;
+    final secondaryBorderColor = theme.isDark
+        ? const Color(0xFF3F4249)
+        : theme.borderSubtle;
+    final secondaryDisabledBorderColor = theme.isDark
+        ? const Color(0xFF2F3238)
+        : theme.borderSubtle.withValues(alpha: 0.6);
+
+    final secondaryActionStyle =
+        FilledButton.styleFrom(
+          backgroundColor: secondaryBg,
+          foregroundColor: secondaryFg,
+          disabledBackgroundColor: secondaryDisabledBg,
+          disabledForegroundColor: theme.textMuted.withValues(alpha: 0.65),
+          elevation: 0,
+          shadowColor: Colors.transparent,
+          shape: pillShape,
+          padding: pillPadding,
+          minimumSize: buttonMinSize,
+          fixedSize: buttonFixedSize,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          visualDensity: VisualDensity.standard,
+        ).copyWith(
+          side: WidgetStateProperty.resolveWith((states) {
+            final color = states.contains(WidgetState.disabled)
+                ? secondaryDisabledBorderColor
+                : secondaryBorderColor;
+            return BorderSide(color: color);
+          }),
+          overlayColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.pressed)) {
+              return secondaryFg.withValues(alpha: 0.12);
+            }
+            if (states.contains(WidgetState.hovered) ||
+                states.contains(WidgetState.focused)) {
+              return secondaryFg.withValues(alpha: 0.07);
+            }
+            return null;
+          }),
+        );
+
+    return Container(
+      key: const Key('library_selection_bar'),
+      width: double.infinity,
+      constraints: const BoxConstraints(minHeight: _kToolbarControlHeight),
+      child: SizedBox(
+        width: double.infinity,
+        child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: Spacing.xs,
+          runSpacing: Spacing.xs,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  key: const Key('library_selection_cancel_button'),
+                  tooltip: 'Cancel selection',
+                  onPressed: onCancelSelection,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(
+                    width: _kToolbarControlHeight,
+                    height: _kToolbarControlHeight,
+                  ),
+                  style: IconButton.styleFrom(
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    visualDensity: VisualDensity.standard,
+                  ),
+                  icon: PhosphorIcon(
+                    PhosphorIconsLight.x,
+                    size: 18,
+                    color: theme.textPrimary,
+                  ),
+                ),
+                const SizedBox(width: Spacing.xxs),
+                Text(
+                  '$selectedCount selected',
+                  key: const Key('library_selection_count'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTypography.headline.copyWith(
+                    color: theme.textPrimary,
+                    fontSize: compact ? 15 : 17,
+                  ),
+                ),
+              ],
+            ),
+            Wrap(
+              spacing: Spacing.xs,
+              runSpacing: Spacing.xs,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                TextButton(
+                  key: const Key('library_select_all_button'),
+                  onPressed: onToggleSelectAll,
+                  style: TextButton.styleFrom(
+                    foregroundColor: const Color(0xFF3B82F6),
+                    shape: pillShape,
+                    padding: EdgeInsets.symmetric(
+                      horizontal: compact ? Spacing.xs : Spacing.sm,
+                    ),
+                    minimumSize: buttonMinSize,
+                    fixedSize: buttonFixedSize,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    visualDensity: VisualDensity.standard,
+                  ),
+                  child: Text(allSelected ? 'Deselect All' : 'Select All'),
+                ),
+                FilledButton.icon(
+                  key: const Key('library_batch_add_collection_button'),
+                  onPressed: canAddToCollection ? onAddToCollection : null,
+                  style: secondaryActionStyle,
+                  icon: const PhosphorIcon(
+                    PhosphorIconsLight.folderPlus,
+                    size: 16,
+                  ),
+                  label: const Text('Add to Collection'),
+                ),
+                FilledButton.icon(
+                  key: const Key('library_batch_mark_complete_button'),
+                  onPressed: canToggleComplete ? onToggleMarkCompleted : null,
+                  style: secondaryActionStyle,
+                  icon: const PhosphorIcon(
+                    PhosphorIconsLight.checkCircle,
+                    size: 16,
+                  ),
+                  label: Text(
+                    allSelectedCompleted ? 'Mark Incomplete' : 'Mark Complete',
+                  ),
+                ),
+                FilledButton.icon(
+                  key: const Key('library_batch_delete_button'),
+                  onPressed: canDelete ? onDeleteSelected : null,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFFEF4444),
+                    foregroundColor: Colors.white,
+                    disabledBackgroundColor: theme.borderSubtle,
+                    disabledForegroundColor: theme.textMuted,
+                    elevation: 0,
+                    shadowColor: Colors.transparent,
+                    shape: pillShape,
+                    padding: pillPadding,
+                    minimumSize: buttonMinSize,
+                    fixedSize: buttonFixedSize,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    visualDensity: VisualDensity.standard,
+                  ),
+                  icon: const PhosphorIcon(PhosphorIconsLight.trash, size: 16),
+                  label: const Text(
+                    'Delete',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
           ],
         ),
       ),

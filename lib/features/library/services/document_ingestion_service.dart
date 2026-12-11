@@ -479,4 +479,12 @@ class DocumentIngestionService {
       } catch (_) {}
     }
   }
+
+  /// Removes all [documents] and their associated database records, sandboxed
+  /// book copies, and cached cover files.
+  Future<void> deleteDocuments(Iterable<DocumentEntry> documents) async {
+    for (final doc in documents) {
+      await deleteDocument(doc);
+    }
+  }
 }

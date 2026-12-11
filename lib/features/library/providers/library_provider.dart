@@ -7,7 +7,7 @@ import '../services/document_ingestion_service.dart';
 
 const String librarySortSettingKey = 'library_sort_option';
 
-enum LibraryFilterCategory { all, reading, completed, shelf }
+enum LibraryFilterCategory { all, completed, shelf }
 
 enum LibrarySortOption {
   recentlyRead('Recently Read'),
@@ -32,9 +32,6 @@ class LibraryFilterState {
   final String? shelfName;
 
   static const all = LibraryFilterState(category: LibraryFilterCategory.all);
-  static const reading = LibraryFilterState(
-    category: LibraryFilterCategory.reading,
-  );
   static const completed = LibraryFilterState(
     category: LibraryFilterCategory.completed,
   );
@@ -88,7 +85,6 @@ final documentsStreamProvider = StreamProvider.autoDispose<List<DocumentEntry>>(
 
     return switch (filter.category) {
       LibraryFilterCategory.all => db.watchAllDocuments(),
-      LibraryFilterCategory.reading => db.watchCurrentlyReading(),
       LibraryFilterCategory.completed => db.watchCompleted(),
       LibraryFilterCategory.shelf => db.watchDocumentsInShelf(
         filter.shelfId ?? '',

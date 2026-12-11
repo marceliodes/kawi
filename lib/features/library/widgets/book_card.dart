@@ -27,6 +27,10 @@ class BookCard extends ConsumerStatefulWidget {
     this.onRemoveFromShelf,
     this.onDeleteFromLibrary,
     this.shelfName,
+    this.isSelectionMode = false,
+    this.isSelected = false,
+    this.onLongPressSelect,
+    this.onToggleSelect,
     super.key,
   });
 
@@ -35,6 +39,10 @@ class BookCard extends ConsumerStatefulWidget {
   final VoidCallback? onRemoveFromShelf;
   final VoidCallback? onDeleteFromLibrary;
   final String? shelfName;
+  final bool isSelectionMode;
+  final bool isSelected;
+  final VoidCallback? onLongPressSelect;
+  final VoidCallback? onToggleSelect;
 
   @override
   ConsumerState<BookCard> createState() => _BookCardState();
@@ -144,76 +152,146 @@ class _BookCardState extends ConsumerState<BookCard> {
     final hasMenuActions =
         widget.onRemoveFromShelf != null || widget.onDeleteFromLibrary != null;
 
-    return Material(
-      color: Colors.transparent,
-      borderRadius: BorderRadius.circular(Radii.md),
-      child: GestureDetector(
-        behavior: HitTestBehavior.translucent,
-        onLongPressStart: hasMenuActions
-            ? (details) {
-                HapticFeedback.mediumImpact();
-                _showContextMenu(context, details.globalPosition, theme);
-              }
-            : null,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(Radii.md),
-          hoverColor: theme.hoverOverlay,
-          onTap: widget.onTap,
-          onSecondaryTapUp: hasMenuActions
-              ? (details) =>
-                    _showContextMenu(context, details.globalPosition, theme)
-              : null,
-          child: Padding(
-            padding: const EdgeInsets.all(Spacing.xs),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Cover area with 2:3 aspect ratio
-                AspectRatio(
-                  aspectRatio: 2 / 3,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(Radii.sm),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.08),
-                          blurRadius: 6,
-                          offset: const Offset(0, 2),
+    void handleTap() {
+      if (widget.isSelectionMode) {
+        widget.onToggleSelect?.call();
+        return;
+      }
+      final isModifierPressed =
+          HardwareKeyboard.instance.isControlPressed ||
+          HardwareKeyboard.instance.isMetaPressed;
+      if (isModifierPressed && widget.onToggleSelect != null) {
+        widget.onToggleSelect!();
+        return;
+      }
+      widget.onTap?.call();
+    }
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 150),
+      decoration: BoxDecoration(
+        color: widget.isSelected
+            ? theme.accent.withValues(alpha: 0.08)
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(Radii.md),
+        border: Border.all(
+          color: widget.isSelected ? theme.accent : Colors.transparent,
+          width: 2,
+        ),
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(Radii.md),
+        child: GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onLongPressStart: widget.onLongPressSelect != null
+              ? (_) {
+                  HapticFeedback.mediumImpact();
+                  widget.onLongPressSelect!();
+                }
+              : (hasMenuActions
+                    ? (details) {
+                        HapticFeedback.mediumImpact();
+                        _showContextMenu(context, details.globalPosition, theme);
+                      }
+                    : null),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(Radii.md),
+            hoverColor: theme.hoverOverlay,
+            onTap: handleTap,
+            onSecondaryTapUp: !widget.isSelectionMode && hasMenuActions
+                ? (details) =>
+                      _showContextMenu(context, details.globalPosition, theme)
+                : null,
+            child: Padding(
+              padding: const EdgeInsets.all(Spacing.xs),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Cover area with 2:3 aspect ratio
+                  AspectRatio(
+                    aspectRatio: 2 / 3,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        DecoratedBox(
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(Radii.sm),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.08),
+                                blurRadius: 6,
+                                offset: const Offset(0, 2),
+                              ),
+                            ],
+                          ),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(Radii.sm),
+                            child: _inMemoryCoverBytes != null
+                                ? Image.memory(
+                                    _inMemoryCoverBytes!,
+                                    fit: BoxFit.cover,
+                                    errorBuilder: (context, error, stackTrace) {
+                                      return TypesetBookJacket(
+                                        title: document.title,
+                                        author: document.author,
+                                      );
+                                    },
+                                  )
+                                : (showCoverImage
+                                      ? Image.file(
+                                          File(document.coverPath!),
+                                          fit: BoxFit.cover,
+                                          errorBuilder:
+                                              (context, error, stackTrace) {
+                                                return TypesetBookJacket(
+                                                  title: document.title,
+                                                  author: document.author,
+                                                );
+                                              },
+                                        )
+                                      : TypesetBookJacket(
+                                          title: document.title,
+                                          author: document.author,
+                                        )),
+                          ),
                         ),
+                        if (widget.isSelectionMode)
+                          Positioned(
+                            top: Spacing.xs,
+                            right: Spacing.xs,
+                            child: Container(
+                              key: ValueKey(
+                                'book_card_checkbox_${document.id}',
+                              ),
+                              width: 24,
+                              height: 24,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: widget.isSelected
+                                    ? theme.accent
+                                    : Colors.black.withValues(alpha: 0.45),
+                                border: Border.all(
+                                  color: widget.isSelected
+                                      ? theme.accent
+                                      : Colors.white.withValues(alpha: 0.9),
+                                  width: 1.5,
+                                ),
+                              ),
+                              child: widget.isSelected
+                                  ? PhosphorIcon(
+                                      PhosphorIconsBold.check,
+                                      size: 14,
+                                      color: theme.isDark
+                                          ? Colors.black
+                                          : Colors.white,
+                                    )
+                                  : null,
+                            ),
+                          ),
                       ],
                     ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(Radii.sm),
-                      child: _inMemoryCoverBytes != null
-                          ? Image.memory(
-                              _inMemoryCoverBytes!,
-                              fit: BoxFit.cover,
-                              errorBuilder: (context, error, stackTrace) {
-                                return TypesetBookJacket(
-                                  title: document.title,
-                                  author: document.author,
-                                );
-                              },
-                            )
-                          : (showCoverImage
-                              ? Image.file(
-                                  File(document.coverPath!),
-                                  fit: BoxFit.cover,
-                                  errorBuilder:
-                                      (context, error, stackTrace) {
-                                    return TypesetBookJacket(
-                                      title: document.title,
-                                      author: document.author,
-                                    );
-                                  },
-                                )
-                              : TypesetBookJacket(
-                                  title: document.title,
-                                  author: document.author,
-                                )),
-                    ),
                   ),
-                ),
               const SizedBox(height: Spacing.xs),
               // Document title
               Text(
@@ -319,6 +397,7 @@ class _BookCardState extends ConsumerState<BookCard> {
             ],
           ),
         ),
+      ),
       ),
       ),
     );

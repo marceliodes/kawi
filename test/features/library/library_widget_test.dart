@@ -140,15 +140,7 @@ void main() {
       container.read(libraryFilterProvider).category,
       LibraryFilterCategory.all,
     );
-
-    // Tap "Currently Reading" in sidebar
-    await tester.tap(find.text('Currently Reading'));
-    await tester.pump(const Duration(milliseconds: 300));
-
-    expect(
-      container.read(libraryFilterProvider).category,
-      LibraryFilterCategory.reading,
-    );
+    expect(find.text('Currently Reading'), findsNothing);
 
     // Tap "Completed" in sidebar
     await tester.tap(find.text('Completed'));
@@ -157,6 +149,15 @@ void main() {
     expect(
       container.read(libraryFilterProvider).category,
       LibraryFilterCategory.completed,
+    );
+
+    // Tap "All Documents" in sidebar
+    await tester.tap(find.text('All Documents'));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(
+      container.read(libraryFilterProvider).category,
+      LibraryFilterCategory.all,
     );
   });
 
