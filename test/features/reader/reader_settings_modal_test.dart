@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -479,7 +480,7 @@ void main() {
           findsOneWidget,
         );
         expect(
-          find.text('Created by Marcelio Adivio'),
+          find.text('Created by Marcelio D. Adivio'),
           findsOneWidget,
         );
 
@@ -848,6 +849,108 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.text('PDF VIEW'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'isolates Display tab viewport with opaque RepaintBoundary, inner Material, and stable ScrollController on scroll + mouse hover',
+      (tester) async {
+        tester.view.physicalSize = const Size(1200, 620);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final themeData = ReaderThemeTokens.fromPreset(
+          ReaderThemePreset.gruvboxDark,
+        );
+        final container = ProviderContainer(
+          overrides: [databaseProvider.overrideWithValue(db)],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: ReaderTheme(
+              data: themeData,
+              child: const MaterialApp(
+                home: Scaffold(body: ReaderSettingsModal()),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // No BackdropFilter anywhere in the modal
+        expect(find.byType(BackdropFilter), findsNothing);
+
+        // Dialog uses opaque bgCard without M3 surface tint or saveLayer clipping
+        final dialog = tester.widget<Dialog>(find.byType(Dialog));
+        expect(dialog.backgroundColor, themeData.bgCard);
+        expect(dialog.surfaceTintColor, Colors.transparent);
+        expect(dialog.clipBehavior, isNot(Clip.antiAliasWithSaveLayer));
+
+        // Scrollable viewport is wrapped in a RepaintBoundary + opaque ColoredBox
+        final scrollFinder = find.byType(SingleChildScrollView);
+        expect(scrollFinder, findsOneWidget);
+        final scrollView = tester.widget<SingleChildScrollView>(scrollFinder);
+        expect(scrollView.clipBehavior, Clip.hardEdge);
+        expect(scrollView.controller, isNotNull);
+        final initialController = scrollView.controller!;
+
+        expect(
+          find.ancestor(
+            of: scrollFinder,
+            matching: find.byType(RepaintBoundary),
+          ),
+          findsWidgets,
+        );
+        final opaqueViewportBoxes = tester
+            .widgetList<ColoredBox>(
+              find.ancestor(
+                of: scrollFinder,
+                matching: find.byType(ColoredBox),
+              ),
+            )
+            .where((box) => box.color == themeData.bgCard && box.color.a == 1.0);
+        expect(opaqueViewportBoxes, isNotEmpty);
+
+        // Display tab content resolves Material inside SingleChildScrollView
+        // so hover ink highlights do not cross the viewport RepaintBoundary.
+        final innerMaterials = tester
+            .widgetList<Material>(
+              find.descendant(of: scrollFinder, matching: find.byType(Material)),
+            )
+            .where(
+              (m) =>
+                  m.color == themeData.bgCard &&
+                  m.surfaceTintColor == Colors.transparent,
+            );
+        expect(innerMaterials, isNotEmpty);
+
+        // Scroll Display tab down and sweep a mouse pointer over controls
+        expect(initialController.hasClients, isTrue);
+        expect(initialController.position.maxScrollExtent, greaterThan(0));
+        initialController.jumpTo(120);
+        await tester.pumpAndSettle();
+        expect(initialController.offset, closeTo(120, 0.5));
+
+        final gesture = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+        );
+        await gesture.addPointer(location: Offset.zero);
+        addTearDown(gesture.removePointer);
+
+        await gesture.moveTo(tester.getCenter(find.text('Font Size')));
+        await tester.pump();
+        await gesture.moveTo(tester.getCenter(find.text('Line Spacing')));
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        final afterScrollView = tester.widget<SingleChildScrollView>(
+          scrollFinder,
+        );
+        expect(afterScrollView.controller, same(initialController));
+        expect(initialController.offset, closeTo(120, 0.5));
       },
     );
   });

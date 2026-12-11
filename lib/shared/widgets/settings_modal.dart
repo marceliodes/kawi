@@ -112,6 +112,8 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
           },
           child: Dialog(
             backgroundColor: theme.bgCard,
+            surfaceTintColor: Colors.transparent,
+            clipBehavior: Clip.antiAlias,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(Radii.lg),
               side: BorderSide(color: theme.borderSubtle),
@@ -198,33 +200,44 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
                   const Divider(height: Spacing.sm),
 
                   Flexible(
-                    child: ScrollConfiguration(
-                      behavior: ScrollConfiguration.of(
-                        context,
-                      ).copyWith(scrollbars: false),
-                      child: SingleChildScrollView(
-                        controller: _scrollController,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: Spacing.lg,
-                          vertical: Spacing.sm,
-                        ),
-                        child: RepaintBoundary(
-                          child: switch (_selectedTab) {
-                            SettingsTab.display => _buildDisplayTab(
-                              theme: theme,
-                              settings: settings,
-                              settingsNotifier: settingsNotifier,
-                              activePreset: activePreset,
-                              presetNotifier: presetNotifier,
+                    child: RepaintBoundary(
+                      child: ColoredBox(
+                        color: theme.bgCard,
+                        child: ClipRect(
+                          child: ScrollConfiguration(
+                            behavior: ScrollConfiguration.of(
+                              context,
+                            ).copyWith(scrollbars: false),
+                            child: SingleChildScrollView(
+                              controller: _scrollController,
+                              child: Material(
+                                color: theme.bgCard,
+                                surfaceTintColor: Colors.transparent,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: Spacing.lg,
+                                    vertical: Spacing.sm,
+                                  ),
+                                  child: switch (_selectedTab) {
+                                    SettingsTab.display => _buildDisplayTab(
+                                      theme: theme,
+                                      settings: settings,
+                                      settingsNotifier: settingsNotifier,
+                                      activePreset: activePreset,
+                                      presetNotifier: presetNotifier,
+                                    ),
+                                    SettingsTab.audio => _buildAudioTab(
+                                      theme: theme,
+                                      settings: settings,
+                                      settingsNotifier: settingsNotifier,
+                                    ),
+                                    SettingsTab.data => const DataBackupTab(),
+                                    SettingsTab.about => const AboutTab(),
+                                  },
+                                ),
+                              ),
                             ),
-                            SettingsTab.audio => _buildAudioTab(
-                              theme: theme,
-                              settings: settings,
-                              settingsNotifier: settingsNotifier,
-                            ),
-                            SettingsTab.data => const DataBackupTab(),
-                            SettingsTab.about => const AboutTab(),
-                          },
+                          ),
                         ),
                       ),
                     ),
@@ -298,46 +311,50 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
           children: ReaderThemePreset.values.map((preset) {
             final presetTokens = ReaderThemeTokens.fromPreset(preset);
             final isSelected = preset == activePreset;
-            return InkWell(
-              onTap: () => presetNotifier.setPreset(preset),
-              borderRadius: BorderRadius.circular(Radii.sm),
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: Spacing.sm,
-                  vertical: Spacing.xs,
+            return Material(
+              color: presetTokens.bgCanvas,
+              surfaceTintColor: Colors.transparent,
+              clipBehavior: Clip.antiAlias,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(Radii.sm),
+                side: BorderSide(
+                  color: isSelected
+                      ? theme.accent
+                      : presetTokens.borderSubtle,
+                  width: isSelected ? 2 : 1,
                 ),
-                decoration: BoxDecoration(
-                  color: presetTokens.bgCanvas,
-                  borderRadius: BorderRadius.circular(Radii.sm),
-                  border: Border.all(
-                    color: isSelected
-                        ? theme.accent
-                        : presetTokens.borderSubtle,
-                    width: isSelected ? 2 : 1,
+              ),
+              child: InkWell(
+                onTap: () => presetNotifier.setPreset(preset),
+                borderRadius: BorderRadius.circular(Radii.sm),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: Spacing.sm,
+                    vertical: Spacing.xs,
                   ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 12,
-                      height: 12,
-                      decoration: BoxDecoration(
-                        color: presetTokens.accent,
-                        shape: BoxShape.circle,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 12,
+                        height: 12,
+                        decoration: BoxDecoration(
+                          color: presetTokens.accent,
+                          shape: BoxShape.circle,
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: Spacing.xs),
-                    Text(
-                      preset.displayName,
-                      style: AppTypography.micro.copyWith(
-                        color: presetTokens.textPrimary,
-                        fontWeight: isSelected
-                            ? FontWeight.w700
-                            : FontWeight.w500,
+                      const SizedBox(width: Spacing.xs),
+                      Text(
+                        preset.displayName,
+                        style: AppTypography.micro.copyWith(
+                          color: presetTokens.textPrimary,
+                          fontWeight: isSelected
+                              ? FontWeight.w700
+                              : FontWeight.w500,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             );

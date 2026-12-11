@@ -208,4 +208,4 @@ The compiled APK is output to `build/app/outputs/flutter-apk/app-release.apk`.
 - **License:** [GNU Affero General Public License v3.0 (GNU AGPLv3)](LICENSE)
 - **Credits:** [Third-Party Attributions](CREDITS.md)
 - **Website:** [https://kawi.marcelio.web.id](https://kawi.marcelio.web.id)
-- **Author:** Marcelio Adivio
+- **Author:** Marcelio D. Adivio
