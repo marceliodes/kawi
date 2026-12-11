@@ -55,17 +55,6 @@ class SidebarWidget extends ConsumerWidget {
                     },
                   ),
                   _SidebarRow(
-                    icon: PhosphorIconsLight.bookOpen,
-                    label: 'Currently Reading',
-                    isSelected:
-                        activeFilter.category == LibraryFilterCategory.reading,
-                    onTap: () {
-                      ref
-                          .read(libraryFilterProvider.notifier)
-                          .setFilter(LibraryFilterState.reading);
-                    },
-                  ),
-                  _SidebarRow(
                     icon: PhosphorIconsLight.checkCircle,
                     label: 'Completed',
                     isSelected:

@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:clock/clock.dart';
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -161,9 +163,78 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
   DateTime _lastTrackpadPageTurnTime = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _lastOverscrollNavTime = DateTime.fromMillisecondsSinceEpoch(0);
 
+  static const double minPdfZoomScale = 0.5;
+  static const double maxPdfZoomScale = 4.0;
+  static const double pdfZoomKeyboardStep = 0.25;
+
+  double _pdfZoomScale = 1.0;
+  double _pinchBaseZoomScale = 1.0;
+  bool _isTrackpadPinchActive = false;
+  double? _touchPinchStartDistance;
+  double _touchPinchBaseZoomScale = 1.0;
+  final Map<int, Offset> _activeTouchPointers = <int, Offset>{};
+  final ScrollController _pdfHorizontalScrollController = ScrollController();
+
+  double get pdfZoomScale => _pdfZoomScale;
+
+  bool get _isTwoFingerPinchActive => _activeTouchPointers.length >= 2;
+
+  bool get _isPdfOriginalLayoutActive {
+    if (_isEpub) return false;
+    if (DocumentFormat.normalize(widget.filePath) == 'cbz') return true;
+    return ref
+            .read(readerSettingsProvider)
+            .effectivePdfViewModeFor(widget.filePath) ==
+        PdfViewMode.originalLayout;
+  }
+
+  bool get _isZoomModifierPressed {
+    final kb = HardwareKeyboard.instance;
+    if (defaultTargetPlatform == TargetPlatform.macOS) {
+      return kb.isMetaPressed || kb.isControlPressed;
+    }
+    return kb.isControlPressed;
+  }
+
+  bool _shouldBlockPdfScroll() =>
+      _isPdfOriginalLayoutActive &&
+      (_isZoomModifierPressed ||
+          _isTwoFingerPinchActive ||
+          _isTrackpadPinchActive);
+
+  void setPdfZoomScale(double nextScale) {
+    if (!_isPdfOriginalLayoutActive) return;
+    final clamped = nextScale.clamp(minPdfZoomScale, maxPdfZoomScale);
+    if ((clamped - _pdfZoomScale).abs() < 0.0005) return;
+
+    final centerFrac = _captureHorizontalCenterRatio(
+      _pdfHorizontalScrollController,
+    );
+
+    setState(() {
+      _pdfZoomScale = clamped;
+    });
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _applyHorizontalCenterRatio(_pdfHorizontalScrollController, centerFrac);
+    });
+  }
+
+  void zoomInPdf() => setPdfZoomScale(_pdfZoomScale + pdfZoomKeyboardStep);
+
+  void zoomOutPdf() => setPdfZoomScale(_pdfZoomScale - pdfZoomKeyboardStep);
+
+  void resetPdfZoom() => setPdfZoomScale(1.0);
+
+  void togglePdfDoubleTapZoom() {
+    setPdfZoomScale(_pdfZoomScale > 1.05 ? 1.0 : 2.0);
+  }
+
   void _resetGestureLatch() {
     _isPanGestureActive = false;
     _isPanLatched = false;
+    _isTrackpadPinchActive = false;
     _isScrollLatched = false;
     _scrollLatchResetTimer?.cancel();
     _scrollLatchResetTimer = null;
@@ -1164,6 +1235,17 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
   @override
   void didUpdateWidget(covariant ReaderCanvas oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.filePath != oldWidget.filePath) {
+      _pdfZoomScale = 1.0;
+      _pinchBaseZoomScale = 1.0;
+      _isTrackpadPinchActive = false;
+      _touchPinchStartDistance = null;
+      _activeTouchPointers.clear();
+      if (_pdfHorizontalScrollController.hasClients &&
+          _pdfHorizontalScrollController.positions.length == 1) {
+        _pdfHorizontalScrollController.jumpTo(0.0);
+      }
+    }
     final oldListener =
         oldWidget.itemPositionsListener ?? _internalItemPositionsListener;
     final newListener =
@@ -1354,6 +1436,7 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
       _onPositionsChanged,
     );
     _epubPageController?.dispose();
+    _pdfHorizontalScrollController.dispose();
     _focusNode.dispose();
     super.dispose();
   }
@@ -2014,7 +2097,18 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
     return Listener(
       behavior: HitTestBehavior.translucent,
       onPointerSignal: (event) {
+        if (event is PointerScaleEvent && _isPdfOriginalLayoutActive) {
+          setPdfZoomScale(_pdfZoomScale * event.scale);
+          return;
+        }
         if (event is PointerScrollEvent) {
+          if (_isPdfOriginalLayoutActive && _isZoomModifierPressed) {
+            if (event.scrollDelta.dy != 0.0) {
+              final factor = math.exp(-event.scrollDelta.dy / 300.0);
+              setPdfZoomScale(_pdfZoomScale * factor);
+            }
+            return;
+          }
           if (!widget.settings.isPaginated && event.scrollDelta.dy != 0.0) {
             _onUserScrollStarted();
             _scheduleUserScrollEnded();
@@ -2022,7 +2116,9 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
               event.scrollDelta.dy.abs() > 1.0) {
             widget.onUserNavigated?.call();
           }
-          if (widget.settings.isPaginated && event.scrollDelta.dx != 0) {
+          if (widget.settings.isPaginated &&
+              event.scrollDelta.dx != 0 &&
+              (!_isPdfOriginalLayoutActive || _pdfZoomScale <= 1.01)) {
             _handleTrackpadDelta(event.scrollDelta.dx);
           }
         }
@@ -2030,9 +2126,19 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
       onPointerPanZoomStart: (_) {
         _isPanGestureActive = true;
         _isPanLatched = false;
+        _isTrackpadPinchActive = false;
         _accumulatedTrackpadDelta = 0.0;
+        _pinchBaseZoomScale = _pdfZoomScale;
       },
       onPointerPanZoomUpdate: (event) {
+        if (_isPdfOriginalLayoutActive && (event.scale - 1.0).abs() > 0.001) {
+          _isTrackpadPinchActive = true;
+          setPdfZoomScale(_pinchBaseZoomScale * event.scale);
+          return;
+        }
+        if (_isTrackpadPinchActive) {
+          return;
+        }
         if (!widget.settings.isPaginated) {
           if (event.panDelta.dy != 0.0) {
             _onUserScrollStarted();
@@ -2041,6 +2147,9 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
           return;
         }
         if (widget.settings.isPaginated) {
+          if (_isPdfOriginalLayoutActive && _pdfZoomScale > 1.01) {
+            return;
+          }
           final double delta;
           if (event.panDelta.dx.abs() >= event.panDelta.dy.abs()) {
             delta = -event.panDelta.dx;
@@ -2055,19 +2164,67 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
       onPointerPanZoomEnd: (_) {
         _isPanGestureActive = false;
         _isPanLatched = false;
+        _isTrackpadPinchActive = false;
         _accumulatedTrackpadDelta = 0.0;
       },
-      onPointerDown: (_) {
+      onPointerDown: (event) {
         _resetGestureLatch();
         _focusNode.requestFocus();
+        if (event.kind == PointerDeviceKind.touch) {
+          _activeTouchPointers[event.pointer] = event.position;
+          if (_activeTouchPointers.length == 2) {
+            final pts = _activeTouchPointers.values.toList(growable: false);
+            _touchPinchStartDistance = (pts[0] - pts[1]).distance;
+            _touchPinchBaseZoomScale = _pdfZoomScale;
+          } else {
+            _touchPinchStartDistance = null;
+          }
+        }
       },
-      onPointerUp: (_) {
+      onPointerUp: (event) {
         _resetGestureLatch();
+        if (_activeTouchPointers.remove(event.pointer) != null) {
+          if (_activeTouchPointers.length == 2) {
+            final pts = _activeTouchPointers.values.toList(growable: false);
+            _touchPinchStartDistance = (pts[0] - pts[1]).distance;
+            _touchPinchBaseZoomScale = _pdfZoomScale;
+          } else {
+            _touchPinchStartDistance = null;
+          }
+        }
       },
-      onPointerCancel: (_) {
+      onPointerCancel: (event) {
         _resetGestureLatch();
+        if (_activeTouchPointers.remove(event.pointer) != null) {
+          if (_activeTouchPointers.length == 2) {
+            final pts = _activeTouchPointers.values.toList(growable: false);
+            _touchPinchStartDistance = (pts[0] - pts[1]).distance;
+            _touchPinchBaseZoomScale = _pdfZoomScale;
+          } else {
+            _touchPinchStartDistance = null;
+          }
+        }
       },
       onPointerMove: (event) {
+        if (event.kind == PointerDeviceKind.touch &&
+            _activeTouchPointers.containsKey(event.pointer)) {
+          _activeTouchPointers[event.pointer] = event.position;
+          if (_isPdfOriginalLayoutActive && _activeTouchPointers.length == 2) {
+            final pts = _activeTouchPointers.values.toList(growable: false);
+            final dist = (pts[0] - pts[1]).distance;
+            if (_touchPinchStartDistance != null &&
+                _touchPinchStartDistance! > 1.0 &&
+                dist > 1.0) {
+              setPdfZoomScale(
+                _touchPinchBaseZoomScale * (dist / _touchPinchStartDistance!),
+              );
+              return;
+            } else if (dist > 1.0) {
+              _touchPinchStartDistance = dist;
+              _touchPinchBaseZoomScale = _pdfZoomScale;
+            }
+          }
+        }
         if (event.buttons != 0 || event.kind == PointerDeviceKind.touch) {
           if (!widget.settings.isPaginated) {
             _onUserScrollStarted();
@@ -2081,6 +2238,32 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
         focusNode: _focusNode,
         autofocus: true,
         onKeyEvent: (node, event) {
+          if (event is KeyDownEvent || event is KeyRepeatEvent) {
+            final isAlt = HardwareKeyboard.instance.isAltPressed;
+            final isControl =
+                HardwareKeyboard.instance.isControlPressed ||
+                HardwareKeyboard.instance.isMetaPressed;
+
+            // PDF Original Layout Zoom: Ctrl/Cmd + (= / +), (-), (0)
+            if (_isPdfOriginalLayoutActive && !isAlt && isControl) {
+              if (event.logicalKey == LogicalKeyboardKey.equal ||
+                  event.logicalKey == LogicalKeyboardKey.add ||
+                  event.logicalKey == LogicalKeyboardKey.numpadAdd) {
+                zoomInPdf();
+                return KeyEventResult.handled;
+              }
+              if (event.logicalKey == LogicalKeyboardKey.minus ||
+                  event.logicalKey == LogicalKeyboardKey.numpadSubtract) {
+                zoomOutPdf();
+                return KeyEventResult.handled;
+              }
+              if (event.logicalKey == LogicalKeyboardKey.digit0 ||
+                  event.logicalKey == LogicalKeyboardKey.numpad0) {
+                resetPdfZoom();
+                return KeyEventResult.handled;
+              }
+            }
+          }
           if (event is KeyDownEvent) {
             final isAlt = HardwareKeyboard.instance.isAltPressed;
             final isControl =
@@ -2714,8 +2897,41 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
 
   // --- PDF Native/Fixed-Layout Fallback View Builders ---
 
+  ({double scaledSheetWidth, double canvasWidth}) _computePdfSheetMetrics({
+    required double viewportWidth,
+    required double outerHorizontalPadding,
+    required bool isOriginalLayout,
+  }) {
+    final availableContentWidth =
+        (viewportWidth - outerHorizontalPadding * 2)
+            .clamp(200.0, double.infinity);
+    final baseSheetWidth = math.min(
+      widget.settings.contentMaxWidth,
+      availableContentWidth,
+    );
+    final effectiveZoom = isOriginalLayout ? _pdfZoomScale : 1.0;
+    final scaledSheetWidth = (baseSheetWidth * effectiveZoom)
+        .clamp(200.0, 4800.0);
+    final canvasWidth = math.max(
+      viewportWidth,
+      scaledSheetWidth + outerHorizontalPadding * 2,
+    );
+    return (
+      scaledSheetWidth: scaledSheetWidth,
+      canvasWidth: canvasWidth,
+    );
+  }
+
   Widget _buildContinuousView(ReaderThemeData theme) {
     final effectivePageCount = widget.pageCount > 0 ? widget.pageCount : 1;
+    final isOriginalLayout =
+        DocumentFormat.normalize(widget.filePath) == 'cbz' ||
+        ref.watch(
+          readerSettingsProvider.select(
+            (s) => s.effectivePdfViewModeFor(widget.filePath),
+          ),
+        ) ==
+        PdfViewMode.originalLayout;
 
     return ColoredBox(
       key: const ValueKey('pdf_continuous_backdrop'),
@@ -2727,15 +2943,23 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
           final outerHorizontalPadding = isCompact
               ? PdfPageLayoutMetrics.compactOuterHorizontalPadding
               : widget.settings.horizontalPadding;
+          final metrics = _computePdfSheetMetrics(
+            viewportWidth: constraints.maxWidth,
+            outerHorizontalPadding: outerHorizontalPadding,
+            isOriginalLayout: isOriginalLayout,
+          );
 
-          return ScrollablePositionedList.builder(
+          final list = ScrollablePositionedList.builder(
             itemScrollController: _effectiveItemScrollController,
             itemPositionsListener: _effectiveItemPositionsListener,
             initialScrollIndex: widget.initialPageIndex.clamp(
               0,
               effectivePageCount - 1,
             ),
-            physics: const AlwaysScrollableScrollPhysics(),
+            physics: _PdfZoomAwareScrollPhysics(
+              shouldBlockScroll: _shouldBlockPdfScroll,
+              parent: const AlwaysScrollableScrollPhysics(),
+            ),
             padding: EdgeInsets.only(
               left: outerHorizontalPadding,
               right: outerHorizontalPadding,
@@ -2747,40 +2971,64 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
               return RepaintBoundary(
                 key: ValueKey('page_$index'),
                 child: Center(
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: widget.settings.contentMaxWidth,
-                    ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        PdfPageSheet(
-                          key: ValueKey('pdf_page_sheet_$index'),
-                          theme: theme,
-                          isCompact: isCompact,
-                          child: _PageContentWidget(
-                            filePath: widget.filePath,
-                            pageIndex: index,
-                            settings: widget.settings,
-                            onPlayFromHere: widget.onPlayFromHere,
-                            isUserDesynced: widget.isUserDesyncedFromTts,
-                            onProgrammaticScroll: _setProgrammaticScroll,
+                  child: SizedBox(
+                    width: isOriginalLayout ? metrics.scaledSheetWidth : null,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: isOriginalLayout
+                            ? metrics.scaledSheetWidth
+                            : widget.settings.contentMaxWidth,
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          PdfPageSheet(
+                            key: ValueKey('pdf_page_sheet_$index'),
+                            theme: theme,
+                            isCompact: isCompact,
+                            child: _PageContentWidget(
+                              filePath: widget.filePath,
+                              pageIndex: index,
+                              settings: widget.settings,
+                              onPlayFromHere: widget.onPlayFromHere,
+                              isUserDesynced: widget.isUserDesyncedFromTts,
+                              onProgrammaticScroll: _setProgrammaticScroll,
+                            ),
                           ),
-                        ),
-                        PdfPageFooterDivider(
-                          key: ValueKey('pdf_page_divider_$index'),
-                          pageNumber: index + 1,
-                          pageCount: effectivePageCount,
-                          isLastPage: index == effectivePageCount - 1,
-                          theme: theme,
-                        ),
-                      ],
+                          PdfPageFooterDivider(
+                            key: ValueKey('pdf_page_divider_$index'),
+                            pageNumber: index + 1,
+                            pageCount: effectivePageCount,
+                            isLastPage: index == effectivePageCount - 1,
+                            theme: theme,
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
               );
             },
+          );
+
+          if (!isOriginalLayout) {
+            return list;
+          }
+
+          return SingleChildScrollView(
+            key: const ValueKey('pdf_continuous_horizontal_scroll'),
+            scrollDirection: Axis.horizontal,
+            controller: _pdfHorizontalScrollController,
+            physics: _PdfZoomAwareScrollPhysics(
+              shouldBlockScroll: _shouldBlockPdfScroll,
+              parent: const ClampingScrollPhysics(),
+            ),
+            child: SizedBox(
+              width: metrics.canvasWidth,
+              height: constraints.maxHeight,
+              child: list,
+            ),
           );
         },
       ),
@@ -2789,6 +3037,14 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
 
   Widget _buildPaginatedView(ReaderThemeData theme) {
     final effectivePageCount = widget.pageCount > 0 ? widget.pageCount : 1;
+    final isOriginalLayout =
+        DocumentFormat.normalize(widget.filePath) == 'cbz' ||
+        ref.watch(
+          readerSettingsProvider.select(
+            (s) => s.effectivePdfViewModeFor(widget.filePath),
+          ),
+        ) ==
+        PdfViewMode.originalLayout;
 
     return ColoredBox(
       key: const ValueKey('pdf_paginated_backdrop'),
@@ -2797,11 +3053,16 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
         children: [
           PageView.builder(
             controller: widget.pageController,
-            physics: const PageScrollPhysics(
-              parent: AlwaysScrollableScrollPhysics(
-                parent: ClampingScrollPhysics(),
-              ),
-            ),
+            physics: isOriginalLayout && _pdfZoomScale > 1.01
+                ? const NeverScrollableScrollPhysics()
+                : _PdfZoomAwareScrollPhysics(
+                    shouldBlockScroll: _shouldBlockPdfScroll,
+                    parent: const PageScrollPhysics(
+                      parent: AlwaysScrollableScrollPhysics(
+                        parent: ClampingScrollPhysics(),
+                      ),
+                    ),
+                  ),
             itemCount: effectivePageCount,
             onPageChanged: (index) {
               _focusNode.requestFocus();
@@ -2834,32 +3095,69 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
                                 bottomPadding)
                             .clamp(0.0, double.infinity);
 
-                    return SingleChildScrollView(
+                    if (!isOriginalLayout) {
+                      return SingleChildScrollView(
+                        padding: EdgeInsets.fromLTRB(
+                          outerHorizontalPadding,
+                          topPadding,
+                          outerHorizontalPadding,
+                          bottomPadding,
+                        ),
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            minHeight: minContentHeight,
+                          ),
+                          child: Center(
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxWidth: widget.settings.contentMaxWidth,
+                              ),
+                              child: PdfPageSheet(
+                                key: ValueKey(
+                                  'pdf_paginated_page_sheet_$index',
+                                ),
+                                theme: theme,
+                                isCompact: isCompact,
+                                child: _PageContentWidget(
+                                  filePath: widget.filePath,
+                                  pageIndex: index,
+                                  settings: widget.settings,
+                                  onPlayFromHere: widget.onPlayFromHere,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    }
+
+                    final metrics = _computePdfSheetMetrics(
+                      viewportWidth: viewportConstraints.maxWidth,
+                      outerHorizontalPadding: outerHorizontalPadding,
+                      isOriginalLayout: true,
+                    );
+
+                    return _PdfPaginatedPageViewport(
+                      zoomScale: _pdfZoomScale,
+                      canvasWidth: metrics.canvasWidth,
+                      scaledSheetWidth: metrics.scaledSheetWidth,
+                      minContentHeight: minContentHeight,
                       padding: EdgeInsets.fromLTRB(
                         outerHorizontalPadding,
                         topPadding,
                         outerHorizontalPadding,
                         bottomPadding,
                       ),
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(minHeight: minContentHeight),
-                        child: Center(
-                          child: ConstrainedBox(
-                            constraints: BoxConstraints(
-                              maxWidth: widget.settings.contentMaxWidth,
-                            ),
-                            child: PdfPageSheet(
-                              key: ValueKey('pdf_paginated_page_sheet_$index'),
-                              theme: theme,
-                              isCompact: isCompact,
-                              child: _PageContentWidget(
-                                filePath: widget.filePath,
-                                pageIndex: index,
-                                settings: widget.settings,
-                                onPlayFromHere: widget.onPlayFromHere,
-                              ),
-                            ),
-                          ),
+                      shouldBlockScroll: _shouldBlockPdfScroll,
+                      child: PdfPageSheet(
+                        key: ValueKey('pdf_paginated_page_sheet_$index'),
+                        theme: theme,
+                        isCompact: isCompact,
+                        child: _PageContentWidget(
+                          filePath: widget.filePath,
+                          pageIndex: index,
+                          settings: widget.settings,
+                          onPlayFromHere: widget.onPlayFromHere,
                         ),
                       ),
                     );
@@ -3135,6 +3433,9 @@ class _PageContentWidgetState extends ConsumerState<_PageContentWidget> {
                 onRequestFocus: () => context
                     .findAncestorStateOfType<ReaderCanvasState>()
                     ?.requestFocus(),
+                onDoubleTapZoom: () => context
+                    .findAncestorStateOfType<ReaderCanvasState>()
+                    ?.togglePdfDoubleTapZoom(),
                 onToggleChrome: () => context
                     .findAncestorStateOfType<ReaderCanvasState>()
                     ?.widget
@@ -4572,5 +4873,159 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
     }
 
     return decoratedChild;
+  }
+}
+
+double _captureHorizontalCenterRatio(ScrollController controller) {
+  if (!controller.hasClients || controller.positions.length != 1) {
+    return 0.5;
+  }
+  final pos = controller.position;
+  final totalWidth = pos.maxScrollExtent + pos.viewportDimension;
+  if (totalWidth <= 0) {
+    return 0.5;
+  }
+  return ((pos.pixels + pos.viewportDimension * 0.5) / totalWidth)
+      .clamp(0.0, 1.0);
+}
+
+void _applyHorizontalCenterRatio(
+  ScrollController controller,
+  double centerFrac,
+) {
+  if (!controller.hasClients || controller.positions.length != 1) {
+    return;
+  }
+  final pos = controller.position;
+  final newMax = pos.maxScrollExtent;
+  if (newMax <= 0.0) {
+    if (pos.pixels != 0.0) {
+      controller.jumpTo(0.0);
+    }
+    return;
+  }
+  final totalWidth = newMax + pos.viewportDimension;
+  final target = (centerFrac * totalWidth - pos.viewportDimension * 0.5)
+      .clamp(0.0, newMax);
+  controller.jumpTo(target);
+}
+
+/// Scroll physics that suspends user-driven scrolling while a zoom modifier
+/// or multi-finger pinch is active so zoom inputs never scroll the page.
+class _PdfZoomAwareScrollPhysics extends ScrollPhysics {
+  const _PdfZoomAwareScrollPhysics({
+    required this.shouldBlockScroll,
+    super.parent,
+  });
+
+  final bool Function() shouldBlockScroll;
+
+  @override
+  _PdfZoomAwareScrollPhysics applyTo(ScrollPhysics? ancestor) {
+    return _PdfZoomAwareScrollPhysics(
+      shouldBlockScroll: shouldBlockScroll,
+      parent: buildParent(ancestor),
+    );
+  }
+
+  @override
+  bool shouldAcceptUserOffset(ScrollMetrics position) {
+    if (shouldBlockScroll()) {
+      return false;
+    }
+    return super.shouldAcceptUserOffset(position);
+  }
+}
+
+/// Two-axis scroll viewport for paginated PDF Original Layout pages that scales
+/// the page container and preserves horizontal centering across zoom updates.
+class _PdfPaginatedPageViewport extends StatefulWidget {
+  const _PdfPaginatedPageViewport({
+    required this.zoomScale,
+    required this.canvasWidth,
+    required this.scaledSheetWidth,
+    required this.minContentHeight,
+    required this.padding,
+    required this.shouldBlockScroll,
+    required this.child,
+  });
+
+  final double zoomScale;
+  final double canvasWidth;
+  final double scaledSheetWidth;
+  final double minContentHeight;
+  final EdgeInsets padding;
+  final bool Function() shouldBlockScroll;
+  final Widget child;
+
+  @override
+  State<_PdfPaginatedPageViewport> createState() =>
+      _PdfPaginatedPageViewportState();
+}
+
+class _PdfPaginatedPageViewportState extends State<_PdfPaginatedPageViewport> {
+  final ScrollController _horizontalController = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.zoomScale > 1.01) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _applyHorizontalCenterRatio(_horizontalController, 0.5);
+      });
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _PdfPaginatedPageViewport oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if ((widget.zoomScale - oldWidget.zoomScale).abs() >= 0.0005) {
+      final centerFrac = _captureHorizontalCenterRatio(_horizontalController);
+
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _applyHorizontalCenterRatio(_horizontalController, centerFrac);
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _horizontalController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      physics: _PdfZoomAwareScrollPhysics(
+        shouldBlockScroll: widget.shouldBlockScroll,
+        parent: const AlwaysScrollableScrollPhysics(),
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        controller: _horizontalController,
+        physics: _PdfZoomAwareScrollPhysics(
+          shouldBlockScroll: widget.shouldBlockScroll,
+          parent: const ClampingScrollPhysics(),
+        ),
+        child: SizedBox(
+          width: widget.canvasWidth,
+          child: Padding(
+            padding: widget.padding,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: widget.minContentHeight),
+              child: Center(
+                child: SizedBox(
+                  width: widget.scaledSheetWidth,
+                  child: widget.child,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }

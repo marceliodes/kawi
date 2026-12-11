@@ -290,6 +290,10 @@ class MuPdfBindings {
   )
   fzPixmapSamples;
 
+  int Function(Pointer<FzContext> ctx, Pointer<FzPixmap> pix)? fzPixmapStride;
+  int Function(Pointer<FzContext> ctx, Pointer<FzPixmap> pix)?
+  fzPixmapComponents;
+
   late final Pointer<FzContext> Function(Pointer<FzContext> ctx) cloneContext;
 
   late final int Function(
@@ -559,6 +563,24 @@ class MuPdfBindings {
         >(sym('kawi_pixmap_samples', 'fz_pixmap_samples'))
         .asFunction();
 
+    if (_dylib.providesSymbol('kawi_pixmap_stride') ||
+        _dylib.providesSymbol('fz_pixmap_stride')) {
+      fzPixmapStride = _dylib
+          .lookup<
+            NativeFunction<Int32 Function(Pointer<FzContext>, Pointer<FzPixmap>)>
+          >(sym('kawi_pixmap_stride', 'fz_pixmap_stride'))
+          .asFunction();
+    }
+
+    if (_dylib.providesSymbol('kawi_pixmap_components') ||
+        _dylib.providesSymbol('fz_pixmap_components')) {
+      fzPixmapComponents = _dylib
+          .lookup<
+            NativeFunction<Int32 Function(Pointer<FzContext>, Pointer<FzPixmap>)>
+          >(sym('kawi_pixmap_components', 'fz_pixmap_components'))
+          .asFunction();
+    }
+
     if (_dylib.providesSymbol('kawi_clone_context')) {
       cloneContext = _dylib
           .lookup<
@@ -708,6 +730,18 @@ class MuPdfBindings {
       calloc.free(versionPtr);
     }
   }
+
+  int pixmapStride(
+    Pointer<FzContext> ctx,
+    Pointer<FzPixmap> pix,
+    int fallbackStride,
+  ) => fzPixmapStride?.call(ctx, pix) ?? fallbackStride;
+
+  int pixmapComponents(
+    Pointer<FzContext> ctx,
+    Pointer<FzPixmap> pix,
+    int fallbackComponents,
+  ) => fzPixmapComponents?.call(ctx, pix) ?? fallbackComponents;
 
   void dropContext(Pointer<FzContext> ctx) {
     if (ctx != nullptr) {

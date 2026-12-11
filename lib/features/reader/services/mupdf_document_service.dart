@@ -295,7 +295,7 @@ class MuPdfDocumentService implements DocumentService {
           final ctm = calloc<FzMatrix>();
           try {
             FzMatrix.setIdentity(ctm);
-            // Default 72 DPI scale
+            // Default 72 DPI scale, alpha: 0 so MuPDF initializes to white paper.
             final cs = bindings.fzDeviceRgb(ctx);
             final pixmap = bindings.fzNewPixmapFromPageNumber(
               ctx,
@@ -303,21 +303,22 @@ class MuPdfDocumentService implements DocumentService {
               0,
               ctm.ref,
               cs,
-              1, // alpha channel
+              0,
             );
 
             if (pixmap != nullptr) {
               try {
                 coverWidth = bindings.fzPixmapWidth(ctx, pixmap);
                 coverHeight = bindings.fzPixmapHeight(ctx, pixmap);
-                final sampleBytesCount = coverWidth * coverHeight * 4;
-                final samplesPtr = bindings.fzPixmapSamples(ctx, pixmap);
-                if (samplesPtr != nullptr &&
-                    coverWidth > 0 &&
-                    coverHeight > 0) {
-                  coverRgba = Uint8List.fromList(
-                    samplesPtr.asTypedList(sampleBytesCount),
-                  );
+                final rgb = _extractRgbFromPixmap(
+                  bindings,
+                  ctx,
+                  pixmap,
+                  coverWidth,
+                  coverHeight,
+                );
+                if (rgb != null) {
+                  coverRgba = _rgbToOpaqueRgba(rgb);
                 }
               } finally {
                 bindings.fzDropPixmap(ctx, pixmap);
@@ -621,7 +622,7 @@ class MuPdfDocumentService implements DocumentService {
         pageIndex,
         ctm.ref,
         cs,
-        1,
+        0,
       );
       if (pixmap == nullptr) return null;
       final w = bindings.fzPixmapWidth(ctx, pixmap).toDouble();
@@ -720,8 +721,8 @@ class MuPdfDocumentService implements DocumentService {
 
   static const int _maxPageRasterDimPx = 2400;
 
-  /// Rasterizes a PDF page to an uncompressed 32-bit BMP using MuPDF's
-  /// 4-channel RGBA pixmap (`fzDeviceRgb` + `alpha: 1`).
+  /// Rasterizes a PDF page to an uncompressed 32-bit opaque BMP using
+  /// MuPDF's 3-channel RGB pixmap (`fzDeviceRgb` + `alpha: 0`, white paper).
   static Uint8List? _rasterizePageAsBmp(
     MuPdfBindings bindings,
     Pointer<FzContext> ctx,
@@ -742,7 +743,7 @@ class MuPdfDocumentService implements DocumentService {
         pageIndex,
         ctm.ref,
         cs,
-        1, // 4-channel RGBA (RGB + alpha) matching BmpEncoder.encodeRgba
+        0, // 3-channel RGB on opaque white background
       );
       if (pixmap == nullptr) return null;
 
@@ -769,28 +770,95 @@ class MuPdfDocumentService implements DocumentService {
           pageIndex,
           ctm.ref,
           cs,
-          1,
+          0,
         );
         if (pixmap == nullptr) return null;
       }
 
       final width = bindings.fzPixmapWidth(ctx, pixmap);
       final height = bindings.fzPixmapHeight(ctx, pixmap);
-      final samplesPtr = bindings.fzPixmapSamples(ctx, pixmap);
-      if (samplesPtr == nullptr || width <= 0 || height <= 0) {
+      final rgb = _extractRgbFromPixmap(bindings, ctx, pixmap, width, height);
+      if (rgb == null) {
         return null;
       }
-
-      final sampleBytesCount = width * height * 4;
-      final rgba = Uint8List.fromList(
-        samplesPtr.asTypedList(sampleBytesCount),
-      );
-      return BmpEncoder.encodeRgba(rgba, width, height);
+      return BmpEncoder.encodeRgb(rgb, width, height);
     } finally {
       if (pixmap != nullptr) {
         bindings.fzDropPixmap(ctx, pixmap);
       }
       calloc.free(ctm);
     }
+  }
+
+  /// Reads tightly packed RGB bytes from [pixmap], honoring `fz_pixmap_stride`
+  /// and `fz_pixmap_components` (compositing onto white if alpha is present).
+  static Uint8List? _extractRgbFromPixmap(
+    MuPdfBindings bindings,
+    Pointer<FzContext> ctx,
+    Pointer<FzPixmap> pixmap,
+    int width,
+    int height,
+  ) {
+    final samplesPtr = bindings.fzPixmapSamples(ctx, pixmap);
+    if (samplesPtr == nullptr || width <= 0 || height <= 0) {
+      return null;
+    }
+
+    final components = bindings.pixmapComponents(ctx, pixmap, 3);
+    final stride = bindings.pixmapStride(ctx, pixmap, width * components);
+    if (components < 3 || stride < width * components) {
+      return null;
+    }
+
+    final raw = samplesPtr.asTypedList(stride * height);
+    if (components == 3 && stride == width * 3) {
+      return Uint8List.fromList(raw);
+    }
+
+    final rgb = Uint8List(width * height * 3);
+    var outOffset = 0;
+    for (var y = 0; y < height; y++) {
+      final rowStart = y * stride;
+      for (var x = 0; x < width; x++) {
+        final src = rowStart + x * components;
+        if (components == 4) {
+          final a = raw[src + 3];
+          if (a == 255) {
+            rgb[outOffset++] = raw[src];
+            rgb[outOffset++] = raw[src + 1];
+            rgb[outOffset++] = raw[src + 2];
+          } else if (a == 0) {
+            rgb[outOffset++] = 255;
+            rgb[outOffset++] = 255;
+            rgb[outOffset++] = 255;
+          } else {
+            // MuPDF render pixmaps store premultiplied color samples.
+            final invA = 255 - a;
+            rgb[outOffset++] = (raw[src] + invA).clamp(0, 255);
+            rgb[outOffset++] = (raw[src + 1] + invA).clamp(0, 255);
+            rgb[outOffset++] = (raw[src + 2] + invA).clamp(0, 255);
+          }
+        } else {
+          rgb[outOffset++] = raw[src];
+          rgb[outOffset++] = raw[src + 1];
+          rgb[outOffset++] = raw[src + 2];
+        }
+      }
+    }
+    return rgb;
+  }
+
+  static Uint8List _rgbToOpaqueRgba(Uint8List rgb) {
+    final pixelCount = rgb.length ~/ 3;
+    final rgba = Uint8List(pixelCount * 4);
+    var src = 0;
+    var dst = 0;
+    for (var i = 0; i < pixelCount; i++) {
+      rgba[dst++] = rgb[src++];
+      rgba[dst++] = rgb[src++];
+      rgba[dst++] = rgb[src++];
+      rgba[dst++] = 255;
+    }
+    return rgba;
   }
 }

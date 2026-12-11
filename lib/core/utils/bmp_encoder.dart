@@ -1,8 +1,7 @@
 import 'dart:typed_data';
 
 abstract final class BmpEncoder {
-  /// Encodes raw RGBA bytes to an uncompressed 32-bit BMP file with top-down row order.
-  static Uint8List encodeRgba(Uint8List rgba, int width, int height) {
+  static Uint8List _allocateBmpBuffer(int width, int height) {
     final rowSize = width * 4;
     final pixelArraySize = rowSize * height;
     final fileSize = 54 + pixelArraySize;
@@ -29,13 +28,53 @@ abstract final class BmpEncoder {
     data.setUint32(46, 0, Endian.little); // Colors in color table
     data.setUint32(50, 0, Endian.little); // Important color count
 
-    final bytes = data.buffer.asUint8List();
+    return data.buffer.asUint8List();
+  }
+
+  /// Encodes tightly packed 3-channel RGB bytes to an opaque 32-bit BMP file
+  /// with top-down row order.
+  static Uint8List encodeRgb(Uint8List rgb, int width, int height) {
+    final bytes = _allocateBmpBuffer(width, height);
     var dest = 54;
-    for (var i = 0; i < rgba.length; i += 4) {
-      bytes[dest++] = rgba[i + 2]; // B
-      bytes[dest++] = rgba[i + 1]; // G
-      bytes[dest++] = rgba[i]; // R
-      bytes[dest++] = rgba[i + 3]; // A
+    final limit = width * height * 3;
+    for (var i = 0; i + 2 < limit && i + 2 < rgb.length; i += 3) {
+      bytes[dest++] = rgb[i + 2]; // B
+      bytes[dest++] = rgb[i + 1]; // G
+      bytes[dest++] = rgb[i]; // R
+      bytes[dest++] = 255; // Opaque A
+    }
+    return bytes;
+  }
+
+  /// Encodes raw RGBA bytes to an uncompressed 32-bit BMP file with top-down
+  /// row order, compositing any non-opaque pixels onto white paper so
+  /// BITMAPINFOHEADER decoders never drop alpha onto black.
+  static Uint8List encodeRgba(Uint8List rgba, int width, int height) {
+    final bytes = _allocateBmpBuffer(width, height);
+    var dest = 54;
+    final limit = width * height * 4;
+    for (var i = 0; i + 3 < limit && i + 3 < rgba.length; i += 4) {
+      final r = rgba[i];
+      final g = rgba[i + 1];
+      final b = rgba[i + 2];
+      final a = rgba[i + 3];
+      if (a == 255) {
+        bytes[dest++] = b;
+        bytes[dest++] = g;
+        bytes[dest++] = r;
+        bytes[dest++] = 255;
+      } else if (a == 0) {
+        bytes[dest++] = 255;
+        bytes[dest++] = 255;
+        bytes[dest++] = 255;
+        bytes[dest++] = 255;
+      } else {
+        final invA = 255 - a;
+        bytes[dest++] = (b * a + 255 * invA + 127) ~/ 255;
+        bytes[dest++] = (g * a + 255 * invA + 127) ~/ 255;
+        bytes[dest++] = (r * a + 255 * invA + 127) ~/ 255;
+        bytes[dest++] = 255;
+      }
     }
 
     return bytes;

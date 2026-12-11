@@ -199,7 +199,7 @@ class _AboutTabState extends ConsumerState<AboutTab> {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    'Created by Marcelio Adivio',
+                    'Created by Marcelio D. Adivio',
                     style: AppTypography.micro.copyWith(color: theme.textMuted),
                   ),
                 ],
@@ -567,7 +567,7 @@ class _LicenseAttributionsDialog extends StatelessWidget {
                           ),
                           const SizedBox(height: Spacing.xxs),
                           Text(
-                            'Copyright © 2026 Marcelio Adivio.\n'
+                            'Copyright © 2026 Marcelio D. Adivio.\n'
                             'Kawi is free software: you may redistribute and/or modify it under the terms of the GNU AGPLv3 as published by the Free Software Foundation.',
                             style: AppTypography.micro.copyWith(
                               color: theme.textMuted,
@@ -640,7 +640,7 @@ class _LicenseAttributionsDialog extends StatelessWidget {
                           applicationName: 'Kawi',
                           applicationVersion: appInfo.displayVersion,
                           applicationLegalese:
-                              'GNU AGPLv3 — Marcelio Adivio',
+                              'GNU AGPLv3 — Marcelio D. Adivio',
                           applicationIcon: Padding(
                             padding: const EdgeInsets.only(bottom: Spacing.xs),
                             child: ClipRRect(

@@ -60,16 +60,6 @@ class AppDatabase extends _$AppDatabase {
         .watch();
   }
 
-  Stream<List<DocumentEntry>> watchCurrentlyReading() {
-    return (select(documents)
-          ..where((t) => t.lastReadAt.isNotNull() & t.isCompleted.equals(false))
-          ..orderBy([
-            (t) =>
-                OrderingTerm(expression: t.lastReadAt, mode: OrderingMode.desc),
-          ]))
-        .watch();
-  }
-
   Stream<List<DocumentEntry>> watchCompleted() {
     return (select(documents)
           ..where((t) => t.isCompleted.equals(true))
@@ -179,6 +169,15 @@ class AppDatabase extends _$AppDatabase {
     });
   }
 
+  Future<void> markDocumentsAsIncomplete(Iterable<String> documentIds) async {
+    final ids = documentIds.toSet().toList(growable: false);
+    if (ids.isEmpty) return;
+
+    await (update(documents)..where((t) => t.id.isIn(ids))).write(
+      const DocumentsCompanion(isCompleted: Value(false)),
+    );
+  }
+
   Future<void> deleteDocumentById(String id) {
     return transaction(() async {
       await (delete(documentShelves)..where((t) => t.documentId.equals(id)))
@@ -216,6 +215,19 @@ class AppDatabase extends _$AppDatabase {
         shelfId: Value(shelfId),
       ),
     );
+  }
+
+  Future<void> addDocumentsToShelf(
+    Iterable<String> documentIds,
+    String shelfId,
+  ) async {
+    final ids = documentIds.toSet().toList(growable: false);
+    if (ids.isEmpty) return;
+    await transaction(() async {
+      for (final id in ids) {
+        await addDocumentToShelf(id, shelfId);
+      }
+    });
   }
 
   Future<void> removeDocumentFromShelf(String documentId, String shelfId) {

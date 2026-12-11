@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Kawi
+GenericName=Document Reader
+Comment=Local-first multi-format document reader with offline neural text-to-speech
+Exec=/usr/local/bin/kawi %U
+Icon=kawi
+Terminal=false
+Categories=Office;Viewer;Literature;
+MimeType=application/epub+zip;application/x-fictionbook+xml;text/markdown;text/plain;application/pdf;application/x-mobipocket-ebook;application/vnd.comicbook+zip;application/oxps;application/vnd.ms-xpsdocument;
+StartupNotify=true
+StartupWMClass=id.web.marcelio.kawi
+Keywords=ebook;epub;fb2;markdown;txt;pdf;mobi;cbz;xps;reader;tts;audiobook;
