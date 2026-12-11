@@ -24,10 +24,11 @@ class DocumentIngestionService {
   static final Set<String> _healingDocumentIds = {};
   static final Set<String> _healedMetadataDocumentIds = {};
 
-  /// Checks whether an uncompressed 24-bit or 32-bit BMP raster file contains only black (RGB: 0,0,0) pixels.
-  static bool isAllBlackBmp(Uint8List bytes) {
-    if (bytes.length < 54) return false;
-    if (bytes[0] != 0x42 || bytes[1] != 0x4D) return false;
+  static ({int pixelOffset, int bytesPerPixel, int numPixels})? _parseBmpHeader(
+    Uint8List bytes,
+  ) {
+    if (bytes.length < 54) return null;
+    if (bytes[0] != 0x42 || bytes[1] != 0x4D) return null;
 
     var pixelOffset =
         bytes[10] | (bytes[11] << 8) | (bytes[12] << 16) | (bytes[13] << 24);
@@ -36,17 +37,29 @@ class DocumentIngestionService {
     }
 
     final pixelBytesLength = bytes.length - pixelOffset;
-    if (pixelBytesLength <= 0) return false;
+    if (pixelBytesLength <= 0) return null;
 
     final bpp = bytes[28] | (bytes[29] << 8);
     final bytesPerPixel = (bpp == 24 || bpp == 32) ? (bpp ~/ 8) : 4;
 
     final numPixels = pixelBytesLength ~/ bytesPerPixel;
-    if (numPixels <= 0) return false;
+    if (numPixels <= 0) return null;
 
-    final step = (numPixels ~/ 50).clamp(1, numPixels);
-    for (var p = 0; p < numPixels; p += step) {
-      final offset = pixelOffset + p * bytesPerPixel;
+    return (
+      pixelOffset: pixelOffset,
+      bytesPerPixel: bytesPerPixel,
+      numPixels: numPixels,
+    );
+  }
+
+  /// Checks whether an uncompressed 24-bit or 32-bit BMP raster file contains only black (RGB: 0,0,0) pixels.
+  static bool isAllBlackBmp(Uint8List bytes) {
+    final header = _parseBmpHeader(bytes);
+    if (header == null) return false;
+
+    final step = (header.numPixels ~/ 50).clamp(1, header.numPixels);
+    for (var p = 0; p < header.numPixels; p += step) {
+      final offset = header.pixelOffset + p * header.bytesPerPixel;
       if (offset + 2 >= bytes.length) break;
       final b = bytes[offset];
       final g = bytes[offset + 1];
@@ -56,6 +69,23 @@ class DocumentIngestionService {
       }
     }
     return true;
+  }
+
+  /// Checks whether a 32-bit BMP contains transparent pixels (`alpha < 255`),
+  /// which identifies legacy MuPDF `alpha: 1` covers rendered on transparent black.
+  static bool hasTransparentBmpAlpha(Uint8List bytes) {
+    final header = _parseBmpHeader(bytes);
+    if (header == null || header.bytesPerPixel != 4) return false;
+
+    final step = (header.numPixels ~/ 200).clamp(1, header.numPixels);
+    for (var p = 0; p < header.numPixels; p += step) {
+      final offset = header.pixelOffset + p * 4;
+      if (offset + 3 >= bytes.length) break;
+      if (bytes[offset + 3] < 255) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// Detects image extension (.png, .jpg, .webp) from binary file magic bytes.
@@ -94,7 +124,9 @@ class DocumentIngestionService {
     required DocumentEntry document,
   }) => healDocumentCover(db: db, document: document);
 
-  /// Self-heals an embedded-cover document (`.epub`, `.fb2`).
+  /// Self-heals a document's cover by re-extracting an embedded cover image
+  /// (for `.epub`/`.fb2`) or re-rendering page 0 onto white paper (for fixed-layout
+  /// MuPDF formats such as `.pdf`/`.xps`/`.mobi`/`.cbz`).
   static Future<String?> healDocumentCover({
     required AppDatabase db,
     required DocumentEntry document,
@@ -105,10 +137,31 @@ class DocumentIngestionService {
       final docFile = File(document.filePath);
       if (!docFile.existsSync()) return null;
 
-      final coverBytes = await DocumentExtractor.extractCoverBytes(
-        document.filePath,
-      );
-      if (coverBytes == null || coverBytes.isEmpty) return null;
+      final fmt = document.normalizedFormat;
+      Uint8List? coverBytes;
+      String ext;
+
+      if (fmt == 'epub' || fmt == 'fb2') {
+        coverBytes = await DocumentExtractor.extractCoverBytes(
+          document.filePath,
+        );
+        if (coverBytes == null || coverBytes.isEmpty) return null;
+        ext = detectImageExtension(coverBytes);
+      } else if (DocumentFormat.isMuPdfBacked(fmt)) {
+        final metadata = await DocumentExtractor.extractMetadata(
+          document.filePath,
+          includeCover: true,
+        );
+        if (!metadata.hasCover) return null;
+        coverBytes = BmpEncoder.encodeRgba(
+          metadata.coverRgba!,
+          metadata.coverWidth!,
+          metadata.coverHeight!,
+        );
+        ext = '.bmp';
+      } else {
+        return null;
+      }
 
       final appDocDir = await getKawiDataDirectory();
       final coversDir = Directory(p.join(appDocDir.path, 'kawi', 'covers'));
@@ -116,10 +169,7 @@ class DocumentIngestionService {
         await coversDir.create(recursive: true);
       }
 
-      final ext = detectImageExtension(coverBytes);
       final newCoverFile = File(p.join(coversDir.path, '${document.id}$ext'));
-      await newCoverFile.writeAsBytes(coverBytes);
-
       if (document.coverPath != null) {
         try {
           final oldFile = File(document.coverPath!);
@@ -129,6 +179,7 @@ class DocumentIngestionService {
           }
         } catch (_) {}
       }
+      await newCoverFile.writeAsBytes(coverBytes);
       await FileImage(newCoverFile).evict();
 
       await db.updateDocumentCover(document.id, newCoverFile.path);
@@ -140,31 +191,38 @@ class DocumentIngestionService {
     }
   }
 
-  /// Self-heals all embedded-cover books (`.epub`, `.fb2`) in the database
-  /// whose cover is missing or all-black.
+  /// Self-heals embedded-cover books (`.epub`, `.fb2`) and MuPDF-backed books
+  /// (`.pdf`, `.xps`, `.mobi`, `.cbz`) in the database whose cover is missing,
+  /// all-black, or a legacy transparent-alpha BMP.
   Future<void> selfHealLibraryCovers() async {
     try {
       final docs = await _database.select(_database.documents).get();
       for (final doc in docs) {
         final fmt = doc.normalizedFormat;
-        if ((fmt == 'epub' || fmt == 'fb2') && File(doc.filePath).existsSync()) {
-          final hasCover =
-              doc.coverPath != null && File(doc.coverPath!).existsSync();
-          bool isBlack = false;
-          if (hasCover) {
-            final isBmp = doc.coverPath!.toLowerCase().endsWith('.bmp');
-            if (isBmp) {
-              isBlack = true;
-            } else {
-              try {
-                final bytes = await File(doc.coverPath!).readAsBytes();
-                isBlack = isAllBlackBmp(bytes);
-              } catch (_) {}
-            }
+        final isEmbeddedCover = fmt == 'epub' || fmt == 'fb2';
+        final isFixedLayout = DocumentFormat.isMuPdfBacked(fmt);
+        if ((!isEmbeddedCover && !isFixedLayout) ||
+            !File(doc.filePath).existsSync()) {
+          continue;
+        }
+
+        final hasCover =
+            doc.coverPath != null && File(doc.coverPath!).existsSync();
+        bool needsHeal = !hasCover;
+        if (hasCover) {
+          final isBmp = doc.coverPath!.toLowerCase().endsWith('.bmp');
+          if (isEmbeddedCover && isBmp) {
+            needsHeal = true;
+          } else if (isBmp) {
+            try {
+              final bytes = await File(doc.coverPath!).readAsBytes();
+              needsHeal =
+                  isAllBlackBmp(bytes) || hasTransparentBmpAlpha(bytes);
+            } catch (_) {}
           }
-          if (!hasCover || isBlack) {
-            await healDocumentCover(db: _database, document: doc);
-          }
+        }
+        if (needsHeal) {
+          await healDocumentCover(db: _database, document: doc);
         }
       }
     } catch (_) {}

@@ -101,6 +101,21 @@ class ReaderLastPageIntent extends Intent {
   const ReaderLastPageIntent();
 }
 
+/// Intent to zoom in on a fixed-layout Original Layout PDF page.
+class PdfZoomInIntent extends Intent {
+  const PdfZoomInIntent();
+}
+
+/// Intent to zoom out on a fixed-layout Original Layout PDF page.
+class PdfZoomOutIntent extends Intent {
+  const PdfZoomOutIntent();
+}
+
+/// Intent to reset PDF zoom to 100%.
+class PdfZoomResetIntent extends Intent {
+  const PdfZoomResetIntent();
+}
+
 class ReaderScreen extends ConsumerStatefulWidget {
   const ReaderScreen({super.key, required this.document});
 
@@ -1658,6 +1673,40 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           const ReaderFirstPageIntent(),
       const SingleActivator(LogicalKeyboardKey.end):
           const ReaderLastPageIntent(),
+
+      // PDF Original Layout Zoom: Ctrl/Cmd + (= / +), (-), (0)
+      const SingleActivator(LogicalKeyboardKey.equal, control: true):
+          const PdfZoomInIntent(),
+      const SingleActivator(LogicalKeyboardKey.equal, control: true, shift: true):
+          const PdfZoomInIntent(),
+      const SingleActivator(LogicalKeyboardKey.add, control: true):
+          const PdfZoomInIntent(),
+      const SingleActivator(LogicalKeyboardKey.numpadAdd, control: true):
+          const PdfZoomInIntent(),
+      const SingleActivator(LogicalKeyboardKey.equal, meta: true):
+          const PdfZoomInIntent(),
+      const SingleActivator(LogicalKeyboardKey.equal, meta: true, shift: true):
+          const PdfZoomInIntent(),
+      const SingleActivator(LogicalKeyboardKey.add, meta: true):
+          const PdfZoomInIntent(),
+      const SingleActivator(LogicalKeyboardKey.numpadAdd, meta: true):
+          const PdfZoomInIntent(),
+      const SingleActivator(LogicalKeyboardKey.minus, control: true):
+          const PdfZoomOutIntent(),
+      const SingleActivator(LogicalKeyboardKey.numpadSubtract, control: true):
+          const PdfZoomOutIntent(),
+      const SingleActivator(LogicalKeyboardKey.minus, meta: true):
+          const PdfZoomOutIntent(),
+      const SingleActivator(LogicalKeyboardKey.numpadSubtract, meta: true):
+          const PdfZoomOutIntent(),
+      const SingleActivator(LogicalKeyboardKey.digit0, control: true):
+          const PdfZoomResetIntent(),
+      const SingleActivator(LogicalKeyboardKey.numpad0, control: true):
+          const PdfZoomResetIntent(),
+      const SingleActivator(LogicalKeyboardKey.digit0, meta: true):
+          const PdfZoomResetIntent(),
+      const SingleActivator(LogicalKeyboardKey.numpad0, meta: true):
+          const PdfZoomResetIntent(),
     };
 
     final actions = <Type, Action<Intent>>{
@@ -1697,6 +1746,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       ),
       ReaderLastPageIntent: CallbackAction<ReaderLastPageIntent>(
         onInvoke: (_) => _turnToLastPage(),
+      ),
+      PdfZoomInIntent: CallbackAction<PdfZoomInIntent>(
+        onInvoke: (_) => _canvasKey.currentState?.zoomInPdf(),
+      ),
+      PdfZoomOutIntent: CallbackAction<PdfZoomOutIntent>(
+        onInvoke: (_) => _canvasKey.currentState?.zoomOutPdf(),
+      ),
+      PdfZoomResetIntent: CallbackAction<PdfZoomResetIntent>(
+        onInvoke: (_) => _canvasKey.currentState?.resetPdfZoom(),
       ),
     };
 

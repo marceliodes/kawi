@@ -204,15 +204,47 @@ KAWI_EXPORT fz_pixmap *kawi_new_pixmap_from_page_number(
     fz_colorspace *cs,
     int alpha
 ) {
+    fz_page *page = NULL;
     fz_pixmap *pix = NULL;
+    fz_device *dev = NULL;
+    fz_rect bounds;
+    fz_irect bbox;
     if (!ctx || !doc) {
         return NULL;
     }
+    fz_var(page);
     fz_var(pix);
+    fz_var(dev);
     fz_try(ctx) {
-        pix = fz_new_pixmap_from_page_number(ctx, doc, number, ctm, cs, alpha);
+        page = fz_load_page(ctx, doc, number);
+        bounds = fz_bound_page(ctx, page);
+        bbox = fz_round_rect(fz_transform_rect(bounds, ctm));
+        pix = fz_new_pixmap_with_bbox(
+            ctx,
+            cs ? cs : fz_device_rgb(ctx),
+            bbox,
+            NULL,
+            alpha
+        );
+        // Initialize pixmap to opaque white paper so PDFs without an explicit
+        // background fill do not render with a black/transparent-black backdrop.
+        fz_clear_pixmap_with_value(ctx, pix, 0xFF);
+        dev = fz_new_draw_device(ctx, ctm, pix);
+        fz_run_page(ctx, page, dev, fz_identity, NULL);
+        fz_close_device(ctx, dev);
+    }
+    fz_always(ctx) {
+        if (dev) {
+            fz_drop_device(ctx, dev);
+        }
+        if (page) {
+            fz_drop_page(ctx, page);
+        }
     }
     fz_catch(ctx) {
+        if (pix) {
+            fz_drop_pixmap(ctx, pix);
+        }
         pix = NULL;
     }
     return pix;
@@ -249,6 +281,20 @@ KAWI_EXPORT unsigned char *kawi_pixmap_samples(fz_context *ctx, fz_pixmap *pix) 
         return NULL;
     }
     return fz_pixmap_samples(ctx, pix);
+}
+
+KAWI_EXPORT int kawi_pixmap_stride(fz_context *ctx, fz_pixmap *pix) {
+    if (!ctx || !pix) {
+        return 0;
+    }
+    return fz_pixmap_stride(ctx, pix);
+}
+
+KAWI_EXPORT int kawi_pixmap_components(fz_context *ctx, fz_pixmap *pix) {
+    if (!ctx || !pix) {
+        return 0;
+    }
+    return fz_pixmap_components(ctx, pix);
 }
 
 // --- Page & Text Extraction ---

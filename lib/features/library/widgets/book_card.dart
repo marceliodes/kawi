@@ -132,7 +132,9 @@ class _BookCardState extends ConsumerState<BookCard> {
         } else {
           try {
             final bytes = File(document.coverPath!).readAsBytesSync();
-            isCoverBlack = DocumentIngestionService.isAllBlackBmp(bytes);
+            isCoverBlack =
+                DocumentIngestionService.isAllBlackBmp(bytes) ||
+                DocumentIngestionService.hasTransparentBmpAlpha(bytes);
           } catch (_) {}
         }
       }
