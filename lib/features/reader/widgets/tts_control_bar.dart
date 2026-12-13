@@ -142,7 +142,22 @@ class _TtsControlBarState extends ConsumerState<TtsControlBar> {
     });
 
     final theme = ReaderTheme.of(context);
-    final ttsState = ref.watch(ttsStateProvider);
+    final ttsView = ref.watch(
+      ttsStateProvider.select(
+        (s) => (
+          playbackState: s.playbackState,
+          currentSentenceIndex: s.currentSentenceIndex,
+          totalSentences: s.totalSentences,
+          speechRate: s.speechRate,
+        ),
+      ),
+    );
+    final ttsState = TtsState(
+      playbackState: ttsView.playbackState,
+      currentSentenceIndex: ttsView.currentSentenceIndex,
+      totalSentences: ttsView.totalSentences,
+      speechRate: ttsView.speechRate,
+    );
     final ttsNotifier = ref.read(ttsStateProvider.notifier);
     final hasInstalledModels = ref.watch(hasInstalledTtsModelsProvider);
 

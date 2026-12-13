@@ -37,6 +37,7 @@ class OriginalLayoutPdfPage extends ConsumerStatefulWidget {
     this.onOpenExternalUrl,
     this.onProgrammaticScroll,
     this.fallbackChild,
+    this.fallbackBuilder,
   });
 
   final String filePath;
@@ -52,6 +53,7 @@ class OriginalLayoutPdfPage extends ConsumerStatefulWidget {
   final Future<bool> Function(String url)? onOpenExternalUrl;
   final void Function(bool isProgrammatic)? onProgrammaticScroll;
   final Widget? fallbackChild;
+  final WidgetBuilder? fallbackBuilder;
 
   @override
   ConsumerState<OriginalLayoutPdfPage> createState() =>
@@ -59,7 +61,31 @@ class OriginalLayoutPdfPage extends ConsumerStatefulWidget {
 }
 
 class _OriginalLayoutPdfPageState extends ConsumerState<OriginalLayoutPdfPage> {
-  String? _lastScrolledMatchId;
+  bool _fileExists = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _fileExists = File(widget.filePath).existsSync();
+  }
+
+  @override
+  void didUpdateWidget(covariant OriginalLayoutPdfPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.filePath != widget.filePath) {
+      _fileExists = File(widget.filePath).existsSync();
+    }
+  }
+
+  bool get _hasFallback =>
+      widget.fallbackBuilder != null || widget.fallbackChild != null;
+
+  Widget _buildFallback(BuildContext context) {
+    if (widget.fallbackBuilder != null) {
+      return widget.fallbackBuilder!(context);
+    }
+    return widget.fallbackChild!;
+  }
 
   void _handleLinkTap(PdfLink link) {
     widget.onRequestFocus?.call();
@@ -77,27 +103,6 @@ class _OriginalLayoutPdfPageState extends ConsumerState<OriginalLayoutPdfPage> {
     }
   }
 
-  void _scrollToMatchIfNeeded(String? activeMatchId, double alignFraction) {
-    if (widget.isPaginated ||
-        activeMatchId == null ||
-        activeMatchId == _lastScrolledMatchId) {
-      return;
-    }
-    _lastScrolledMatchId = activeMatchId;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      widget.onProgrammaticScroll?.call(true);
-      Scrollable.ensureVisible(
-        context,
-        alignment: alignFraction.clamp(0.15, 0.5),
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeInOut,
-      ).then((_) {
-        widget.onProgrammaticScroll?.call(false);
-      });
-    });
-  }
-
   @override
   Widget build(BuildContext context) {
     final content = widget.content;
@@ -110,55 +115,6 @@ class _OriginalLayoutPdfPageState extends ConsumerState<OriginalLayoutPdfPage> {
             ? content.pageHeight!
             : 792.0;
     final aspectRatio = pageWidth / pageHeight;
-
-    final searchMatches = widget.isCbz
-        ? const <Never>[]
-        : ref.watch(chapterSearchMatchesProvider(widget.pageIndex));
-    final activeSearchMatch = widget.isCbz
-        ? null
-        : ref.watch(
-            activeSearchMatchProvider.select(
-              (m) => (m != null && m.chapterIndex == widget.pageIndex)
-                  ? m
-                  : null,
-            ),
-          );
-    final ttsSentenceText = widget.isCbz
-        ? ''
-        : ref.watch(
-            ttsStateProvider.select(
-              (s) => (s.isPlaying || s.isPaused)
-                  ? s.currentSentenceText.trim()
-                  : '',
-            ),
-          );
-    final ttsHighlightStyle = ref.watch(
-      readerSettingsProvider.select((s) => s.ttsHighlightStyle),
-    );
-
-    final searchRects = (!widget.isCbz && content.words.isNotEmpty)
-        ? PdfHighlightMapper.mapSearchMatchesToPdfRects(
-            matches: searchMatches,
-            activeMatch: activeSearchMatch,
-            words: content.words,
-          )
-        : (passiveRects: const <Rect>[], activeRects: const <Rect>[]);
-
-    final ttsRects =
-        (!widget.isCbz &&
-            ttsSentenceText.isNotEmpty &&
-            content.words.isNotEmpty)
-        ? PdfHighlightMapper.mapTtsSentenceToPdfRects(
-            sentenceText: ttsSentenceText,
-            words: content.words,
-          )
-        : const <Rect>[];
-
-    if (activeSearchMatch != null && searchRects.activeRects.isNotEmpty) {
-      final topFrac = (searchRects.activeRects.first.top / pageHeight)
-          .clamp(0.0, 1.0);
-      _scrollToMatchIfNeeded(activeSearchMatch.id, 0.35 - (topFrac * 0.1));
-    }
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -174,10 +130,8 @@ class _OriginalLayoutPdfPageState extends ConsumerState<OriginalLayoutPdfPage> {
         final preloadedBytes = content.imageBytes;
         final hasPreloaded =
             preloadedBytes != null && preloadedBytes.isNotEmpty;
-        if (!hasPreloaded &&
-            widget.fallbackChild != null &&
-            !File(widget.filePath).existsSync()) {
-          return widget.fallbackChild!;
+        if (!hasPreloaded && _hasFallback && !_fileExists) {
+          return _buildFallback(context);
         }
 
         final AsyncValue<Uint8List?> rasterAsync = hasPreloaded
@@ -196,8 +150,8 @@ class _OriginalLayoutPdfPageState extends ConsumerState<OriginalLayoutPdfPage> {
         if (rasterAsync.hasError ||
             (!rasterAsync.isLoading &&
                 (rasterBytes == null || rasterBytes.isEmpty))) {
-          if (widget.fallbackChild != null) {
-            return widget.fallbackChild!;
+          if (_hasFallback) {
+            return _buildFallback(context);
           }
         }
 
@@ -238,42 +192,39 @@ class _OriginalLayoutPdfPageState extends ConsumerState<OriginalLayoutPdfPage> {
               return Stack(
                 fit: StackFit.expand,
                 children: [
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () {
-                      widget.onRequestFocus?.call();
-                      widget.onToggleChrome?.call();
-                    },
-                    onDoubleTap: widget.onDoubleTapZoom != null
-                        ? () {
-                            widget.onRequestFocus?.call();
-                            widget.onDoubleTapZoom!();
-                          }
-                        : null,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(2),
-                      child: Image.memory(
-                        rasterBytes,
-                        fit: BoxFit.fill,
-                        gaplessPlayback: true,
+                  RepaintBoundary(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {
+                        widget.onRequestFocus?.call();
+                        widget.onToggleChrome?.call();
+                      },
+                      onDoubleTap: widget.onDoubleTapZoom != null
+                          ? () {
+                              widget.onRequestFocus?.call();
+                              widget.onDoubleTapZoom!();
+                            }
+                          : null,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(2),
+                        child: Image.memory(
+                          rasterBytes,
+                          fit: BoxFit.fill,
+                          gaplessPlayback: true,
+                        ),
                       ),
                     ),
                   ),
-                  if (!widget.isCbz &&
-                      (searchRects.passiveRects.isNotEmpty ||
-                          searchRects.activeRects.isNotEmpty ||
-                          ttsRects.isNotEmpty))
-                    IgnorePointer(
-                      child: CustomPaint(
-                        painter: PdfPageOverlayPainter(
-                          pageWidth: pageWidth,
-                          pageHeight: pageHeight,
-                          theme: widget.theme,
-                          passiveSearchRects: searchRects.passiveRects,
-                          activeSearchRects: searchRects.activeRects,
-                          ttsRects: ttsRects,
-                          ttsHighlightStyle: ttsHighlightStyle,
-                        ),
+                  if (!widget.isCbz && content.words.isNotEmpty)
+                    RepaintBoundary(
+                      child: _PdfHighlightOverlay(
+                        pageIndex: widget.pageIndex,
+                        pageWidth: pageWidth,
+                        pageHeight: pageHeight,
+                        words: content.words,
+                        theme: widget.theme,
+                        isPaginated: widget.isPaginated,
+                        onProgrammaticScroll: widget.onProgrammaticScroll,
                       ),
                     ),
                   if (!widget.isCbz && content.links.isNotEmpty)
@@ -323,6 +274,114 @@ class _OriginalLayoutPdfPageState extends ConsumerState<OriginalLayoutPdfPage> {
           behavior: HitTestBehavior.opaque,
           onTap: () => _handleLinkTap(link),
           child: const SizedBox.expand(),
+        ),
+      ),
+    );
+  }
+}
+
+class _PdfHighlightOverlay extends ConsumerStatefulWidget {
+  const _PdfHighlightOverlay({
+    required this.pageIndex,
+    required this.pageWidth,
+    required this.pageHeight,
+    required this.words,
+    required this.theme,
+    required this.isPaginated,
+    this.onProgrammaticScroll,
+  });
+
+  final int pageIndex;
+  final double pageWidth;
+  final double pageHeight;
+  final List<WordBounds> words;
+  final ReaderThemeData theme;
+  final bool isPaginated;
+  final void Function(bool isProgrammatic)? onProgrammaticScroll;
+
+  @override
+  ConsumerState<_PdfHighlightOverlay> createState() =>
+      _PdfHighlightOverlayState();
+}
+
+class _PdfHighlightOverlayState extends ConsumerState<_PdfHighlightOverlay> {
+  String? _lastScrolledMatchId;
+
+  void _scrollToMatchIfNeeded(String? activeMatchId, double alignFraction) {
+    if (widget.isPaginated ||
+        activeMatchId == null ||
+        activeMatchId == _lastScrolledMatchId) {
+      return;
+    }
+    _lastScrolledMatchId = activeMatchId;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      widget.onProgrammaticScroll?.call(true);
+      Scrollable.ensureVisible(
+        context,
+        alignment: alignFraction.clamp(0.15, 0.5),
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeInOut,
+      ).then((_) {
+        widget.onProgrammaticScroll?.call(false);
+      });
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final searchMatches = ref.watch(
+      chapterSearchMatchesProvider(widget.pageIndex),
+    );
+    final activeSearchMatch = ref.watch(
+      activeSearchMatchProvider.select(
+        (m) => (m != null && m.chapterIndex == widget.pageIndex) ? m : null,
+      ),
+    );
+    final ttsSentenceText = ref.watch(
+      ttsStateProvider.select(
+        (s) => (s.isPlaying || s.isPaused) ? s.currentSentenceText.trim() : '',
+      ),
+    );
+    final ttsHighlightStyle = ref.watch(
+      readerSettingsProvider.select((s) => s.ttsHighlightStyle),
+    );
+
+    final searchRects = PdfHighlightMapper.mapSearchMatchesToPdfRects(
+      matches: searchMatches,
+      activeMatch: activeSearchMatch,
+      words: widget.words,
+    );
+
+    final ttsRects = ttsSentenceText.isNotEmpty
+        ? PdfHighlightMapper.mapTtsSentenceToPdfRects(
+            sentenceText: ttsSentenceText,
+            words: widget.words,
+          )
+        : const <Rect>[];
+
+    if (activeSearchMatch != null && searchRects.activeRects.isNotEmpty) {
+      final topFrac = (searchRects.activeRects.first.top / widget.pageHeight)
+          .clamp(0.0, 1.0);
+      _scrollToMatchIfNeeded(activeSearchMatch.id, 0.35 - (topFrac * 0.1));
+    }
+
+    if (searchRects.passiveRects.isEmpty &&
+        searchRects.activeRects.isEmpty &&
+        ttsRects.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    return IgnorePointer(
+      child: CustomPaint(
+        painter: PdfPageOverlayPainter(
+          pageWidth: widget.pageWidth,
+          pageHeight: widget.pageHeight,
+          theme: widget.theme,
+          passiveSearchRects: searchRects.passiveRects,
+          activeSearchRects: searchRects.activeRects,
+          ttsRects: ttsRects,
+          ttsHighlightStyle: ttsHighlightStyle,
         ),
       ),
     );

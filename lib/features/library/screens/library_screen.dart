@@ -387,6 +387,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                         final isSelected =
                             _isSelectionMode && _selectedIds.contains(doc.id);
                         return BookCard(
+                          key: ValueKey(doc.id),
                           document: doc,
                           shelfName: isShelf ? filter.shelfName : null,
                           isSelectionMode: _isSelectionMode,

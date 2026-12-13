@@ -452,6 +452,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     _ttsBarCollapseTrigger.dispose();
     _searchNotifier.clearSearch();
     PdfPageRasterCache.instance.evictForDocument(widget.document.filePath);
+    DocumentExtractor.evictDocumentContentCache(widget.document.filePath);
     super.dispose();
   }
 
@@ -1983,9 +1984,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                           child: AnimatedOpacity(
                             duration: const Duration(milliseconds: 200),
                             opacity: _isChromeVisible ? 1.0 : 0.0,
-                            child: isMobile
-                                ? _buildMobileTopBar(theme)
-                                : _buildTopAppBar(theme, isTtsPlaying),
+                            child: RepaintBoundary(
+                              child: isMobile
+                                  ? _buildMobileTopBar(theme)
+                                  : _buildTopAppBar(theme, isTtsPlaying),
+                            ),
                           ),
                         ),
                       ),
@@ -2008,7 +2011,12 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                             child: AnimatedOpacity(
                               duration: const Duration(milliseconds: 200),
                               opacity: _isChromeVisible ? 1.0 : 0.0,
-                              child: _buildMobileBottomBar(theme, isTtsPlaying),
+                              child: RepaintBoundary(
+                                child: _buildMobileBottomBar(
+                                  theme,
+                                  isTtsPlaying,
+                                ),
+                              ),
                             ),
                           ),
                         ),
@@ -2083,14 +2091,16 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                         left: 0,
                         right: 0,
                         child: Center(
-                          child: TtsControlBar(
-                            onPlay: _startTts,
-                            collapseTrigger: _ttsBarCollapseTrigger,
-                            isReflowable: isReflowable,
-                            documentId: widget.document.id,
-                            onClose: () {
-                              setState(() => _isTtsBarVisible = false);
-                            },
+                          child: RepaintBoundary(
+                            child: TtsControlBar(
+                              onPlay: _startTts,
+                              collapseTrigger: _ttsBarCollapseTrigger,
+                              isReflowable: isReflowable,
+                              documentId: widget.document.id,
+                              onClose: () {
+                                setState(() => _isTtsBarVisible = false);
+                              },
+                            ),
                           ),
                         ),
                       ),
@@ -2105,25 +2115,27 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                             (_isChromeVisible ? 64 : 16),
                         left: isMobile ? Spacing.md : null,
                         right: isMobile ? Spacing.md : 24,
-                        child: ReaderSearchHud(
-                          onClose: () {
-                            setState(() {
-                              _isSearchHudVisible = false;
-                            });
-                            ref
-                                .read(searchControllerProvider.notifier)
-                                .clearSearch();
-                            _canvasKey.currentState?.requestFocus();
-                          },
-                          onNavigateToMatch: (match) {
-                            _navigateToAnchor(match.startAnchor);
-                          },
-                          onOpenAllResults: () {
-                            setState(() {
-                              _isSearchHudVisible = false;
-                            });
-                            _openNavigationDrawer(autoFocusSearch: true);
-                          },
+                        child: RepaintBoundary(
+                          child: ReaderSearchHud(
+                            onClose: () {
+                              setState(() {
+                                _isSearchHudVisible = false;
+                              });
+                              ref
+                                  .read(searchControllerProvider.notifier)
+                                  .clearSearch();
+                              _canvasKey.currentState?.requestFocus();
+                            },
+                            onNavigateToMatch: (match) {
+                              _navigateToAnchor(match.startAnchor);
+                            },
+                            onOpenAllResults: () {
+                              setState(() {
+                                _isSearchHudVisible = false;
+                              });
+                              _openNavigationDrawer(autoFocusSearch: true);
+                            },
+                          ),
                         ),
                       ),
                   ],
@@ -2440,7 +2452,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         final bookmarksAsync = ref.watch(
           bookmarksStreamProvider(widget.document.id),
         );
-        final settings = ref.watch(readerSettingsProvider);
+        final isPaginated = ref.watch(
+          readerSettingsProvider.select((s) => s.isPaginated),
+        );
         final activeAnchor = ref.watch(activeReadingAnchorProvider);
         final activeBookmark = findBookmarkForActivePage(
           bookmarks: bookmarksAsync.value ?? const [],
@@ -2452,7 +2466,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
               ? _currentChapterPages[_currentPageIndexInChapter]
               : null,
           activeAnchor: activeAnchor,
-          isPaginated: settings.isPaginated,
+          isPaginated: isPaginated,
           isEpub: _isReflowable,
         );
         final isBookmarked = activeBookmark != null;

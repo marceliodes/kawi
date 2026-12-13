@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart';
@@ -14,6 +15,7 @@ import '../../../core/utils/bmp_encoder.dart';
 import '../../../core/utils/logger.dart';
 import '../../reader/models/document_models.dart';
 import '../../reader/services/document_extractor.dart';
+import '../widgets/book_card.dart';
 
 class DocumentIngestionService {
   DocumentIngestionService(this._database);
@@ -145,15 +147,17 @@ class DocumentIngestionService {
           document.filePath,
         );
         if (!metadata.hasCover) return null;
-        coverBytes = BmpEncoder.encodeRgba(
-          metadata.coverRgba!,
-          metadata.coverWidth!,
-          metadata.coverHeight!,
+        final rgba = metadata.coverRgba!;
+        final width = metadata.coverWidth!;
+        final height = metadata.coverHeight!;
+        coverBytes = await Isolate.run(
+          () => BmpEncoder.encodeRgba(rgba, width, height),
         );
         ext = '.bmp';
       } else {
         return null;
       }
+      if (coverBytes == null || coverBytes.isEmpty) return null;
 
       final appDocDir = await getKawiDataDirectory();
       final coversDir = Directory(p.join(appDocDir.path, 'kawi', 'covers'));
@@ -164,14 +168,16 @@ class DocumentIngestionService {
       final newCoverFile = File(p.join(coversDir.path, '${document.id}$ext'));
       if (document.coverPath != null) {
         try {
+          BookCard.invalidateCoverCache(document.coverPath);
           final oldFile = File(document.coverPath!);
           await FileImage(oldFile).evict();
-          if (oldFile.existsSync() && oldFile.path != newCoverFile.path) {
+          if (await oldFile.exists() && oldFile.path != newCoverFile.path) {
             await oldFile.delete();
           }
         } catch (_) {}
       }
       await newCoverFile.writeAsBytes(coverBytes);
+      BookCard.invalidateCoverCache(newCoverFile.path);
       await FileImage(newCoverFile).evict();
 
       await db.updateDocumentCover(document.id, newCoverFile.path);
@@ -194,12 +200,12 @@ class DocumentIngestionService {
         final isEmbeddedCover = fmt == 'epub' || fmt == 'fb2';
         final isFixedLayout = DocumentFormat.isMuPdfBacked(fmt);
         if ((!isEmbeddedCover && !isFixedLayout) ||
-            !File(doc.filePath).existsSync()) {
+            !await File(doc.filePath).exists()) {
           continue;
         }
 
         final hasCover =
-            doc.coverPath != null && File(doc.coverPath!).existsSync();
+            doc.coverPath != null && await File(doc.coverPath!).exists();
         bool needsHeal = !hasCover;
         if (hasCover) {
           final isBmp = doc.coverPath!.toLowerCase().endsWith('.bmp');
@@ -216,6 +222,7 @@ class DocumentIngestionService {
         if (needsHeal) {
           await healDocumentCover(db: _database, document: doc);
         }
+        await Future<void>.delayed(Duration.zero);
       }
     } catch (_) {}
   }
@@ -227,7 +234,7 @@ class DocumentIngestionService {
       for (final doc in docs) {
         if (!doc.isReflowable) continue;
         if (_healedMetadataDocumentIds.contains(doc.id)) continue;
-        if (!File(doc.filePath).existsSync()) continue;
+        if (!await File(doc.filePath).exists()) continue;
 
         _healedMetadataDocumentIds.add(doc.id);
         try {
@@ -239,6 +246,7 @@ class DocumentIngestionService {
             await _database.updateDocumentPageCount(doc.id, meta.pageCount);
           }
         } catch (_) {}
+        await Future<void>.delayed(Duration.zero);
       }
     } catch (_) {}
   }
@@ -322,7 +330,9 @@ class DocumentIngestionService {
     }
 
     final bytes = await sourceFile.readAsBytes();
-    final hash = sha256.convert(bytes).toString();
+    final hash = bytes.length >= 256 * 1024
+        ? await Isolate.run(() => sha256.convert(bytes).toString())
+        : sha256.convert(bytes).toString();
 
     final appDocDir = await getKawiDataDirectory();
     final sandboxedDocsDir = Directory(
@@ -406,13 +416,15 @@ class DocumentIngestionService {
 
     if (coverPath == null && metadata.hasCover) {
       try {
-        final bmpBytes = BmpEncoder.encodeRgba(
-          metadata.coverRgba!,
-          metadata.coverWidth!,
-          metadata.coverHeight!,
+        final rgba = metadata.coverRgba!;
+        final width = metadata.coverWidth!;
+        final height = metadata.coverHeight!;
+        final bmpBytes = await Isolate.run(
+          () => BmpEncoder.encodeRgba(rgba, width, height),
         );
         final targetCoverPath = p.join(sandboxedCoversDir.path, '$hash.bmp');
         await File(targetCoverPath).writeAsBytes(bmpBytes);
+        BookCard.invalidateCoverCache(targetCoverPath);
         coverPath = targetCoverPath;
       } catch (_) {
         coverPath = null;
@@ -463,11 +475,10 @@ class DocumentIngestionService {
     final coverPath = document.coverPath;
     if (coverPath != null && coverPath.isNotEmpty) {
       try {
+        BookCard.invalidateCoverCache(coverPath);
         final coverFile = File(coverPath);
         await FileImage(coverFile).evict();
-        if (coverFile.existsSync()) {
-          await coverFile.delete();
-        }
+        await coverFile.delete();
       } catch (_) {}
     }
   }

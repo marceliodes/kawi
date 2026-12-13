@@ -131,8 +131,8 @@ class VoiceManagerService {
   Future<String> _getPiperDirectoryPath() async {
     final appDir = await getApplicationSupportDirectory();
     final piperDir = Directory(p.join(appDir.path, 'piper_models'));
-    if (!piperDir.existsSync()) {
-      piperDir.createSync(recursive: true);
+    if (!await piperDir.exists()) {
+      await piperDir.create(recursive: true);
     }
     return piperDir.path;
   }
@@ -148,8 +148,8 @@ class VoiceManagerService {
       try {
         final kokoroDir = await _getKokoroDirectoryPath();
         final modelFile = File(p.join(kokoroDir, 'model_quantized.onnx'));
-        if (modelFile.existsSync() &&
-            modelFile.lengthSync() > 10 * 1024 * 1024) {
+        if (await modelFile.exists() &&
+            await modelFile.length() > 10 * 1024 * 1024) {
           kokoroReady = true;
           resolvedKokoroPath = modelFile.path;
         }
@@ -163,7 +163,9 @@ class VoiceManagerService {
         kv.copyWith(
           isInstalled: kokoroReady,
           localPath: kokoroReady ? resolvedKokoroPath : null,
-          description: KokoroEngineBridge.isKokoroSupported ? kv.description : 'Kokoro engine unsupported on this runtime. Piper fallback active.',
+          description: KokoroEngineBridge.isKokoroSupported
+              ? kv.description
+              : 'Kokoro engine unsupported on this runtime. Piper fallback active.',
         ),
       );
     }
@@ -173,14 +175,12 @@ class VoiceManagerService {
     for (final pv in _catalogPiperVoices) {
       final modelFile = File(p.join(piperDir, '${pv.id}.onnx'));
       final configFile = File(p.join(piperDir, '${pv.id}.onnx.json'));
-      final isInstalled =
-          modelFile.existsSync() &&
-          modelFile.lengthSync() > 0 &&
-          configFile.existsSync() &&
-          configFile.lengthSync() > 0;
-      final actualSize = isInstalled
-          ? (modelFile.lengthSync() + configFile.lengthSync())
-          : pv.sizeBytes;
+      final modelExists = await modelFile.exists();
+      final configExists = modelExists && await configFile.exists();
+      final modelLen = modelExists ? await modelFile.length() : 0;
+      final configLen = configExists ? await configFile.length() : 0;
+      final isInstalled = modelLen > 0 && configLen > 0;
+      final actualSize = isInstalled ? (modelLen + configLen) : pv.sizeBytes;
 
       list.add(
         pv.copyWith(
@@ -364,20 +364,26 @@ class VoiceManagerService {
     var total = 0;
     try {
       final piperDir = Directory(await _getPiperDirectoryPath());
-      if (piperDir.existsSync()) {
-        for (final file in piperDir.listSync(recursive: true)) {
-          if (file is File) {
-            total += file.lengthSync();
+      if (await piperDir.exists()) {
+        await for (final entity in piperDir.list(
+          recursive: true,
+          followLinks: false,
+        )) {
+          if (entity is File) {
+            total += await entity.length();
           }
         }
       }
 
       final kokoroDirPath = await _getKokoroDirectoryPath();
       final kokoroDir = Directory(kokoroDirPath);
-      if (kokoroDir.existsSync()) {
-        for (final file in kokoroDir.listSync(recursive: true)) {
-          if (file is File) {
-            total += file.lengthSync();
+      if (await kokoroDir.exists()) {
+        await for (final entity in kokoroDir.list(
+          recursive: true,
+          followLinks: false,
+        )) {
+          if (entity is File) {
+            total += await entity.length();
           }
         }
       }

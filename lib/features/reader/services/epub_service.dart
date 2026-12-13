@@ -86,7 +86,18 @@ class EpubService implements DocumentService {
   static const EpubService instance = EpubService();
 
   static final _LruCache<String, CachedEpub> _bookCache =
-      _LruCache<String, CachedEpub>(10);
+      _LruCache<String, CachedEpub>(_defaultBookCacheSize);
+
+  static int get _defaultBookCacheSize {
+    try {
+      if (Platform.isAndroid ||
+          Platform.isIOS ||
+          Platform.numberOfProcessors <= 4) {
+        return 2;
+      }
+    } catch (_) {}
+    return 5;
+  }
   static final Map<String, Future<CachedEpub>> _openingFutures = {};
   static final Map<String, int> _pendingChapterIndexes = {};
   static final Map<String, Future<_BatchEpubData>> _inFlightChapterLoads = {};
@@ -97,6 +108,16 @@ class EpubService implements DocumentService {
     _openingFutures.clear();
     _pendingChapterIndexes.clear();
     _inFlightChapterLoads.clear();
+  }
+
+  /// Releases heavy parsed chapter AST nodes and anchor maps for [filePath]
+  /// while retaining lightweight metadata, TOC, and byte sizes.
+  void evictChapterNodesForDocument(String filePath) {
+    final cached = _bookCache.get(filePath);
+    if (cached != null) {
+      cached.chapterNodes.clear();
+      cached.chapterAnchors.clear();
+    }
   }
 
   /// Synchronously returns pre-parsed chapter nodes if already in memory.

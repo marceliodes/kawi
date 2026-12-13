@@ -2642,14 +2642,22 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
 
               if (chunk.nodes.length == 1 && chunk.nodes.first is ImageNode) {
                 return LayoutBuilder(
-                  builder: (context, constraints) => Center(
-                    child: Image.memory(
-                      (chunk.nodes.first as ImageNode).bytes,
-                      fit: BoxFit.contain,
-                      width: constraints.maxWidth,
-                      height: constraints.maxHeight,
-                    ),
-                  ),
+                  builder: (context, constraints) {
+                    final dpr = MediaQuery.devicePixelRatioOf(context);
+                    final targetWidth = constraints.maxWidth.isFinite &&
+                            constraints.maxWidth > 0
+                        ? (constraints.maxWidth * dpr).round().clamp(320, 1600)
+                        : null;
+                    return Center(
+                      child: Image.memory(
+                        (chunk.nodes.first as ImageNode).bytes,
+                        fit: BoxFit.contain,
+                        width: constraints.maxWidth,
+                        height: constraints.maxHeight,
+                        cacheWidth: targetWidth,
+                      ),
+                    );
+                  },
                 );
               }
 
@@ -3449,9 +3457,9 @@ class _PageContentWidgetState extends ConsumerState<_PageContentWidget> {
                       ),
                     ),
                 onProgrammaticScroll: widget.onProgrammaticScroll,
-                fallbackChild: text.isNotEmpty
-                    ? _buildReflowSelectableText(
-                        context: context,
+                fallbackBuilder: text.isNotEmpty
+                    ? (ctx) => _buildReflowSelectableText(
+                        context: ctx,
                         text: text,
                         theme: theme,
                       )
@@ -3476,6 +3484,11 @@ class _PageContentWidgetState extends ConsumerState<_PageContentWidget> {
                       content.imageBytes!,
                       fit: BoxFit.contain,
                       gaplessPlayback: true,
+                      cacheWidth:
+                          (widget.settings.contentMaxWidth *
+                                  MediaQuery.devicePixelRatioOf(context))
+                              .round()
+                              .clamp(320, 1600),
                     ),
                   ),
                 ),
@@ -3517,6 +3530,19 @@ class _PageContentWidgetState extends ConsumerState<_PageContentWidget> {
         (m) => (m != null && m.chapterIndex == widget.pageIndex) ? m : null,
       ),
     );
+    final activeTtsSentence = ref.watch(
+      ttsStateProvider.select((s) {
+        if (!s.isPlaying && !s.isPaused) return null;
+        final sentence = s.currentSentenceText.trim();
+        if (sentence.isEmpty || text.isEmpty) return null;
+        return text.toLowerCase().contains(sentence.toLowerCase())
+            ? sentence
+            : null;
+      }),
+    );
+    final ttsHighlightStyle = ref.watch(
+      readerSettingsProvider.select((s) => s.ttsHighlightStyle),
+    );
     return SelectableText.rich(
       _buildHighlightedTextSpan(
         text: text,
@@ -3527,7 +3553,13 @@ class _PageContentWidgetState extends ConsumerState<_PageContentWidget> {
           color: theme.textPrimary,
         ),
         theme: theme,
-        ttsState: ref.watch(ttsStateProvider),
+        ttsState: activeTtsSentence != null
+            ? TtsState(
+                playbackState: TtsPlaybackState.playing,
+                currentSentenceText: activeTtsSentence,
+              )
+            : const TtsState(),
+        ttsHighlightStyle: ttsHighlightStyle,
         searchMatches: searchMatches,
         activeSearchMatch: activeSearchMatch,
       ),
@@ -3564,6 +3596,7 @@ class _PageContentWidgetState extends ConsumerState<_PageContentWidget> {
     required TextStyle baseStyle,
     required ReaderThemeData theme,
     required TtsState ttsState,
+    TtsHighlightStyle? ttsHighlightStyle,
     List<SearchMatch> searchMatches = const [],
     SearchMatch? activeSearchMatch,
   }) {
@@ -3571,9 +3604,10 @@ class _PageContentWidgetState extends ConsumerState<_PageContentWidget> {
         (ttsState.isPlaying || ttsState.isPaused) &&
         ttsState.currentSentenceText.trim().isNotEmpty;
 
-    final settings = ref.read(readerSettingsProvider);
+    final resolvedHighlightStyle =
+        ttsHighlightStyle ?? ref.read(readerSettingsProvider).ttsHighlightStyle;
     final sentenceHighlightStyle =
-        settings.ttsHighlightStyle == TtsHighlightStyle.underline
+        resolvedHighlightStyle == TtsHighlightStyle.underline
         ? baseStyle.copyWith(
             decoration: TextDecoration.underline,
             decorationColor: theme.accent,
@@ -4383,10 +4417,14 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
   Widget build(BuildContext context) {
     if (widget.node is ImageNode) {
       final img = widget.node as ImageNode;
+      final dpr = MediaQuery.devicePixelRatioOf(context);
+      final maxColWidth = ref.read(readerSettingsProvider).contentMaxWidth;
+      final targetCacheWidth = (maxColWidth * dpr).round().clamp(320, 1600);
       Widget imageWidget = Image.memory(
         img.bytes,
         fit: BoxFit.contain,
         semanticLabel: img.altText,
+        cacheWidth: targetCacheWidth,
       );
 
       if (widget.viewportHeight != null) {
@@ -4405,54 +4443,76 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
     }
 
     final paragraphText = widget.node.toPlainText();
-    final ttsState = ref.watch(ttsStateProvider);
-    final isTtsActive = ttsState.isPlaying || ttsState.isPaused;
-    final currentSentenceIndex = ttsState.currentSentenceIndex;
-
     final docId = widget.documentId;
     final chapterIdx = widget.chapterIndex ?? 0;
     final paragraphIdx = widget.paragraphIndex ?? 0;
     final sliceOffset = widget.sliceCharOffset ?? 0;
 
-    final ttsStartAnchor = ttsState.currentSentenceStartAnchor;
-    final ttsEndAnchor = ttsState.currentSentenceEndAnchor;
-    final hasAnchorMatch =
-        isTtsActive &&
-        ttsStartAnchor != null &&
-        ttsStartAnchor.chapterIndex == chapterIdx &&
-        ttsStartAnchor.paragraphIndex == paragraphIdx;
+    final ttsMatch = ref.watch(
+      ttsStateProvider.select((s) {
+        final isTtsActive = s.isPlaying || s.isPaused;
+        if (!isTtsActive) return null;
 
-    final isMatched =
-        isTtsActive &&
-        (hasAnchorMatch ||
-            (ttsStartAnchor == null &&
-                (() {
-                  final sentence = ttsState.currentSentenceText.trim();
-                  if (sentence.isEmpty) return false;
-                  final plain = paragraphText.trim();
-                  if (plain.isEmpty) return false;
-                  if (plain.contains(sentence)) return true;
+        final startAnchor = s.currentSentenceStartAnchor;
+        if (startAnchor != null) {
+          if (startAnchor.chapterIndex != chapterIdx ||
+              startAnchor.paragraphIndex != paragraphIdx) {
+            return null;
+          }
+          final endAnchor = s.currentSentenceEndAnchor;
+          final hasEndInParagraph =
+              endAnchor != null &&
+              endAnchor.chapterIndex == chapterIdx &&
+              endAnchor.paragraphIndex == paragraphIdx;
+          return (
+            playbackState: s.playbackState,
+            sentenceIndex: s.currentSentenceIndex,
+            sentenceText: s.currentSentenceText,
+            rangeStart: hasEndInParagraph ? startAnchor.charOffset : null,
+            rangeEnd: hasEndInParagraph ? endAnchor.charOffset : null,
+          );
+        }
 
-                  final normPlain = plain
-                      .replaceAll(RegExp(r'\s+'), ' ')
-                      .toLowerCase();
-                  final normSentence = sentence
-                      .replaceAll(RegExp(r'\s+'), ' ')
-                      .toLowerCase();
-                  if (normPlain == normSentence) return true;
-                  if (normPlain.contains(normSentence) ||
-                      normSentence.contains(normPlain)) {
-                    return true;
-                  }
-                  return false;
-                })()));
+        final sentence = s.currentSentenceText.trim();
+        if (sentence.isEmpty) return null;
+        final plain = paragraphText.trim();
+        if (plain.isEmpty) return null;
+        var matched = plain.contains(sentence);
+        if (!matched) {
+          final normPlain = plain.replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+          final normSentence = sentence
+              .replaceAll(RegExp(r'\s+'), ' ')
+              .toLowerCase();
+          matched =
+              normPlain == normSentence ||
+              normPlain.contains(normSentence) ||
+              normSentence.contains(normPlain);
+        }
+        if (!matched) return null;
+        return (
+          playbackState: s.playbackState,
+          sentenceIndex: s.currentSentenceIndex,
+          sentenceText: s.currentSentenceText,
+          rangeStart: null,
+          rangeEnd: null,
+        );
+      }),
+    );
 
+    final isMatched = ttsMatch != null;
+    final currentSentenceIndex = ttsMatch?.sentenceIndex ?? -1;
     final ({int start, int end})? ttsSentenceRange =
-        hasAnchorMatch &&
-            ttsEndAnchor != null &&
-            ttsEndAnchor.chapterIndex == chapterIdx &&
-            ttsEndAnchor.paragraphIndex == paragraphIdx
-        ? (start: ttsStartAnchor.charOffset, end: ttsEndAnchor.charOffset)
+        (ttsMatch != null &&
+            ttsMatch.rangeStart != null &&
+            ttsMatch.rangeEnd != null)
+        ? (start: ttsMatch.rangeStart!, end: ttsMatch.rangeEnd!)
+        : null;
+    final TtsState? matchedTtsState = ttsMatch != null
+        ? TtsState(
+            playbackState: ttsMatch.playbackState,
+            currentSentenceIndex: ttsMatch.sentenceIndex,
+            currentSentenceText: ttsMatch.sentenceText,
+          )
         : null;
 
     if (isMatched && !widget.isUserDesynced && widget.isContinuous) {
@@ -4556,8 +4616,8 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
         searchMatches: searchMatches,
         activeSearchMatch: activeSearchMatch,
         theme: widget.theme,
-        ttsState: isMatched ? ttsState : null,
-        ttsSentenceRange: isMatched ? ttsSentenceRange : null,
+        ttsState: matchedTtsState,
+        ttsSentenceRange: ttsSentenceRange,
         ttsHighlightStyle: ttsHighlightStyle,
         onHighlightTapped: (hl) {
           _parentCanvasState?.clearAllSelections();
@@ -4871,6 +4931,10 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
         ),
         child: decoratedChild,
       );
+    }
+
+    if (widget.isContinuous) {
+      decoratedChild = RepaintBoundary(child: decoratedChild);
     }
 
     return decoratedChild;

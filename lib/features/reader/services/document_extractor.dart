@@ -219,6 +219,23 @@ abstract final class DocumentExtractor {
     };
   }
 
+  /// Releases heavy in-memory chapter ASTs / parsed document payloads for
+  /// [filePath] when a reader screen closes.
+  static void evictDocumentContentCache(String filePath) {
+    switch (DocumentFormat.normalize(filePath)) {
+      case 'epub':
+        EpubService.instance.evictChapterNodesForDocument(filePath);
+      case 'fb2':
+        Fb2DocumentService.instance.evictDocument(filePath);
+      case 'md':
+        MarkdownDocumentService.instance.evictDocument(filePath);
+      case 'txt':
+        PlainTextDocumentService.instance.evictDocument(filePath);
+      default:
+        break;
+    }
+  }
+
   /// Extracts document metadata, page/chapter count, and cover raster (if present).
   static Future<DocumentMetadata> extractMetadata(
     String filePath, {

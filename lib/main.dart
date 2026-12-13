@@ -19,7 +19,23 @@ final GlobalKey<NavigatorState> kawiNavigatorKey = GlobalKey<NavigatorState>();
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  _configureImageCacheForDevice();
   runApp(const ProviderScope(child: KawiApp()));
+}
+
+void _configureImageCacheForDevice() {
+  try {
+    final isLowEnd =
+        !kIsWeb &&
+        (Platform.isAndroid ||
+            Platform.isIOS ||
+            Platform.numberOfProcessors <= 2);
+    if (isLowEnd) {
+      PaintingBinding.instance.imageCache
+        ..maximumSize = 80
+        ..maximumSizeBytes = 36 << 20; // 36 MB
+    }
+  } catch (_) {}
 }
 
 class KawiApp extends ConsumerStatefulWidget {
@@ -35,13 +51,16 @@ class _KawiAppState extends ConsumerState<KawiApp> {
   @override
   void initState() {
     super.initState();
-    final bridge = ref.read(ttsServiceProvider).mediaSessionBridge;
-    final isFlutterTest = Platform.environment.containsKey('FLUTTER_TEST');
-    if (!kIsWeb && Platform.isAndroid && !isFlutterTest) {
-      unawaited(bridge.initialize());
-    }
-    _notificationClickSub = bridge.onNotificationClicked.listen((_) {
-      _handleNotificationTap();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final bridge = ref.read(ttsServiceProvider).mediaSessionBridge;
+      final isFlutterTest = Platform.environment.containsKey('FLUTTER_TEST');
+      if (!kIsWeb && Platform.isAndroid && !isFlutterTest) {
+        unawaited(bridge.initialize());
+      }
+      _notificationClickSub = bridge.onNotificationClicked.listen((_) {
+        _handleNotificationTap();
+      });
     });
   }
 
