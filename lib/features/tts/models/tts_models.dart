@@ -382,43 +382,95 @@ class StateUpdatedEvent extends TtsEvent {
 }
 
 class PlayAudioBytesEvent extends TtsEvent {
-  const PlayAudioBytesEvent({
+  PlayAudioBytesEvent({
     required this.sentenceIndex,
-    required this.wavBytes,
+    Uint8List? wavBytes,
+    TransferableTypedData? transferableWav,
     this.durationMs = 0,
     this.sentenceText = '',
     this.startAnchor,
     this.endAnchor,
     this.generation = 0,
-  });
+  }) : assert(
+         wavBytes != null || transferableWav != null,
+         'Either wavBytes or transferableWav must be provided.',
+       ),
+       _wavBytes = wavBytes,
+       _transferableWav = transferableWav;
 
   final int sentenceIndex;
-  final Uint8List wavBytes;
+  Uint8List? _wavBytes;
+  TransferableTypedData? _transferableWav;
   final int durationMs;
   final String sentenceText;
   final ReadingAnchor? startAnchor;
   final ReadingAnchor? endAnchor;
   final int generation;
+
+  /// Materializes the transferred WAV buffer at most once, caching the
+  /// resulting [Uint8List] and clearing the single-use [TransferableTypedData].
+  Uint8List materializeWavBytes() {
+    final cached = _wavBytes;
+    if (cached != null) return cached;
+    final transferable = _transferableWav;
+    if (transferable != null) {
+      _transferableWav = null;
+      final bytes = transferable.materialize().asUint8List();
+      _wavBytes = bytes;
+      return bytes;
+    }
+    final empty = Uint8List(0);
+    _wavBytes = empty;
+    return empty;
+  }
+
+  Uint8List get wavBytes => materializeWavBytes();
 }
 
 class PrebufferedAudioBytesEvent extends TtsEvent {
-  const PrebufferedAudioBytesEvent({
+  PrebufferedAudioBytesEvent({
     required this.sentenceIndex,
-    required this.wavBytes,
+    Uint8List? wavBytes,
+    TransferableTypedData? transferableWav,
     this.durationMs = 0,
     this.sentenceText = '',
     this.startAnchor,
     this.endAnchor,
     this.generation = 0,
-  });
+  }) : assert(
+         wavBytes != null || transferableWav != null,
+         'Either wavBytes or transferableWav must be provided.',
+       ),
+       _wavBytes = wavBytes,
+       _transferableWav = transferableWav;
 
   final int sentenceIndex;
-  final Uint8List wavBytes;
+  Uint8List? _wavBytes;
+  TransferableTypedData? _transferableWav;
   final int durationMs;
   final String sentenceText;
   final ReadingAnchor? startAnchor;
   final ReadingAnchor? endAnchor;
   final int generation;
+
+  /// Materializes the transferred WAV buffer at most once, caching the
+  /// resulting [Uint8List] and clearing the single-use [TransferableTypedData].
+  Uint8List materializeWavBytes() {
+    final cached = _wavBytes;
+    if (cached != null) return cached;
+    final transferable = _transferableWav;
+    if (transferable != null) {
+      _transferableWav = null;
+      final bytes = transferable.materialize().asUint8List();
+      _wavBytes = bytes;
+      return bytes;
+    }
+    final empty = Uint8List(0);
+    _wavBytes = empty;
+    return empty;
+  }
+
+  Uint8List get wavBytes => materializeWavBytes();
 }
 
 class TtsTelemetryEvent extends TtsEvent {

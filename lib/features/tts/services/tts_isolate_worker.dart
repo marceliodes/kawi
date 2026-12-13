@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
@@ -14,16 +15,23 @@ import 'tts_text_normalizer.dart';
 /// Handles text tokenization, lookahead synthesis, queue sequencing,
 /// and delegates speech synthesis & word-boundary emission to [TtsEngineBridge].
 class TtsIsolateWorker {
-  TtsIsolateWorker(this._toMainPort, [this._engineBridge, int? lookaheadDepth])
-    : _hasInjectedBridge = _engineBridge != null,
-      _lookaheadDepth = lookaheadDepth ?? computeLookaheadDepth();
+  TtsIsolateWorker(
+    this._toMainPort, [
+    this._engineBridge,
+    int? lookaheadDepth,
+    Duration? idleUnloadTimeout,
+  ]) : _hasInjectedBridge = _engineBridge != null,
+       _lookaheadDepth = lookaheadDepth ?? computeLookaheadDepth(),
+       _idleUnloadTimeout = idleUnloadTimeout ?? defaultIdleUnloadTimeout;
 
+  static const Duration defaultIdleUnloadTimeout = Duration(minutes: 3);
   static int get defaultLookaheadDepth => computeLookaheadDepth();
 
   final SendPort _toMainPort;
   final ReceivePort _fromMainPort = ReceivePort();
   final bool _hasInjectedBridge;
   final int _lookaheadDepth;
+  final Duration _idleUnloadTimeout;
 
   TtsEngineBridge? _engineBridge;
   RootIsolateToken? _rootIsolateToken;
@@ -42,6 +50,8 @@ class TtsIsolateWorker {
   int? _synthesizingIndex;
   final Set<int> _dispatchedIndices = {};
   final TtsTelemetryTracker _telemetry = TtsTelemetryTracker();
+  Timer? _idleUnloadTimer;
+  Future<void>? _unloadingBridgeFuture;
 
   /// Entry point called by [Isolate.spawn].
   static void entryPoint(SendPort mainSendPort) {
@@ -49,16 +59,19 @@ class TtsIsolateWorker {
     worker._init();
   }
 
-  /// Entry point factory for testing with a custom [TtsEngineBridge] and optional [lookaheadDepth].
+  /// Entry point factory for testing with a custom [TtsEngineBridge],
+  /// optional [lookaheadDepth], and optional [idleUnloadTimeout].
   static void Function(SendPort) entryPointWithBridge(
     TtsEngineBridge Function() createBridge, {
     int? lookaheadDepth,
+    Duration? idleUnloadTimeout,
   }) {
     return (SendPort mainSendPort) {
       final worker = TtsIsolateWorker(
         mainSendPort,
         createBridge(),
         lookaheadDepth,
+        idleUnloadTimeout,
       );
       worker._init();
     };
@@ -102,6 +115,7 @@ class TtsIsolateWorker {
         :final initializeImmediately,
         :final generation,
       ):
+        _cancelIdleUnloadTimer();
         if (rootIsolateToken != null) {
           _rootIsolateToken = rootIsolateToken;
         }
@@ -113,6 +127,7 @@ class TtsIsolateWorker {
         :final startSentenceIndex,
         :final generation,
       ):
+        _cancelIdleUnloadTimer();
         AppLogger.d(
           '[TTS Worker] LoadTextCommand received with ${text.length} chars (startSentenceIndex: $startSentenceIndex)',
         );
@@ -123,12 +138,14 @@ class TtsIsolateWorker {
         :final startSentenceIndex,
         :final generation,
       ):
+        _cancelIdleUnloadTimer();
         AppLogger.d(
           '[TTS Worker] LoadChunksCommand received with ${chunks.length} chunks (startSentenceIndex: $startSentenceIndex)',
         );
         _loadChunks(chunks, startSentenceIndex, generation: generation);
 
       case PlayCommand(:final generation):
+        _cancelIdleUnloadTimer();
         if (generation != null && generation != _playbackGeneration) {
           _playbackGeneration = generation;
         }
@@ -138,24 +155,29 @@ class TtsIsolateWorker {
         _play();
 
       case PauseCommand(:final generation):
+        _cancelIdleUnloadTimer();
         if (generation != null && generation > _playbackGeneration) {
           _playbackGeneration = generation;
         }
         _pause();
 
       case PauseAtSentenceCommand(:final sentenceIndex, :final generation):
+        _cancelIdleUnloadTimer();
         _pauseAtSentence(sentenceIndex, generation: generation);
 
       case StopCommand(:final generation):
         _stop(generation: generation);
 
       case NextSentenceCommand(:final generation):
+        _cancelIdleUnloadTimer();
         _nextSentence(generation: generation);
 
       case PreviousSentenceCommand(:final generation):
+        _cancelIdleUnloadTimer();
         _previousSentence(generation: generation);
 
       case SeekSentenceCommand(:final sentenceIndex, :final generation):
+        _cancelIdleUnloadTimer();
         _seekSentence(sentenceIndex, generation: generation);
 
       case SetRateCommand(:final rate, :final generation):
@@ -188,6 +210,7 @@ class TtsIsolateWorker {
         );
 
       case DisposeCommand():
+        _cancelIdleUnloadTimer();
         _invalidateLookahead();
         _activeVoiceId = null;
         _activeEngineType = null;
@@ -246,6 +269,9 @@ class TtsIsolateWorker {
   }
 
   Future<void> _initializeEngineBridge(TtsVoiceModel voice) async {
+    if (_unloadingBridgeFuture != null) {
+      await _unloadingBridgeFuture;
+    }
     if (_initializingBridgeFuture != null) {
       if (_initializingVoiceId == voice.id &&
           _initializingEngineType == voice.engineType) {
@@ -460,7 +486,7 @@ class TtsIsolateWorker {
             _toMainPort.send(
               PlayAudioBytesEvent(
                 sentenceIndex: targetIndex,
-                wavBytes: wavBytes,
+                transferableWav: TransferableTypedData.fromList([wavBytes]),
                 durationMs: durationMs,
                 sentenceText: currentSentence.text,
                 startAnchor: currentSentence.startAnchor,
@@ -562,11 +588,12 @@ class TtsIsolateWorker {
               '>>> [TTS ISOLATE] Lookahead: Pre-buffering COMPLETE for sentence [${nextIndex + 1}/${_sentences.length}] (${wavBytes.length} bytes, ${durationMs}ms) <<<',
             );
 
+            final transferable = TransferableTypedData.fromList([wavBytes]);
             if (_currentIndex == nextIndex) {
               _toMainPort.send(
                 PlayAudioBytesEvent(
                   sentenceIndex: nextIndex,
-                  wavBytes: wavBytes,
+                  transferableWav: transferable,
                   durationMs: durationMs,
                   sentenceText: nextSentence.text,
                   startAnchor: nextSentence.startAnchor,
@@ -578,7 +605,7 @@ class TtsIsolateWorker {
               _toMainPort.send(
                 PrebufferedAudioBytesEvent(
                   sentenceIndex: nextIndex,
-                  wavBytes: wavBytes,
+                  transferableWav: transferable,
                   durationMs: durationMs,
                   sentenceText: nextSentence.text,
                   startAnchor: nextSentence.startAnchor,
@@ -664,6 +691,69 @@ class TtsIsolateWorker {
     _emitState();
   }
 
+  void _cancelIdleUnloadTimer() {
+    _idleUnloadTimer?.cancel();
+    _idleUnloadTimer = null;
+  }
+
+  void _scheduleIdleUnloadTimer() {
+    _cancelIdleUnloadTimer();
+    if (_state.isPaused || _state.isPlaying) return;
+    if (_engineBridge == null && _initializingBridgeFuture == null) return;
+    _idleUnloadTimer = Timer(_idleUnloadTimeout, () {
+      _idleUnloadTimer = null;
+      unawaited(_unloadIdleSession());
+    });
+  }
+
+  Future<void> _unloadIdleSession() async {
+    if (!_state.isStopped && !_state.isCompleted) return;
+    if (_synthesizingIndex != null) return;
+
+    if (_initializingBridgeFuture != null) {
+      try {
+        await _initializingBridgeFuture;
+      } catch (_) {}
+      if ((!_state.isStopped && !_state.isCompleted) ||
+          _synthesizingIndex != null) {
+        return;
+      }
+    }
+
+    final bridge = _engineBridge;
+    if (bridge == null || !bridge.isInitialized) return;
+
+    AppLogger.d(
+      '>>> [TTS ISOLATE] Idle timeout (${_idleUnloadTimeout.inMilliseconds}ms) reached; unloading TTS engine session <<<',
+    );
+
+    if (!_hasInjectedBridge) {
+      _engineBridge = null;
+    }
+    _activeVoiceId = null;
+    _activeEngineType = null;
+
+    final unloadFuture = () async {
+      try {
+        await bridge.dispose();
+      } catch (e, st) {
+        AppLogger.w(
+          '>>> [TTS ISOLATE] Error unloading idle TTS session: $e <<<',
+          e,
+          st,
+        );
+      }
+    }();
+    _unloadingBridgeFuture = unloadFuture;
+    try {
+      await unloadFuture;
+    } finally {
+      if (identical(_unloadingBridgeFuture, unloadFuture)) {
+        _unloadingBridgeFuture = null;
+      }
+    }
+  }
+
   void _stop({int? generation}) {
     _invalidateLookahead(generation);
     _engineBridge?.stop();
@@ -672,6 +762,7 @@ class TtsIsolateWorker {
     );
     _emitState();
     _toMainPort.send(StopAudioEvent(generation: _playbackGeneration));
+    _scheduleIdleUnloadTimer();
   }
 
   void _nextSentence({int? generation}) {
@@ -765,6 +856,7 @@ class TtsIsolateWorker {
         playbackState: TtsPlaybackState.completed,
       );
       _emitState();
+      _scheduleIdleUnloadTimer();
     }
   }
 

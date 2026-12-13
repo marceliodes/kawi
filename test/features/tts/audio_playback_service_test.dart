@@ -403,6 +403,8 @@ void main() {
       );
       expect(service.hasPrebufferedAudio, isTrue);
       expect(service.prebufferedSentenceIndex, equals(1));
+      // Prebuffered WAV bytes are released from Dart heap immediately after disk enqueue
+      expect(service.debugPrebufferedRetainedWavBytes, equals(0));
 
       // Trigger audio player completion on sentence 0
       fakePlayer.triggerComplete();

@@ -6,7 +6,15 @@ void main() {
     test('reserves cores on <= 4 core CPUs (intraOp: 1, interOp: 1)', () {
       for (final cores in [1, 2, 3, 4]) {
         expect(
-          computeOnnxThreadConfig(processorCount: cores),
+          computeOnnxThreadConfig(processorCount: cores, isAndroid: false),
+          OnnxThreadConfig(
+            intraOpNumThreads: 1,
+            interOpNumThreads: 1,
+            totalProcessors: cores,
+          ),
+        );
+        expect(
+          computeOnnxThreadConfig(processorCount: cores, isAndroid: true),
           OnnxThreadConfig(
             intraOpNumThreads: 1,
             interOpNumThreads: 1,
@@ -16,9 +24,22 @@ void main() {
       }
     });
 
-    test('reserves 3 cores on 5-8 core laptops', () {
+    test('caps intraOp threads at 2 on > 4 core Android big.LITTLE devices', () {
+      for (final cores in [5, 6, 8, 12]) {
+        expect(
+          computeOnnxThreadConfig(processorCount: cores, isAndroid: true),
+          OnnxThreadConfig(
+            intraOpNumThreads: 2,
+            interOpNumThreads: 1,
+            totalProcessors: cores,
+          ),
+        );
+      }
+    });
+
+    test('reserves 3 cores on 5-8 core desktop laptops', () {
       expect(
-        computeOnnxThreadConfig(processorCount: 6),
+        computeOnnxThreadConfig(processorCount: 6, isAndroid: false),
         const OnnxThreadConfig(
           intraOpNumThreads: 3,
           interOpNumThreads: 1,
@@ -26,7 +47,7 @@ void main() {
         ),
       );
       expect(
-        computeOnnxThreadConfig(processorCount: 8),
+        computeOnnxThreadConfig(processorCount: 8, isAndroid: false),
         const OnnxThreadConfig(
           intraOpNumThreads: 5,
           interOpNumThreads: 1,
@@ -35,9 +56,9 @@ void main() {
       );
     });
 
-    test('caps intraOp threads at 6 on high-core CPUs', () {
+    test('caps intraOp threads at 6 on high-core desktop CPUs', () {
       expect(
-        computeOnnxThreadConfig(processorCount: 16),
+        computeOnnxThreadConfig(processorCount: 16, isAndroid: false),
         const OnnxThreadConfig(
           intraOpNumThreads: 6,
           interOpNumThreads: 1,

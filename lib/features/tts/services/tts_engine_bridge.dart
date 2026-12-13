@@ -224,6 +224,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
     final options = OrtSessionOptions(
       intraOpNumThreads: config.intraOpNumThreads,
       interOpNumThreads: config.interOpNumThreads,
+      useArena: false,
     );
 
     final modelPath = _resolvedModelPath ?? _modelManager.modelPath;
@@ -390,6 +391,16 @@ class KokoroEngineBridge implements TtsEngineBridge {
     }
   }
 
+  @visibleForTesting
+  int get cachedVoiceEmbeddingCount => _voiceCache.length;
+
+  @visibleForTesting
+  set debugResolvedModelPath(String? path) => _resolvedModelPath = path;
+
+  @visibleForTesting
+  Future<Float32List> loadVoiceEmbeddingForTesting(String voice) =>
+      _getVoiceEmbedding(voice);
+
   Future<Float32List> _getVoiceEmbedding(String voice) async {
     final cached = _voiceCache[voice];
     if (cached != null) return cached;
@@ -400,8 +411,13 @@ class KokoroEngineBridge implements TtsEngineBridge {
         : _modelManager.modelDir;
     final path = p.join(modelDir, 'voices', fileName);
     final bytes = await File(path).readAsBytes();
-    final embedding = bytes.buffer.asFloat32List();
-    _voiceCache[voice] = embedding;
+    final embedding = bytes.buffer.asFloat32List(
+      bytes.offsetInBytes,
+      bytes.lengthInBytes ~/ Float32List.bytesPerElement,
+    );
+    _voiceCache
+      ..clear()
+      ..[voice] = embedding;
     return embedding;
   }
 
@@ -641,11 +657,17 @@ class KokoroEngineBridge implements TtsEngineBridge {
       await v.dispose();
     }
 
-    var audio = rawList is List<double>
-        ? Float32List.fromList(rawList)
-        : Float32List.fromList(
-            rawList.map((e) => (e as num).toDouble()).toList(),
-          );
+    Float32List audio;
+    if (rawList is Float32List) {
+      audio = rawList;
+    } else if (rawList is List<double>) {
+      audio = Float32List.fromList(rawList);
+    } else {
+      audio = Float32List(rawList.length);
+      for (var i = 0; i < rawList.length; i++) {
+        audio[i] = (rawList[i] as num).toDouble();
+      }
+    }
 
     if (audio.length > 5000) {
       audio = Float32List.sublistView(audio, 0, audio.length - 5000);
@@ -983,7 +1005,7 @@ class PiperEngineBridge implements TtsEngineBridge {
               AppLogger.d(
                 '>>> [PIPER BRIDGE] Piper finished synthesis: ${bytes.length} bytes (${durationMs}ms) for sentence: "$text" <<<',
               );
-              onAudioBytes?.call(Uint8List.fromList(bytes), durationMs);
+              onAudioBytes?.call(bytes, durationMs);
               return;
             }
           }
