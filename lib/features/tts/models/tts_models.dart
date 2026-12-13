@@ -381,20 +381,6 @@ class StateUpdatedEvent extends TtsEvent {
   final int generation;
 }
 
-class AudioBufferEvent extends TtsEvent {
-  const AudioBufferEvent({
-    required this.sentenceIndex,
-    required this.samples,
-    this.sampleRate = 24000,
-    this.generation = 0,
-  });
-
-  final int sentenceIndex;
-  final List<double> samples;
-  final int sampleRate;
-  final int generation;
-}
-
 class PlayAudioBytesEvent extends TtsEvent {
   const PlayAudioBytesEvent({
     required this.sentenceIndex,

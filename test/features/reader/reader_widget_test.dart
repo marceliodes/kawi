@@ -18,9 +18,9 @@ import 'package:kawi/features/reader/providers/reader_settings_provider.dart';
 import 'package:kawi/features/reader/screens/reader_screen.dart';
 import 'package:kawi/features/reader/services/document_extractor.dart';
 import 'package:kawi/features/reader/widgets/reader_canvas.dart';
-import 'package:kawi/features/reader/widgets/toc_drawer.dart';
+import 'package:kawi/features/reader/widgets/reader_navigation_drawer.dart';
 import 'package:kawi/features/reader/widgets/tts_control_bar.dart';
-import 'package:kawi/features/reader/widgets/typography_settings_sheet.dart';
+import 'package:kawi/shared/widgets/settings_modal.dart';
 import 'package:kawi/features/tts/models/tts_models.dart';
 import 'package:kawi/features/tts/providers/tts_provider.dart';
 import 'package:kawi/features/tts/providers/voice_manager_provider.dart';
@@ -124,7 +124,7 @@ void main() {
   );
 
   testWidgets(
-    'tapping Reader Settings opens ReaderSettingsModal and modifies settings',
+    'tapping Reader Settings opens SettingsModal and modifies settings',
     (tester) async {
       final container = ProviderContainer(
         overrides: [
@@ -147,7 +147,7 @@ void main() {
       await tester.tap(find.byTooltip('Settings'));
       await tester.pump(const Duration(milliseconds: 500));
 
-      expect(find.byType(ReaderSettingsModal), findsOneWidget);
+      expect(find.byType(SettingsModal), findsOneWidget);
       expect(find.text('Settings'), findsOneWidget);
       expect(find.text('Display'), findsOneWidget);
       expect(find.text('Audio'), findsOneWidget);
@@ -180,7 +180,7 @@ void main() {
   );
 
   testWidgets(
-    'tapping Table of Contents opens TocDrawer and navigates on chapter select',
+    'tapping Table of Contents opens ReaderNavigationDrawer and navigates on chapter select',
     (tester) async {
       final container = ProviderContainer(
         overrides: [
@@ -208,21 +208,21 @@ void main() {
       expect(scaffoldState.isDrawerOpen, isTrue);
       expect(
         find.descendant(
-          of: find.byType(TocDrawer),
+          of: find.byType(ReaderNavigationDrawer),
           matching: find.text('Book One'),
         ),
         findsOneWidget,
       );
       expect(
         find.descendant(
-          of: find.byType(TocDrawer),
+          of: find.byType(ReaderNavigationDrawer),
           matching: find.text('Book Two'),
         ),
         findsOneWidget,
       );
       expect(
         find.descendant(
-          of: find.byType(TocDrawer),
+          of: find.byType(ReaderNavigationDrawer),
           matching: find.text('Book Three'),
         ),
         findsOneWidget,
@@ -231,14 +231,14 @@ void main() {
       // Select Book Two (page 4, index 3)
       await tester.tap(
         find.descendant(
-          of: find.byType(TocDrawer),
+          of: find.byType(ReaderNavigationDrawer),
           matching: find.text('Book Two'),
         ),
       );
       await tester.pump(const Duration(milliseconds: 500));
       await tester.pump(const Duration(milliseconds: 200));
 
-      // Verify TocDrawer closed
+      // Verify ReaderNavigationDrawer closed
       expect(scaffoldState.isDrawerOpen, isFalse);
 
       // Verify chapter name in status

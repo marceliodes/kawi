@@ -228,7 +228,7 @@ void main() {
     }
 
     setUp(() async {
-      currentNow = DateTime(2026, 12, 8, 22, 30, 0);
+      currentNow = DateTime(2026, 12, 8, 22, 30);
       db = AppDatabase(NativeDatabase.memory());
       player = FakeAudioPlayer();
       bridge = _FullSpyMediaSessionBridge();

@@ -23,7 +23,7 @@ import 'package:kawi/features/reader/providers/reader_settings_provider.dart';
 import 'package:kawi/features/reader/screens/reader_screen.dart';
 import 'package:kawi/features/reader/services/document_extractor.dart';
 import 'package:kawi/features/reader/widgets/reader_canvas.dart';
-import 'package:kawi/features/reader/widgets/reader_settings_modal.dart';
+import 'package:kawi/shared/widgets/settings_modal.dart';
 import 'package:kawi/features/tts/models/tts_models.dart';
 import 'package:kawi/features/tts/providers/tts_provider.dart';
 import 'package:kawi/features/tts/providers/voice_manager_provider.dart';
@@ -106,7 +106,7 @@ void main() {
         data: themeData,
         child: MaterialApp(
           home: Scaffold(
-            body: ReaderSettingsModal(
+            body: SettingsModal(
               initialTab: initialTab,
               onToggleTts: onToggleTts,
             ),
@@ -130,7 +130,7 @@ void main() {
     );
   }
 
-  group('ReaderSettingsModal Unit & Widget Tests', () {
+  group('SettingsModal Unit & Widget Tests', () {
     testWidgets('renders Display and Audio segmented tabs', (tester) async {
       tester.view.physicalSize = const Size(1200, 900);
       tester.view.devicePixelRatio = 1.0;
@@ -287,7 +287,7 @@ void main() {
               home: Builder(
                 builder: (context) => Scaffold(
                   body: ElevatedButton(
-                    onPressed: () => ReaderSettingsModal.show(context),
+                    onPressed: () => SettingsModal.show(context),
                     child: const Text('Open Modal'),
                   ),
                 ),
@@ -302,13 +302,13 @@ void main() {
       await tester.tap(find.text('Open Modal'));
       await tester.pumpAndSettle();
 
-      expect(find.byType(ReaderSettingsModal), findsOneWidget);
+      expect(find.byType(SettingsModal), findsOneWidget);
 
       // Press Escape
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
 
-      expect(find.byType(ReaderSettingsModal), findsNothing);
+      expect(find.byType(SettingsModal), findsNothing);
     });
 
     testWidgets('closing modal via Esc restores focus back to reader canvas', (
@@ -352,13 +352,13 @@ void main() {
       await tester.tap(settingsButton);
       await tester.pumpAndSettle();
 
-      expect(find.byType(ReaderSettingsModal), findsOneWidget);
+      expect(find.byType(SettingsModal), findsOneWidget);
 
       // Close modal with Escape
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
 
-      expect(find.byType(ReaderSettingsModal), findsNothing);
+      expect(find.byType(SettingsModal), findsNothing);
 
       // ReaderCanvas state should now have focus restored
       final canvasState = tester.state<ReaderCanvasState>(
@@ -587,7 +587,7 @@ void main() {
             filePath: '/sandbox/meditations.epub',
             format: 'epub',
             pageCount: const Value(150),
-            addedAt: DateTime.utc(2026, 1, 1),
+            addedAt: DateTime.utc(2026),
           ),
         );
 
@@ -746,7 +746,7 @@ void main() {
           child: ReaderTheme(
             data: themeData,
             child: const MaterialApp(
-              home: Scaffold(body: ReaderSettingsModal(showTextAlignment: true)),
+              home: Scaffold(body: SettingsModal()),
             ),
           ),
         ),
@@ -775,7 +775,7 @@ void main() {
           child: ReaderTheme(
             data: themeData,
             child: const MaterialApp(
-              home: Scaffold(body: ReaderSettingsModal(showTextAlignment: false)),
+              home: Scaffold(body: SettingsModal(showTextAlignment: false)),
             ),
           ),
         ),
@@ -806,7 +806,7 @@ void main() {
               data: themeData,
               child: const MaterialApp(
                 home: Scaffold(
-                  body: ReaderSettingsModal(
+                  body: SettingsModal(
                     showTextAlignment: false,
                     showPdfViewMode: true,
                     activeFilePath: '/test/sample.pdf',
@@ -838,9 +838,8 @@ void main() {
               data: themeData,
               child: const MaterialApp(
                 home: Scaffold(
-                  body: ReaderSettingsModal(
+                  body: SettingsModal(
                     showTextAlignment: false,
-                    showPdfViewMode: false,
                   ),
                 ),
               ),
@@ -873,7 +872,7 @@ void main() {
             child: ReaderTheme(
               data: themeData,
               child: const MaterialApp(
-                home: Scaffold(body: ReaderSettingsModal()),
+                home: Scaffold(body: SettingsModal()),
               ),
             ),
           ),

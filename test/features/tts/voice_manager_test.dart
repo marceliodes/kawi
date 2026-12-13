@@ -417,7 +417,6 @@ void main() {
               id: 'piper-en_US-amy-medium',
               name: 'Piper - Amy',
               engineType: TtsEngineType.piper,
-              isInstalled: false,
             ),
           ],
         );

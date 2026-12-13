@@ -37,14 +37,14 @@ void main() {
             author: const Value('Author'),
             filePath: '/tmp/kept.epub',
             format: 'epub',
-            addedAt: DateTime(2026, 1, 1),
+            addedAt: DateTime(2026),
           ),
         );
         await db.insertShelf(
           ShelvesCompanion.insert(
             id: shelfId,
             name: 'Sci-Fi',
-            createdAt: DateTime(2026, 1, 1),
+            createdAt: DateTime(2026),
           ),
         );
         await db.addDocumentToShelf(docId, shelfId);
@@ -69,7 +69,7 @@ void main() {
         ShelvesCompanion.insert(
           id: shelfId,
           name: 'Old Name',
-          createdAt: DateTime(2026, 1, 1),
+          createdAt: DateTime(2026),
         ),
       );
 
@@ -88,7 +88,7 @@ void main() {
           ShelvesCompanion.insert(
             id: shelfId,
             name: 'Philosophy',
-            createdAt: DateTime(2026, 1, 1),
+            createdAt: DateTime(2026),
           ),
         );
 

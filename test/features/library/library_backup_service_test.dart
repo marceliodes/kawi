@@ -38,7 +38,7 @@ void main() {
 
     test('exports versioned JSON and excludes device-local TTS voice keys', () async {
       final addedAt = DateTime.utc(2026, 1, 10, 8, 30);
-      final readAt = DateTime.utc(2026, 2, 1, 14, 0);
+      final readAt = DateTime.utc(2026, 2, 1, 14);
 
       await sourceDb.insertOrUpdateDocument(
         DocumentsCompanion.insert(
@@ -172,8 +172,8 @@ void main() {
     test(
       'restores by content hash and metadata fallback, skips unmatched/ambiguous, and is idempotent',
       () async {
-        final t0 = DateTime.utc(2026, 1, 1);
-        final t1 = DateTime.utc(2026, 2, 1);
+        final t0 = DateTime.utc(2026);
+        final t1 = DateTime.utc(2026, 2);
 
         // Source has 3 books:
         // 1. hash-exact (matches target by hash)
@@ -345,7 +345,7 @@ void main() {
     );
 
     test('rolls back entire restore transaction on mid-restore error', () async {
-      final t0 = DateTime.utc(2026, 1, 1);
+      final t0 = DateTime.utc(2026);
       await targetDb.insertOrUpdateDocument(
         DocumentsCompanion.insert(
           id: 'doc-keep',

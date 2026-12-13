@@ -42,7 +42,6 @@ class PdfPageSheet extends StatelessWidget {
         borderRadius: BorderRadius.circular(Radii.sm),
         border: Border.all(
           color: theme.pdfPageBorder,
-          width: PdfPageLayoutMetrics.borderWidth,
         ),
         boxShadow: theme.pdfPageShadows,
       ),

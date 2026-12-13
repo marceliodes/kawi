@@ -226,15 +226,3 @@ List<DocumentEntry> filterAndSortDocuments(
 
   return filtered;
 }
-
-final filteredLibraryDocumentsProvider =
-    Provider.autoDispose<AsyncValue<List<DocumentEntry>>>((ref) {
-      final documentsAsync = ref.watch(documentsStreamProvider);
-      final query = ref.watch(librarySearchQueryProvider);
-      final sortOption = ref.watch(librarySortProvider);
-
-      return documentsAsync.whenData(
-        (docs) =>
-            filterAndSortDocuments(docs, query: query, sortOption: sortOption),
-      );
-    });

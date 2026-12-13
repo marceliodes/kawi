@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -254,10 +256,16 @@ void main() {
       }
 
       var emissions = 0;
+      final firstEmission = Completer<void>();
       final sub = db
           .watchHighlightsForDocument('doc-parent')
           .skip(1)
-          .listen((_) => emissions++);
+          .listen((_) {
+            emissions++;
+            if (!firstEmission.isCompleted) {
+              firstEmission.complete();
+            }
+          });
       addTearDown(sub.cancel);
 
       await db.updateHighlightsColorBatch([
@@ -265,7 +273,8 @@ void main() {
         'hl-3',
         'hl-1',
       ], 'underline');
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await firstEmission.future.timeout(const Duration(seconds: 5));
+      await pumpEventQueue();
 
       expect(emissions, 1);
       final all = await db.getHighlightsForDocument('doc-parent');

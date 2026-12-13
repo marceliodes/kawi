@@ -139,7 +139,7 @@ void main() {
     testWidgets(
       'long-press enters selection mode, tapping toggles items without opening reader, and Select All / Deselect All work',
       (tester) async {
-        await seedBooks(count: 3);
+        await seedBooks();
         await pumpLibrary(tester);
 
         expect(find.byKey(const Key('library_selection_bar')), findsNothing);
@@ -193,7 +193,7 @@ void main() {
       'no Select button in toolbar; long-press, Ctrl+Click, Cancel button, and Escape key enter and exit selection mode',
       (tester) async {
         await seedBooks(count: 2);
-        await pumpLibrary(tester, viewportSize: const Size(1100, 800));
+        await pumpLibrary(tester);
 
         // Toolbar Select button has been removed on desktop too
         expect(
@@ -239,7 +239,7 @@ void main() {
     testWidgets(
       'batch Mark Complete and Mark Incomplete update database completion state and exit selection mode',
       (tester) async {
-        final docs = await seedBooks(count: 3);
+        final docs = await seedBooks();
         await pumpLibrary(tester);
 
         // Select first two cards (docs[2] and docs[1] under default newest-first sort)
@@ -282,12 +282,12 @@ void main() {
     testWidgets(
       'batch Add to Collection adds selected books to existing or newly created collections idempotently',
       (tester) async {
-        final docs = await seedBooks(count: 3);
+        final docs = await seedBooks();
         await db.insertShelf(
           ShelvesCompanion.insert(
             id: 'shelf-scifi',
             name: 'Sci-Fi',
-            createdAt: DateTime(2026, 1, 1),
+            createdAt: DateTime(2026),
           ),
         );
         // Pre-add docs[2] to verify duplicate insertion is handled gracefully
@@ -375,7 +375,7 @@ void main() {
     testWidgets(
       'batch delete confirmation removes selected books, annotations, and cover files and exits selection mode',
       (tester) async {
-        final docs = await seedBooks(count: 3);
+        final docs = await seedBooks();
         await pumpLibrary(tester);
 
         // Enter selection mode and select doc-1 and doc-2

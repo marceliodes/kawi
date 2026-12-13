@@ -89,9 +89,7 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
       onPrevious: service.previousSentence,
     );
 
-    ref.onDispose(() {
-      service.bindSessionTransportCallbacks();
-    });
+    ref.onDispose(service.bindSessionTransportCallbacks);
 
     return const TtsSessionState();
   }

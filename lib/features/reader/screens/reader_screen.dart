@@ -27,11 +27,10 @@ import '../providers/reader_settings_provider.dart';
 import '../services/chapter_paginator.dart';
 import '../services/document_extractor.dart';
 import '../services/pdf_page_raster_cache.dart';
+import '../../../shared/widgets/settings_modal.dart';
 import '../widgets/reader_canvas.dart';
+import '../widgets/reader_navigation_drawer.dart';
 import '../widgets/reader_search_hud.dart';
-import '../widgets/reader_settings_modal.dart';
-import '../widgets/toc_drawer.dart';
-import '../widgets/typography_settings_sheet.dart';
 import '../widgets/tts_control_bar.dart';
 import '../providers/search_provider.dart';
 import '../../tts/providers/tts_provider.dart';
@@ -990,7 +989,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     SettingsTab initialTab = SettingsTab.display,
   ]) async {
     _canvasKey.currentState?.clearAllSelections();
-    await ReaderSettingsModal.show(
+    await SettingsModal.show(
       context,
       initialTab: initialTab,
       onToggleTts: _toggleTtsPlayback,
@@ -1053,6 +1052,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           }
           return;
         }
+        if (!mounted) return;
 
         String textToRead = '';
 
@@ -1571,7 +1571,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   Widget build(BuildContext context) {
     final theme = ReaderTheme.of(context);
     final settings = ref.watch(readerSettingsProvider);
-    final isTtsPlaying = ref.watch(ttsProvider.select((s) => s.isPlaying));
+    final isTtsPlaying = ref.watch(ttsStateProvider.select((s) => s.isPlaying));
     final isReflowable = _isReflowable;
 
     // Keep mounted reader viewport synced when the headless TTS session
@@ -1769,7 +1769,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
             backgroundColor: isReflowable
                 ? theme.bgCanvas
                 : theme.pdfViewportBackdrop,
-            drawer: TocDrawer(
+            drawer: ReaderNavigationDrawer(
               documentId: widget.document.id,
               filePath: widget.document.filePath,
               documentTitle: widget.document.title,
@@ -2474,6 +2474,3 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     );
   }
 }
-
-/// Alias for [ReaderScreen] to support both naming conventions.
-typedef DocumentViewerScreen = ReaderScreen;

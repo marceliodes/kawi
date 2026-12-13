@@ -49,7 +49,7 @@ void main() {
             coverPath: Value(coverFile.path),
             format: 'epub',
             pageCount: const Value(5),
-            addedAt: DateTime(2026, 1, 1),
+            addedAt: DateTime(2026),
           ),
         );
 
@@ -57,7 +57,7 @@ void main() {
           ShelvesCompanion.insert(
             id: 'shelf-1',
             name: 'Favorites',
-            createdAt: DateTime(2026, 1, 1),
+            createdAt: DateTime(2026),
           ),
         );
         await db.addDocumentToShelf(docId, 'shelf-1');
@@ -66,7 +66,7 @@ void main() {
           ReadingProgressesCompanion.insert(
             documentId: docId,
             lastReadPageIndex: const Value(2),
-            updatedAt: DateTime(2026, 1, 1),
+            updatedAt: DateTime(2026),
           ),
         );
 
@@ -78,7 +78,7 @@ void main() {
             paragraphIndex: 0,
             charOffset: 0,
             snippet: 'Bookmark snippet',
-            createdAt: DateTime(2026, 1, 1),
+            createdAt: DateTime(2026),
           ),
         );
 
@@ -94,7 +94,7 @@ void main() {
             endCharOffset: 5,
             highlightedText: 'Hello',
             colorHex: '#FFE082',
-            createdAt: DateTime(2026, 1, 1),
+            createdAt: DateTime(2026),
           ),
         );
 
@@ -133,7 +133,7 @@ void main() {
           filePath: '/nonexistent/book.epub',
           format: 'epub',
           pageCount: 10,
-          addedAt: DateTime(2026, 1, 1),
+          addedAt: DateTime(2026),
           isCompleted: false,
           fileSizeBytes: 1234,
         );

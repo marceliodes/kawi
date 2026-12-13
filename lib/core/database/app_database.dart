@@ -373,24 +373,6 @@ class AppDatabase extends _$AppDatabase {
         .get();
   }
 
-  Stream<List<HighlightEntry>> watchHighlightsForChapter({
-    required String documentId,
-    required int chapterIndex,
-  }) {
-    return (select(highlights)
-          ..where(
-            (t) =>
-                t.documentId.equals(documentId) &
-                t.startChapterIndex.isSmallerOrEqualValue(chapterIndex) &
-                t.endChapterIndex.isBiggerOrEqualValue(chapterIndex),
-          )
-          ..orderBy([
-            (t) => OrderingTerm(expression: t.startParagraphIndex),
-            (t) => OrderingTerm(expression: t.startCharOffset),
-          ]))
-        .watch();
-  }
-
   Future<void> insertHighlight(HighlightsCompanion highlight) {
     return into(highlights).insertOnConflictUpdate(highlight);
   }
@@ -440,12 +422,6 @@ class AppDatabase extends _$AppDatabase {
         );
       }
     });
-  }
-
-  Future<void> deleteHighlightsForDocument(String documentId) {
-    return (delete(
-      highlights,
-    )..where((t) => t.documentId.equals(documentId))).go();
   }
 
   Future<List<DocumentEntry>> getAllDocuments() {

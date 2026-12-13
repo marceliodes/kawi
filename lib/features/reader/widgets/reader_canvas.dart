@@ -146,8 +146,6 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
       _effectiveEpubPageController.hasClients &&
       _effectiveEpubPageController.positions.length == 1;
 
-  bool get isEpubPageControllerReady => _isEpubPageControllerReady;
-
   bool get _isPageControllerReady =>
       widget.pageController.hasClients &&
       widget.pageController.positions.length == 1;
@@ -3302,7 +3300,7 @@ class _PageContentWidgetState extends ConsumerState<_PageContentWidget> {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
           if (_activeSelection == null) {
-            clearSelection(unfocus: true);
+            clearSelection();
             _parentCanvasState?.requestFocus();
           }
         });
@@ -3311,8 +3309,9 @@ class _PageContentWidgetState extends ConsumerState<_PageContentWidget> {
   }
 
   void _scrollIntoMiddleThird() {
-    if (!mounted || widget.isUserDesynced || widget.settings.isPaginated)
+    if (!mounted || widget.isUserDesynced || widget.settings.isPaginated) {
       return;
+    }
     final ttsState = ref.read(ttsStateProvider);
     if (!ttsState.isPlaying) return;
 
@@ -4256,7 +4255,7 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
           if (_activeSelection == null) {
-            clearSelection(unfocus: true);
+            clearSelection();
             _parentCanvasState?.requestFocus();
           }
         });
@@ -4284,11 +4283,13 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
 
   void scrollNodeIntoView({bool force = false}) {
     final readerSettings = ref.read(readerSettingsProvider);
-    if (!mounted || !widget.isContinuous || !readerSettings.ttsAutoAdvance)
+    if (!mounted || !widget.isContinuous || !readerSettings.ttsAutoAdvance) {
       return;
+    }
     if (widget.isUserDesynced) return;
-    if (!force && _parentCanvasState?.isAutoScrollSuspendedByUser == true)
+    if (!force && _parentCanvasState?.isAutoScrollSuspendedByUser == true) {
       return;
+    }
 
     final box = context.findRenderObject() as RenderBox?;
     if (box == null || !box.hasSize) return;

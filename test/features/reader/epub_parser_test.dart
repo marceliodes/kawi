@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -541,15 +542,20 @@ void main() {
 
         // 5. BookSearchEngine scans deep nested chapters & resolves nested chapter title
         final foundGroups = <SearchResultGroup>[];
+        final searchDone = Completer<void>();
         await BookSearchEngine.startSearch(
           filePath: epubPath,
           query: const SearchQuery(query: 'Pierreskeyword'),
           onBatch: foundGroups.add,
           onProgress: (_, _) {},
-          onComplete: (_, _) {},
-          onError: (err) => fail('Search error: $err'),
+          onComplete: (_, _) {
+            if (!searchDone.isCompleted) searchDone.complete();
+          },
+          onError: (err) {
+            if (!searchDone.isCompleted) searchDone.completeError(err);
+          },
         );
-        await Future<void>.delayed(const Duration(milliseconds: 250));
+        await searchDone.future.timeout(const Duration(seconds: 10));
         expect(foundGroups, isNotEmpty);
         expect(foundGroups.first.chapterIndex, 5);
         expect(foundGroups.first.chapterTitle, 'II');

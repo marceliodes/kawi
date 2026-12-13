@@ -314,7 +314,7 @@ void main() {
           filePath: '/sandbox/iliad.epub',
           format: 'epub',
           pageCount: const Value(320),
-          addedAt: DateTime(2026, 1, 1),
+          addedAt: DateTime(2026),
           isCompleted: const Value(false),
         ),
       );

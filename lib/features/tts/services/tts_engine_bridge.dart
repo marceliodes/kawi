@@ -25,10 +25,6 @@ import 'onnx_thread_profiler.dart';
 import 'tts_text_normalizer.dart';
 
 typedef UtteranceDoneCallback = void Function();
-typedef AudioBufferCallback = void Function(
-  List<double> samples,
-  int sampleRate,
-);
 typedef AudioBytesCallback = void Function(
   Uint8List wavBytes,
   int durationMs,
@@ -58,7 +54,6 @@ abstract class TtsEngineBridge {
     double pitch = 1.0,
     bool Function()? isCancelled,
     required UtteranceDoneCallback onDone,
-    AudioBufferCallback? onAudioBuffer,
     AudioBytesCallback? onAudioBytes,
   });
 
@@ -112,7 +107,6 @@ class KokoroEngineBridge implements TtsEngineBridge {
   final Map<String, Float32List> _voiceCache = {};
 
   OrtSession? _session;
-  OnnxThreadConfig? _threadConfig;
   bool _initialized = false;
   bool _isSpeaking = false;
   bool _isPaused = false;
@@ -121,9 +115,6 @@ class KokoroEngineBridge implements TtsEngineBridge {
   String? _resolvedModelPath;
   RootIsolateToken? _rootIsolateToken;
   PiperEngineBridge? _fallbackPiperBridge;
-
-  /// Exposed for diagnostics and testing.
-  OnnxThreadConfig? get threadConfig => _threadConfig;
 
   /// Global flag tracking whether the Kokoro ONNX model opset is supported
   /// by the native onnxruntime library linked on this platform.
@@ -230,7 +221,6 @@ class KokoroEngineBridge implements TtsEngineBridge {
     _phonemizer.initialize(dataPath: espeakDataPath);
 
     final config = computeOnnxThreadConfig();
-    _threadConfig = config;
     final options = OrtSessionOptions(
       intraOpNumThreads: config.intraOpNumThreads,
       interOpNumThreads: config.interOpNumThreads,
@@ -296,7 +286,6 @@ class KokoroEngineBridge implements TtsEngineBridge {
     double pitch = 1.0,
     bool Function()? isCancelled,
     required UtteranceDoneCallback onDone,
-    AudioBufferCallback? onAudioBuffer,
     AudioBytesCallback? onAudioBytes,
   }) async {
     if (_fallbackPiperBridge != null) {
@@ -306,7 +295,6 @@ class KokoroEngineBridge implements TtsEngineBridge {
         pitch: pitch,
         isCancelled: isCancelled,
         onDone: onDone,
-        onAudioBuffer: onAudioBuffer,
         onAudioBytes: onAudioBytes,
       );
     }
@@ -346,9 +334,6 @@ class KokoroEngineBridge implements TtsEngineBridge {
         AppLogger.d(
           '[TTS Worker] Kokoro finished inference: ${pcm.length} samples (${durationMs}ms) for sentence: "$text"',
         );
-        if (pcm.isNotEmpty) {
-          onAudioBuffer?.call(pcm.toList(), _sampleRate);
-        }
       } catch (e, st) {
         AppLogger.w(
           '[KokoroEngineBridge] Synthesis failed ($e). Falling back to Piper.',
@@ -373,7 +358,6 @@ class KokoroEngineBridge implements TtsEngineBridge {
             pitch: pitch,
             isCancelled: isCancelled,
             onDone: onDone,
-            onAudioBuffer: onAudioBuffer,
             onAudioBytes: onAudioBytes,
           );
           return;
@@ -952,7 +936,6 @@ class PiperEngineBridge implements TtsEngineBridge {
     double pitch = 1.0,
     bool Function()? isCancelled,
     required UtteranceDoneCallback onDone,
-    AudioBufferCallback? onAudioBuffer,
     AudioBytesCallback? onAudioBytes,
   }) async {
     _ensureNativeLibrariesLoaded();
@@ -995,18 +978,8 @@ class PiperEngineBridge implements TtsEngineBridge {
           if (file.existsSync() && _isSpeaking) {
             final bytes = await file.readAsBytes();
             if (bytes.length > 44) {
-              final pcm = bytes.sublist(44);
-              final samples = <double>[];
-              for (var i = 0; i < pcm.length - 1; i += 2) {
-                final sample16 = pcm.buffer.asByteData().getInt16(
-                  i,
-                  Endian.little,
-                );
-                samples.add(sample16 / 32768.0);
-              }
-              onAudioBuffer?.call(samples, 22050);
-
-              final durationMs = ((pcm.length / (22050 * 2)) * 1000).round();
+              final pcmByteLength = bytes.length - 44;
+              final durationMs = ((pcmByteLength / (22050 * 2)) * 1000).round();
               AppLogger.d(
                 '>>> [PIPER BRIDGE] Piper finished synthesis: ${bytes.length} bytes (${durationMs}ms) for sentence: "$text" <<<',
               );
@@ -1100,7 +1073,6 @@ class MockTtsEngineBridge implements TtsEngineBridge {
     double pitch = 1.0,
     bool Function()? isCancelled,
     required UtteranceDoneCallback onDone,
-    AudioBufferCallback? onAudioBuffer,
     AudioBytesCallback? onAudioBytes,
   }) async {
     await stop();
@@ -1131,7 +1103,6 @@ class MockTtsEngineBridge implements TtsEngineBridge {
     }
     final wavBytes = encodeWav(samples: pcm, sampleRate: sampleRate);
 
-    onAudioBuffer?.call(pcm.toList(), sampleRate);
     if (onAudioBytes != null) {
       onAudioBytes(wavBytes, durationMs);
     } else {

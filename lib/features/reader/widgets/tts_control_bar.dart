@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -7,7 +6,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
 import '../../../core/theme/reader_theme.dart';
-import '../../../core/theme/reader_theme_data.dart';
 import '../../../core/theme/spacing.dart';
 import '../../../core/theme/typography.dart';
 import '../../../core/utils/logger.dart';
@@ -145,7 +143,7 @@ class _TtsControlBarState extends ConsumerState<TtsControlBar> {
 
     final theme = ReaderTheme.of(context);
     final ttsState = ref.watch(ttsStateProvider);
-    final ttsNotifier = ref.read(ttsNotifierProvider.notifier);
+    final ttsNotifier = ref.read(ttsStateProvider.notifier);
     final hasInstalledModels = ref.watch(hasInstalledTtsModelsProvider);
 
     final isPlaying = ttsState.isPlaying;
@@ -329,10 +327,10 @@ class _TtsControlBarState extends ConsumerState<TtsControlBar> {
     required bool isSleepTimerActive,
   }) {
     final btnWidth = isCompact ? 30.0 : 36.0;
-    final btnHeight = 44.0;
+    const btnHeight = 44.0;
     final btnIconSize = isCompact ? 17.0 : 19.0;
     final playWidth = isCompact ? 38.0 : 44.0;
-    final playHeight = 44.0;
+    const playHeight = 44.0;
     final playIconSize = isCompact ? 20.0 : 23.0;
     final trailingWidth = isCompact ? 30.0 : 36.0;
     final gap = isCompact ? 0.0 : Spacing.xxs;

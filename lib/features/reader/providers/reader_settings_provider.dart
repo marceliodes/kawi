@@ -84,17 +84,6 @@ class ReaderSettingsNotifier extends Notifier<ReaderSettings> {
     await _persist('reader_tts_highlight_style', style.name);
   }
 
-  Future<void> updateSettings(ReaderSettings newSettings) async {
-    state = newSettings;
-    final map = newSettings.toSettingsMap();
-    try {
-      final db = ref.read(databaseProvider);
-      for (final entry in map.entries) {
-        await db.setSetting(entry.key, entry.value);
-      }
-    } catch (_) {}
-  }
-
   Future<void> _persist(String key, String value) async {
     try {
       final db = ref.read(databaseProvider);

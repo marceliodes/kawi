@@ -176,11 +176,6 @@ class AudioPlaybackService {
   final ValueNotifier<TtsTelemetrySnapshot> telemetryNotifier =
       ValueNotifier<TtsTelemetrySnapshot>(const TtsTelemetrySnapshot());
 
-  final StreamController<AudioBufferEvent> _audioBufferController =
-      StreamController<AudioBufferEvent>.broadcast();
-  Stream<AudioBufferEvent> get audioBufferStream =>
-      _audioBufferController.stream;
-
   bool _isInitialized = false;
   Future<void>? _initFuture;
   TtsVoiceModel? _activeVoice;
@@ -305,12 +300,6 @@ class AudioPlaybackService {
           return;
         }
         _handleWorkerStateUpdate(message.state);
-      } else if (message is AudioBufferEvent) {
-        if (message.generation != 0 &&
-            message.generation != _playbackGeneration) {
-          return;
-        }
-        _audioBufferController.add(message);
       } else if (message is TtsTelemetryEvent) {
         if (!kReleaseMode) {
           telemetryNotifier.value = TtsTelemetrySnapshot(
@@ -925,7 +914,6 @@ class AudioPlaybackService {
     _fromIsolatePort.close();
     _isolate?.kill(priority: Isolate.immediate);
     _isolate = null;
-    _audioBufferController.close();
     stateNotifier.removeListener(_syncMediaSessionState);
     unawaited(_mediaSessionBridge.dispose());
     telemetryNotifier.dispose();

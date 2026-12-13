@@ -442,17 +442,6 @@ class TtsIsolateWorker {
           onDone: () {
             didCallOnDone = true;
           },
-          onAudioBuffer: (samples, sampleRate) {
-            if (_playbackGeneration != activeGen) return;
-            _toMainPort.send(
-              AudioBufferEvent(
-                sentenceIndex: targetIndex,
-                samples: samples,
-                sampleRate: sampleRate,
-                generation: activeGen,
-              ),
-            );
-          },
           onAudioBytes: (wavBytes, durationMs) {
             if (_playbackGeneration != activeGen) return;
             if (_synthesizingIndex == targetIndex) {

@@ -26,7 +26,6 @@ class _SlowSecondSentenceBridge extends MockTtsEngineBridge {
     double pitch = 1.0,
     bool Function()? isCancelled,
     required UtteranceDoneCallback onDone,
-    AudioBufferCallback? onAudioBuffer,
     AudioBytesCallback? onAudioBytes,
   }) async {
     if (text.contains('Sentence 1')) {
@@ -50,7 +49,6 @@ class _SlowSecondSentenceBridge extends MockTtsEngineBridge {
       pitch: pitch,
       isCancelled: isCancelled,
       onDone: onDone,
-      onAudioBuffer: onAudioBuffer,
       onAudioBytes: onAudioBytes,
     );
   }
@@ -143,6 +141,42 @@ void main() {
     late AudioPlaybackService service;
     late FakeAudioPlayer fakePlayer;
 
+    Future<void> waitForState(
+      AudioPlaybackService target,
+      bool Function(TtsState) predicate, {
+      Duration timeout = const Duration(seconds: 5),
+    }) async {
+      if (predicate(target.currentState)) return;
+      final completer = Completer<void>();
+      void listener() {
+        if (predicate(target.currentState) && !completer.isCompleted) {
+          completer.complete();
+        }
+      }
+
+      target.stateNotifier.addListener(listener);
+      try {
+        await completer.future.timeout(timeout);
+      } finally {
+        target.stateNotifier.removeListener(listener);
+      }
+    }
+
+    Future<void> waitUntil(
+      bool Function() predicate, {
+      Duration timeout = const Duration(seconds: 5),
+    }) async {
+      final deadline = DateTime.now().add(timeout);
+      while (!predicate()) {
+        if (DateTime.now().isAfter(deadline)) {
+          fail(
+            'Timed out after ${timeout.inMilliseconds}ms waiting for playback condition.',
+          );
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    }
+
     setUp(() async {
       fakePlayer = FakeAudioPlayer();
       service = AudioPlaybackService(audioPlayer: fakePlayer);
@@ -157,8 +191,7 @@ void main() {
       const text = 'First sentence. Second sentence! Third sentence.';
       service.loadText(text);
 
-      // Wait for isolate to process and emit updated state
-      await Future<void>.delayed(const Duration(milliseconds: 120));
+      await waitForState(service, (s) => s.totalSentences == 3);
 
       final state = service.currentState;
       expect(state.totalSentences, equals(3));
@@ -170,10 +203,13 @@ void main() {
     test('zero-model state handles play safely without crashing', () async {
       // No active voice set
       service.loadText('This should not crash.');
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await waitForState(service, (s) => s.totalSentences == 1);
 
       service.play();
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await waitForState(
+        service,
+        (s) => s.errorMessage?.contains('No TTS engine downloaded.') == true,
+      );
 
       expect(
         service.currentState.playbackState,
@@ -193,20 +229,19 @@ void main() {
         isInstalled: true,
       );
       service.setActiveVoice(mockVoice);
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await waitForState(service, (s) => s.activeVoice?.id == mockVoice.id);
 
       const text =
           'Alpha sentence with multiple words to ensure playback duration. Beta sentence.';
       service.loadText(text);
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await waitForState(service, (s) => s.totalSentences == 2);
 
       // Play
       service.play();
-      for (var i = 0; i < 20; i++) {
-        if (service.currentState.playbackState == TtsPlaybackState.playing)
-          break;
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-      }
+      await waitForState(
+        service,
+        (s) => s.playbackState == TtsPlaybackState.playing,
+      );
       expect(
         service.currentState.playbackState,
         equals(TtsPlaybackState.playing),
@@ -214,11 +249,10 @@ void main() {
 
       // Pause
       service.pause();
-      for (var i = 0; i < 20; i++) {
-        if (service.currentState.playbackState == TtsPlaybackState.paused)
-          break;
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-      }
+      await waitForState(
+        service,
+        (s) => s.playbackState == TtsPlaybackState.paused,
+      );
       expect(
         service.currentState.playbackState,
         equals(TtsPlaybackState.paused),
@@ -226,11 +260,10 @@ void main() {
 
       // Stop
       service.stop();
-      for (var i = 0; i < 20; i++) {
-        if (service.currentState.playbackState == TtsPlaybackState.stopped)
-          break;
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-      }
+      await waitForState(
+        service,
+        (s) => s.playbackState == TtsPlaybackState.stopped,
+      );
       expect(
         service.currentState.playbackState,
         equals(TtsPlaybackState.stopped),
@@ -248,26 +281,17 @@ void main() {
 
       const text = 'Part 1. Part 2. Part 3.';
       service.loadText(text);
-      for (var i = 0; i < 20; i++) {
-        if (service.currentState.totalSentences == 3) break;
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-      }
+      await waitForState(service, (s) => s.totalSentences == 3);
 
       // Next
       service.nextSentence();
-      for (var i = 0; i < 20; i++) {
-        if (service.currentState.currentSentenceIndex == 1) break;
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-      }
+      await waitForState(service, (s) => s.currentSentenceIndex == 1);
       expect(service.currentState.currentSentenceIndex, equals(1));
       expect(service.currentState.currentSentenceText, equals('Part 2.'));
 
       // Previous
       service.previousSentence();
-      for (var i = 0; i < 20; i++) {
-        if (service.currentState.currentSentenceIndex == 0) break;
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-      }
+      await waitForState(service, (s) => s.currentSentenceIndex == 0);
       expect(service.currentState.currentSentenceIndex, equals(0));
       expect(service.currentState.currentSentenceText, equals('Part 1.'));
     });
@@ -299,7 +323,7 @@ void main() {
       );
       service.setActiveVoice(mockVoice);
       service.loadText('Sentence one. Sentence two.');
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await waitForState(service, (s) => s.totalSentences == 2);
 
       expect(service.currentState.currentSentenceIndex, equals(0));
 
@@ -318,10 +342,14 @@ void main() {
           isInstalled: true,
         );
         service.setActiveVoice(mockVoice);
-        await Future<void>.delayed(const Duration(milliseconds: 60));
+        await waitForState(service, (s) => s.activeVoice?.id == mockVoice.id);
 
         service.speak('Hello world speaking now.');
-        await Future<void>.delayed(const Duration(milliseconds: 250));
+        await waitUntil(
+          () =>
+              service.currentState.playbackState == TtsPlaybackState.playing &&
+              fakePlayer.isPlaying,
+        );
 
         expect(
           service.currentState.playbackState,
@@ -359,14 +387,13 @@ void main() {
       );
       service.setActiveVoice(mockVoice);
       service.loadText('Sentence one is here. Sentence two is next.');
-      await Future<void>.delayed(const Duration(milliseconds: 60));
+      await waitForState(service, (s) => s.totalSentences == 2);
 
       service.play();
       // Wait for sentence 0 synthesis & playback to start, and sentence 1 pre-buffering to complete
-      for (var i = 0; i < 30; i++) {
-        if (service.hasPrebufferedAudio && fakePlayer.isPlaying) break;
-        await Future<void>.delayed(const Duration(milliseconds: 30));
-      }
+      await waitUntil(
+        () => service.hasPrebufferedAudio && fakePlayer.isPlaying,
+      );
 
       expect(fakePlayer.isPlaying, isTrue);
       expect(service.currentState.currentSentenceIndex, equals(0));
@@ -379,14 +406,12 @@ void main() {
 
       // Trigger audio player completion on sentence 0
       fakePlayer.triggerComplete();
-      for (var i = 0; i < 60; i++) {
-        if (service.currentState.currentSentenceIndex == 1 &&
+      await waitUntil(
+        () =>
+            service.currentState.currentSentenceIndex == 1 &&
             fakePlayer.isPlaying &&
-            fakePlayer.playCount >= 2) {
-          break;
-        }
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-      }
+            fakePlayer.playCount >= 2,
+      );
 
       // Immediate zero-gap transition to sentence 1
       expect(fakePlayer.isPlaying, isTrue);
@@ -624,10 +649,9 @@ void main() {
       );
 
       service.speak('First sentence. Second sentence.');
-      for (var i = 0; i < 40; i++) {
-        if (service.currentState.isPlaying && player.isPlaying) break;
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-      }
+      await waitUntil(
+        () => service.currentState.isPlaying && player.isPlaying,
+      );
 
       expect(fakeBridge.prepareCalls, greaterThanOrEqualTo(1));
       expect(
@@ -637,26 +661,19 @@ void main() {
 
       // Pause via OS media callback
       fakeBridge.callbacks!.onPause();
-      for (var i = 0; i < 20; i++) {
-        if (service.currentState.isPaused) break;
-        await Future<void>.delayed(const Duration(milliseconds: 15));
-      }
+      await waitForState(service, (s) => s.isPaused);
       expect(service.currentState.isPaused, isTrue);
 
       // Resume via OS media callback
       fakeBridge.callbacks!.onPlay();
-      for (var i = 0; i < 40; i++) {
-        if (service.currentState.isPlaying && player.isPlaying) break;
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-      }
+      await waitUntil(
+        () => service.currentState.isPlaying && player.isPlaying,
+      );
       expect(service.currentState.isPlaying, isTrue);
 
       // Stop releases audio session
       fakeBridge.callbacks!.onStop();
-      for (var i = 0; i < 20; i++) {
-        if (service.currentState.isStopped) break;
-        await Future<void>.delayed(const Duration(milliseconds: 15));
-      }
+      await waitForState(service, (s) => s.isStopped);
       expect(service.currentState.isStopped, isTrue);
       expect(fakeBridge.releaseCalls, greaterThanOrEqualTo(1));
     });

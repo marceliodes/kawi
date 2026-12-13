@@ -246,7 +246,7 @@ class EpubXmlSanitizer {
     }
 
     // Check if an NCX item already exists in manifest.
-    var ncxItem = manifest.findElements('item').where((item) {
+    final ncxItem = manifest.findElements('item').where((item) {
       final mediaType = item.getAttribute('media-type')?.toLowerCase() ?? '';
       final href = item.getAttribute('href')?.toLowerCase() ?? '';
       return mediaType == 'application/x-dtbncx+xml' || href.endsWith('.ncx');

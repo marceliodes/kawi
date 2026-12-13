@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:drift/drift.dart' hide Column, isNotNull;
+import 'package:drift/drift.dart' hide Column, isNotNull, isNull;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -707,19 +707,33 @@ void main() {
     );
 
     test(
-      'EpubService lazy-parses only requested initial chapter in <250ms',
+      'EpubService lazy-parses only requested initial chapter without unpacking entire book',
       () async {
         if (!epubFile.existsSync()) return;
 
-        final stopwatch = Stopwatch()..start();
-        final nodes = await EpubService.instance.extractChapterNodes(
+        EpubService.clearCache();
+        final cachedBook = await EpubService.instance.openEpub(
+          epubFile.path,
+          initialChapterIndex: 1,
+        );
+
+        final nodes = EpubService.instance.getCachedChapterNodes(
           epubFile.path,
           1,
         );
-        stopwatch.stop();
-
+        expect(nodes, isNotNull);
         expect(nodes, isNotEmpty);
-        expect(stopwatch.elapsedMilliseconds, lessThan(800));
+
+        final totalChapters = cachedBook.metadata?.pageCount ?? 0;
+        expect(totalChapters, greaterThan(cachedBook.chapterNodes.length));
+        expect(
+          EpubService.instance.getCachedChapterNodes(
+            epubFile.path,
+            totalChapters - 1,
+          ),
+          isNull,
+        );
+        EpubService.clearCache();
       },
     );
 
@@ -1144,11 +1158,10 @@ void main() {
       },
     );
 
-    test('Single-flight archive caching deduplicates concurrent book open requests and opens in <300ms', () async {
+    test('Single-flight archive caching deduplicates concurrent book open requests', () async {
       if (!epubFile.existsSync()) return;
 
       EpubService.clearCache();
-      final sw = Stopwatch()..start();
 
       final results = await Future.wait([
         EpubService.instance.extractMetadata(
@@ -1159,18 +1172,25 @@ void main() {
         EpubService.instance.extractChapterNodes(epubFile.path, 1),
         EpubService.instance.openEpub(epubFile.path, initialChapterIndex: 1),
       ]);
-      sw.stop();
 
       expect(results[0], isA<DocumentMetadata>());
       expect(results[1], isA<List<TocEntry>>());
       expect(results[2], isA<List<DocumentNode>>());
       expect(results[3], isA<CachedEpub>());
-      expect(sw.elapsedMilliseconds, lessThan(300));
 
       final cachedBook = results[3] as CachedEpub;
       expect(cachedBook.metadata, isNotNull);
       expect(cachedBook.toc, isNotNull);
       expect(cachedBook.chapterNodes.containsKey(1), isTrue);
+      expect(identical(results[0], cachedBook.metadata), isTrue);
+      expect(identical(results[1], cachedBook.toc), isTrue);
+      expect(identical(results[2], cachedBook.chapterNodes[1]), isTrue);
+
+      final warmCacheBook = await EpubService.instance.openEpub(
+        epubFile.path,
+        initialChapterIndex: 1,
+      );
+      expect(identical(warmCacheBook, cachedBook), isTrue);
 
       EpubService.clearCache();
     });

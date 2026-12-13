@@ -84,7 +84,7 @@ void main() {
     }
 
     setUp(() async {
-      currentNow = DateTime(2026, 12, 8, 22, 0, 0);
+      currentNow = DateTime(2026, 12, 8, 22);
       db = AppDatabase(NativeDatabase.memory());
       player = FakeAudioPlayer();
       bridge = _NoopSpyBridge();
@@ -204,7 +204,7 @@ void main() {
         );
 
         // Extend by +5 min -> 15:00 remaining
-        timerNotifier.extendBy(const Duration(minutes: 5));
+        timerNotifier.extendBy();
         expect(
           container.read(ttsSleepTimerProvider).remainingAt(currentNow),
           equals(const Duration(minutes: 15)),
@@ -226,7 +226,7 @@ void main() {
         );
 
         // Extend while paused -> 20:00
-        timerNotifier.extendBy(const Duration(minutes: 5));
+        timerNotifier.extendBy();
         expect(
           container.read(ttsSleepTimerProvider).pausedRemaining,
           equals(const Duration(minutes: 20)),
@@ -322,7 +322,7 @@ void main() {
         expect(service.currentState.isPlaying, isTrue);
 
         // Extending by +5 min while awaiting sentence end cancels pending pause
-        timerNotifier.extendBy(const Duration(minutes: 5));
+        timerNotifier.extendBy();
         expect(
           container.read(ttsSleepTimerProvider).isAwaitingSentenceEnd,
           isFalse,

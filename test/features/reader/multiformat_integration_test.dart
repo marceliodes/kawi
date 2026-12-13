@@ -144,7 +144,7 @@ void main() {
 
     test('ingests valid .cbz via MuPDF and extracts page count, cover, and image-only page content', () async {
       final cbzFile = File('${tempDir.path}/comic.cbz')
-        ..writeAsBytesSync(_buildTestCbzBytes(pages: 2));
+        ..writeAsBytesSync(_buildTestCbzBytes());
 
       final doc = await ingestion.ingestSingleFile(cbzFile);
       expect(doc, isNotNull);
@@ -242,7 +242,7 @@ final x = 1;
           hasInstalledTtsModelsProvider.overrideWithValue(true),
           readerSettingsProvider.overrideWith(
             () => _TestSettingsNotifier(
-              const ReaderSettings(mode: ReadingMode.continuous),
+              const ReaderSettings(),
             ),
           ),
         ],
@@ -277,7 +277,7 @@ final x = 1;
         filePath: '/sandbox/sample.cbz',
         format: 'cbz',
         pageCount: 2,
-        addedAt: DateTime(2026, 1, 1),
+        addedAt: DateTime(2026),
         isCompleted: false,
         fileSizeBytes: 2048,
       );
@@ -300,7 +300,7 @@ final x = 1;
           ),
           readerSettingsProvider.overrideWith(
             () => _TestSettingsNotifier(
-              const ReaderSettings(mode: ReadingMode.continuous),
+              const ReaderSettings(),
             ),
           ),
         ],
@@ -340,7 +340,7 @@ final x = 1;
     });
 
     testWidgets('BookCard renders clean format badges for all supported formats', (tester) async {
-      final now = DateTime(2026, 1, 1);
+      final now = DateTime(2026);
       final docs = [
         for (final fmt in DocumentFormat.supportedExtensions)
           DocumentEntry(

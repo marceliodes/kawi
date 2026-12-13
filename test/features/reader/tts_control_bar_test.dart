@@ -474,7 +474,7 @@ void main() {
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);
 
-        final now = DateTime(2026, 12, 8, 22, 0, 0);
+        final now = DateTime(2026, 12, 8, 22);
         final mockNotifier = MockTtsNotifier(
           const TtsState(
             playbackState: TtsPlaybackState.playing,
@@ -564,7 +564,7 @@ void main() {
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);
 
-        final now = DateTime(2026, 12, 8, 22, 0, 0);
+        final now = DateTime(2026, 12, 8, 22);
         final mockNotifier = MockTtsNotifier(
           const TtsState(
             playbackState: TtsPlaybackState.paused,

@@ -230,7 +230,7 @@ class _ReaderNavigationDrawerState
     final theme = ReaderTheme.of(context);
     final settings = ref.watch(readerSettingsProvider);
     final showPageNumbers = widget.isPaginated ?? settings.isPaginated;
-    final searchState = ref.watch(searchStateProvider);
+    final searchState = ref.watch(searchControllerProvider);
     final isTextSearchable = DocumentFormat.isTextSearchable(widget.filePath);
     final isQueryNotEmpty =
         isTextSearchable && _searchController.text.trim().isNotEmpty;

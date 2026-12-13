@@ -117,13 +117,6 @@ class DocumentIngestionService {
     return '.jpg';
   }
 
-  /// Self-heals a document's cover by extracting an embedded cover image
-  /// (for `.epub` or `.fb2`).
-  static Future<String?> healEpubCover({
-    required AppDatabase db,
-    required DocumentEntry document,
-  }) => healDocumentCover(db: db, document: document);
-
   /// Self-heals a document's cover by re-extracting an embedded cover image
   /// (for `.epub`/`.fb2`) or re-rendering page 0 onto white paper (for fixed-layout
   /// MuPDF formats such as `.pdf`/`.xps`/`.mobi`/`.cbz`).
@@ -150,7 +143,6 @@ class DocumentIngestionService {
       } else if (DocumentFormat.isMuPdfBacked(fmt)) {
         final metadata = await DocumentExtractor.extractMetadata(
           document.filePath,
-          includeCover: true,
         );
         if (!metadata.hasCover) return null;
         coverBytes = BmpEncoder.encodeRgba(
