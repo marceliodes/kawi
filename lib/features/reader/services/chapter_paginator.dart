@@ -371,6 +371,15 @@ class ChapterPaginator {
   }) {
     if (pages.isEmpty) return 0;
 
+    // 0. Exact page-start match (handles split-paragraph boundaries where the
+    // previous page's endCharOffset equals the next page's startCharOffset).
+    for (var i = 0; i < pages.length; i++) {
+      if (pages[i].startParagraphIndex == paragraphIndex &&
+          pages[i].startCharOffset == charOffset) {
+        return i;
+      }
+    }
+
     // 1. Direct contains check across all pages
     for (var i = 0; i < pages.length; i++) {
       if (pages[i].containsAnchor(

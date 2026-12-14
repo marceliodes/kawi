@@ -262,4 +262,121 @@ void main() {
       expect(ids, containsAll(['doc-a', 'doc-b']));
     },
   );
+
+  test('stores and reads anchorParagraphIndex and anchorCharOffset', () async {
+    final now = DateTime.now();
+    await db.insertOrUpdateDocument(
+      DocumentsCompanion.insert(
+        id: 'doc-anchor',
+        title: 'Anchor Book',
+        filePath: '/path/anchor.epub',
+        format: 'epub',
+        addedAt: now,
+      ),
+    );
+
+    await db.updateProgress(
+      ReadingProgressesCompanion.insert(
+        documentId: 'doc-anchor',
+        lastReadPageIndex: const Value(1),
+        lastReadSentenceIndex: const Value(4),
+        lastReadScrollOffset: const Value(0.0),
+        anchorParagraphIndex: const Value(17),
+        anchorCharOffset: const Value(42),
+        updatedAt: now,
+      ),
+    );
+
+    final progress = await db.getProgressForDocument('doc-anchor');
+    expect(progress, isNotNull);
+    expect(progress!.lastReadPageIndex, 1);
+    expect(progress.lastReadSentenceIndex, 4);
+    expect(progress.anchorParagraphIndex, 17);
+    expect(progress.anchorCharOffset, 42);
+  });
+
+  test('onUpgrade v4 to v5 adds nullable anchor columns without data loss', () async {
+    final v4RawDb = NativeDatabase.memory(
+      setup: (rawDb) {
+        rawDb.execute('''
+          CREATE TABLE documents (
+            id TEXT NOT NULL PRIMARY KEY,
+            title TEXT NOT NULL,
+            author TEXT NULL,
+            file_path TEXT NOT NULL,
+            format TEXT NOT NULL,
+            page_count INTEGER NOT NULL DEFAULT 0,
+            added_at INTEGER NOT NULL,
+            last_read_at INTEGER NULL,
+            is_completed INTEGER NOT NULL DEFAULT 0,
+            cover_path TEXT NULL,
+            file_size_bytes INTEGER NOT NULL DEFAULT 0
+          );
+          CREATE TABLE reading_progresses (
+            document_id TEXT NOT NULL PRIMARY KEY REFERENCES documents (id),
+            last_read_page_index INTEGER NOT NULL DEFAULT 0,
+            last_read_sentence_index INTEGER NOT NULL DEFAULT 0,
+            last_read_scroll_offset REAL NOT NULL DEFAULT 0.0,
+            current_chapter TEXT NULL,
+            updated_at INTEGER NOT NULL
+          );
+          CREATE TABLE shelves (
+            id TEXT NOT NULL PRIMARY KEY,
+            name TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+          );
+          CREATE TABLE document_shelves (
+            document_id TEXT NOT NULL REFERENCES documents (id),
+            shelf_id TEXT NOT NULL REFERENCES shelves (id),
+            PRIMARY KEY (document_id, shelf_id)
+          );
+          CREATE TABLE app_settings (
+            key TEXT NOT NULL PRIMARY KEY,
+            value TEXT NOT NULL
+          );
+          CREATE TABLE bookmarks (
+            id TEXT NOT NULL PRIMARY KEY,
+            document_id TEXT NOT NULL REFERENCES documents (id),
+            chapter_index INTEGER NOT NULL,
+            paragraph_index INTEGER NOT NULL,
+            char_offset INTEGER NOT NULL DEFAULT 0,
+            chapter_title TEXT NULL,
+            snippet TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            note TEXT NULL
+          );
+          CREATE TABLE highlights (
+            id TEXT NOT NULL PRIMARY KEY,
+            document_id TEXT NOT NULL REFERENCES documents (id),
+            start_chapter_index INTEGER NOT NULL,
+            start_paragraph_index INTEGER NOT NULL,
+            start_char_offset INTEGER NOT NULL DEFAULT 0,
+            end_chapter_index INTEGER NOT NULL,
+            end_paragraph_index INTEGER NOT NULL,
+            end_char_offset INTEGER NOT NULL DEFAULT 0,
+            highlighted_text TEXT NOT NULL,
+            color_hex TEXT NOT NULL DEFAULT '#FFF59D',
+            note TEXT NULL,
+            created_at INTEGER NOT NULL
+          );
+          INSERT INTO documents (id, title, file_path, format, page_count, added_at)
+          VALUES ('v4-doc', 'Legacy Book', '/legacy.epub', 'epub', 5, 1700000000);
+          INSERT INTO reading_progresses (
+            document_id, last_read_page_index, last_read_sentence_index,
+            last_read_scroll_offset, current_chapter, updated_at
+          ) VALUES ('v4-doc', 2, 3, 0.0, 'Chapter 3', 1700000000);
+          PRAGMA user_version = 4;
+        ''');
+      },
+    );
+    final migratedDb = AppDatabase(v4RawDb);
+    addTearDown(() async => migratedDb.close());
+
+    final progress = await migratedDb.getProgressForDocument('v4-doc');
+    expect(progress, isNotNull);
+    expect(progress!.lastReadPageIndex, 2);
+    expect(progress.lastReadSentenceIndex, 3);
+    expect(progress.anchorParagraphIndex, isNull);
+    expect(progress.anchorCharOffset, isNull);
+  });
 }

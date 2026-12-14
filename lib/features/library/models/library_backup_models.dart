@@ -84,6 +84,8 @@ class LibraryBackupReadingProgress {
     required this.lastPage,
     required this.lastSentenceIndex,
     required this.lastScrollOffset,
+    this.anchorParagraphIndex,
+    this.anchorCharOffset,
     this.currentChapter,
     required this.progress,
     required this.isCompleted,
@@ -95,6 +97,8 @@ class LibraryBackupReadingProgress {
   final int lastPage;
   final int lastSentenceIndex;
   final double lastScrollOffset;
+  final int? anchorParagraphIndex;
+  final int? anchorCharOffset;
   final String? currentChapter;
   final double progress;
   final bool isCompleted;
@@ -106,6 +110,9 @@ class LibraryBackupReadingProgress {
     'lastPage': lastPage,
     'lastSentenceIndex': lastSentenceIndex,
     'lastScrollOffset': lastScrollOffset,
+    if (anchorParagraphIndex != null)
+      'anchorParagraphIndex': anchorParagraphIndex,
+    if (anchorCharOffset != null) 'anchorCharOffset': anchorCharOffset,
     'currentChapter': currentChapter,
     'progress': progress,
     'isCompleted': isCompleted,

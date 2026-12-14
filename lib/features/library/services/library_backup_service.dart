@@ -102,6 +102,8 @@ class LibraryBackupService {
           lastPage: prog?.lastReadPageIndex ?? 0,
           lastSentenceIndex: prog?.lastReadSentenceIndex ?? 0,
           lastScrollOffset: prog?.lastReadScrollOffset ?? 0.0,
+          anchorParagraphIndex: prog?.anchorParagraphIndex,
+          anchorCharOffset: prog?.anchorCharOffset,
           currentChapter: prog?.currentChapter,
           progress: _computeProgress(doc, prog),
           isCompleted: doc.isCompleted,
@@ -388,6 +390,8 @@ class LibraryBackupService {
               lastReadPageIndex: Value(prog.lastPage),
               lastReadSentenceIndex: Value(prog.lastSentenceIndex),
               lastReadScrollOffset: Value(prog.lastScrollOffset),
+              anchorParagraphIndex: Value(prog.anchorParagraphIndex),
+              anchorCharOffset: Value(prog.anchorCharOffset),
               currentChapter: Value(prog.currentChapter),
               updatedAt: Value(prog.updatedAt),
             ),
@@ -694,6 +698,14 @@ class LibraryBackupService {
             'readingProgress.lastScrollOffset',
           ) ??
           0.0,
+      anchorParagraphIndex: _optionalInt(
+        map['anchorParagraphIndex'],
+        'readingProgress.anchorParagraphIndex',
+      ),
+      anchorCharOffset: _optionalInt(
+        map['anchorCharOffset'],
+        'readingProgress.anchorCharOffset',
+      ),
       currentChapter: _optionalString(
         map['currentChapter'],
         'readingProgress.currentChapter',

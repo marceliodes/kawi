@@ -587,6 +587,108 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
     }
   }
 
+  /// Restores reading position for EPUB/reflowable documents after initial
+  /// progress is loaded, handling both Paginated and Continuous modes cleanly.
+  void restoreReadingPosition({
+    ReadingAnchor? anchor,
+    int fallbackPageIndexInChapter = 0,
+  }) {
+    if (!mounted || !_isEpub) return;
+
+    final maxChapter = widget.pageCount > 0 ? widget.pageCount - 1 : 0;
+    final targetChapter = (anchor?.chapterIndex ?? _currentChapterIndex).clamp(
+      0,
+      maxChapter,
+    );
+
+    if (widget.settings.isPaginated) {
+      if (_paginatedChapterIndex == targetChapter &&
+          _effectivePages.isNotEmpty) {
+        final pages = _effectivePages;
+        final targetPage = anchor != null
+            ? ChapterPaginator.findPageForAnchor(
+                pages: pages,
+                paragraphIndex: anchor.paragraphIndex,
+                charOffset: anchor.charOffset,
+              )
+            : fallbackPageIndexInChapter.clamp(0, pages.length - 1);
+
+        _isProgrammaticReanchoring = true;
+        jumpToPageInChapter(targetPage);
+        if (anchor == null && targetPage < pages.length) {
+          final chunk = pages[targetPage];
+          ref
+              .read(activeReadingAnchorProvider.notifier)
+              .updateAnchor(
+                chapterIndex: targetChapter,
+                paragraphIndex: chunk.startParagraphIndex,
+                charOffset: chunk.startCharOffset,
+              );
+        }
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          _isProgrammaticReanchoring = false;
+          widget.onEpubPageChanged?.call(targetChapter, targetPage);
+        });
+      } else {
+        _currentChapterIndex = targetChapter;
+        _paginatedChapterIndex = null;
+        _currentPageIndexInChapter = fallbackPageIndexInChapter;
+      }
+      return;
+    }
+
+    // Continuous mode
+    _currentChapterIndex = targetChapter;
+    if (anchor == null ||
+        (anchor.paragraphIndex == 0 && anchor.charOffset == 0)) {
+      _pendingContinuousScrollAnchor = null;
+      if (targetChapter > 0) {
+        _isProgrammaticReanchoring = true;
+        if (_effectiveItemScrollController.isAttached) {
+          _effectiveItemScrollController.jumpTo(index: targetChapter);
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _isProgrammaticReanchoring = false;
+          });
+        } else {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            if (_effectiveItemScrollController.isAttached) {
+              _effectiveItemScrollController.jumpTo(index: targetChapter);
+            }
+            _isProgrammaticReanchoring = false;
+          });
+        }
+      }
+      return;
+    }
+
+    _pendingContinuousScrollAnchor = anchor;
+    _isProgrammaticReanchoring = true;
+    if (_scrollToAnchorNode(anchor, jump: true)) {
+      _pendingContinuousScrollAnchor = null;
+      return;
+    }
+
+    if (_effectiveItemScrollController.isAttached) {
+      _effectiveItemScrollController.jumpTo(index: targetChapter);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _pendingContinuousScrollAnchor == null) {
+        _isProgrammaticReanchoring = false;
+        return;
+      }
+      if (_effectiveItemScrollController.isAttached) {
+        _effectiveItemScrollController.jumpTo(
+          index: _pendingContinuousScrollAnchor!.chapterIndex,
+        );
+      }
+      if (_scrollToAnchorNode(_pendingContinuousScrollAnchor!, jump: true)) {
+        _pendingContinuousScrollAnchor = null;
+      }
+    });
+  }
+
   /// Navigates cleanly to the specified [ReadingAnchor].
   ///
   /// In Paginated mode, resolves the target page in chapter and jumps to it.
@@ -780,6 +882,31 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
 
   void _unregisterPageState(_PageContentWidgetState state) {
     _activePageStates.remove(state);
+  }
+
+  void _handleContinuousChapterNodesReady(int chapterIndex, int nodeCount) {
+    if (!mounted || _pendingContinuousScrollAnchor == null) return;
+    final pending = _pendingContinuousScrollAnchor!;
+    if (chapterIndex != pending.chapterIndex) return;
+
+    if (nodeCount <= 0) {
+      _pendingContinuousScrollAnchor = null;
+      _isProgrammaticReanchoring = false;
+      return;
+    }
+
+    final targetAnchor = pending.paragraphIndex >= nodeCount
+        ? ReadingAnchor(
+            chapterIndex: pending.chapterIndex,
+            paragraphIndex: nodeCount - 1,
+            charOffset: 0,
+          )
+        : pending;
+    _pendingContinuousScrollAnchor = targetAnchor;
+
+    if (_scrollToAnchorNode(targetAnchor, jump: true)) {
+      _pendingContinuousScrollAnchor = null;
+    }
   }
 
   void _registerNodeState(_EpubScopedNodeWidgetState state) {
@@ -2870,6 +2997,7 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
               onPlayFromHere: widget.onPlayFromHere,
               isUserDesynced: widget.isUserDesyncedFromTts,
               onProgrammaticScroll: _setProgrammaticScroll,
+              onChapterNodesReady: _handleContinuousChapterNodesReady,
             ),
           );
         },
@@ -3902,6 +4030,7 @@ class _ContinuousChapterSectionWidget extends ConsumerWidget {
   final PlayFromHereCallback? onPlayFromHere;
   final bool isUserDesynced;
   final void Function(bool isProgrammatic)? onProgrammaticScroll;
+  final void Function(int chapterIndex, int nodeCount)? onChapterNodesReady;
 
   const _ContinuousChapterSectionWidget({
     this.documentId,
@@ -3915,6 +4044,7 @@ class _ContinuousChapterSectionWidget extends ConsumerWidget {
     this.onPlayFromHere,
     this.isUserDesynced = false,
     this.onProgrammaticScroll,
+    this.onChapterNodesReady,
   });
 
   @override
@@ -4016,6 +4146,11 @@ class _ContinuousChapterSectionWidget extends ConsumerWidget {
     required List<Highlight> chapterHighlights,
     required List<SearchMatch> chapterSearchMatches,
   }) {
+    if (onChapterNodesReady != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        onChapterNodesReady!(chapterIndex, nodes.length);
+      });
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [

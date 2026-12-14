@@ -32,7 +32,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase([QueryExecutor? e]) : super(e ?? _openConnection());
 
   @override
-  int get schemaVersion => 4;
+  int get schemaVersion => 5;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -49,6 +49,16 @@ class AppDatabase extends _$AppDatabase {
       }
       if (from < 4) {
         await m.createTable(highlights);
+      }
+      if (from < 5) {
+        await m.addColumn(
+          readingProgresses,
+          readingProgresses.anchorParagraphIndex,
+        );
+        await m.addColumn(
+          readingProgresses,
+          readingProgresses.anchorCharOffset,
+        );
       }
     },
   );
@@ -161,6 +171,8 @@ class AppDatabase extends _$AppDatabase {
             lastReadScrollOffset: Value(
               existingProgress?.lastReadScrollOffset ?? 0.0,
             ),
+            anchorParagraphIndex: Value(existingProgress?.anchorParagraphIndex),
+            anchorCharOffset: Value(existingProgress?.anchorCharOffset),
             currentChapter: Value(existingProgress?.currentChapter),
             updatedAt: Value(now),
           ),

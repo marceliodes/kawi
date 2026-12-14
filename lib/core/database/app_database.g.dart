@@ -723,6 +723,27 @@ class $ReadingProgressesTable extends ReadingProgresses
         requiredDuringInsert: false,
         defaultValue: const Constant(0.0),
       );
+  static const VerificationMeta _anchorParagraphIndexMeta =
+      const VerificationMeta('anchorParagraphIndex');
+  @override
+  late final GeneratedColumn<int> anchorParagraphIndex = GeneratedColumn<int>(
+    'anchor_paragraph_index',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _anchorCharOffsetMeta = const VerificationMeta(
+    'anchorCharOffset',
+  );
+  @override
+  late final GeneratedColumn<int> anchorCharOffset = GeneratedColumn<int>(
+    'anchor_char_offset',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _currentChapterMeta = const VerificationMeta(
     'currentChapter',
   );
@@ -751,6 +772,8 @@ class $ReadingProgressesTable extends ReadingProgresses
     lastReadPageIndex,
     lastReadSentenceIndex,
     lastReadScrollOffset,
+    anchorParagraphIndex,
+    anchorCharOffset,
     currentChapter,
     updatedAt,
   ];
@@ -801,6 +824,24 @@ class $ReadingProgressesTable extends ReadingProgresses
         ),
       );
     }
+    if (data.containsKey('anchor_paragraph_index')) {
+      context.handle(
+        _anchorParagraphIndexMeta,
+        anchorParagraphIndex.isAcceptableOrUnknown(
+          data['anchor_paragraph_index']!,
+          _anchorParagraphIndexMeta,
+        ),
+      );
+    }
+    if (data.containsKey('anchor_char_offset')) {
+      context.handle(
+        _anchorCharOffsetMeta,
+        anchorCharOffset.isAcceptableOrUnknown(
+          data['anchor_char_offset']!,
+          _anchorCharOffsetMeta,
+        ),
+      );
+    }
     if (data.containsKey('current_chapter')) {
       context.handle(
         _currentChapterMeta,
@@ -843,6 +884,14 @@ class $ReadingProgressesTable extends ReadingProgresses
         DriftSqlType.double,
         data['${effectivePrefix}last_read_scroll_offset'],
       )!,
+      anchorParagraphIndex: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}anchor_paragraph_index'],
+      ),
+      anchorCharOffset: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}anchor_char_offset'],
+      ),
       currentChapter: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}current_chapter'],
@@ -865,6 +914,8 @@ class ReadingProgress extends DataClass implements Insertable<ReadingProgress> {
   final int lastReadPageIndex;
   final int lastReadSentenceIndex;
   final double lastReadScrollOffset;
+  final int? anchorParagraphIndex;
+  final int? anchorCharOffset;
   final String? currentChapter;
   final DateTime updatedAt;
   const ReadingProgress({
@@ -872,6 +923,8 @@ class ReadingProgress extends DataClass implements Insertable<ReadingProgress> {
     required this.lastReadPageIndex,
     required this.lastReadSentenceIndex,
     required this.lastReadScrollOffset,
+    this.anchorParagraphIndex,
+    this.anchorCharOffset,
     this.currentChapter,
     required this.updatedAt,
   });
@@ -882,6 +935,12 @@ class ReadingProgress extends DataClass implements Insertable<ReadingProgress> {
     map['last_read_page_index'] = Variable<int>(lastReadPageIndex);
     map['last_read_sentence_index'] = Variable<int>(lastReadSentenceIndex);
     map['last_read_scroll_offset'] = Variable<double>(lastReadScrollOffset);
+    if (!nullToAbsent || anchorParagraphIndex != null) {
+      map['anchor_paragraph_index'] = Variable<int>(anchorParagraphIndex);
+    }
+    if (!nullToAbsent || anchorCharOffset != null) {
+      map['anchor_char_offset'] = Variable<int>(anchorCharOffset);
+    }
     if (!nullToAbsent || currentChapter != null) {
       map['current_chapter'] = Variable<String>(currentChapter);
     }
@@ -895,6 +954,12 @@ class ReadingProgress extends DataClass implements Insertable<ReadingProgress> {
       lastReadPageIndex: Value(lastReadPageIndex),
       lastReadSentenceIndex: Value(lastReadSentenceIndex),
       lastReadScrollOffset: Value(lastReadScrollOffset),
+      anchorParagraphIndex: anchorParagraphIndex == null && nullToAbsent
+          ? const Value.absent()
+          : Value(anchorParagraphIndex),
+      anchorCharOffset: anchorCharOffset == null && nullToAbsent
+          ? const Value.absent()
+          : Value(anchorCharOffset),
       currentChapter: currentChapter == null && nullToAbsent
           ? const Value.absent()
           : Value(currentChapter),
@@ -916,6 +981,10 @@ class ReadingProgress extends DataClass implements Insertable<ReadingProgress> {
       lastReadScrollOffset: serializer.fromJson<double>(
         json['lastReadScrollOffset'],
       ),
+      anchorParagraphIndex: serializer.fromJson<int?>(
+        json['anchorParagraphIndex'],
+      ),
+      anchorCharOffset: serializer.fromJson<int?>(json['anchorCharOffset']),
       currentChapter: serializer.fromJson<String?>(json['currentChapter']),
       updatedAt: serializer.fromJson<DateTime>(json['updatedAt']),
     );
@@ -928,6 +997,8 @@ class ReadingProgress extends DataClass implements Insertable<ReadingProgress> {
       'lastReadPageIndex': serializer.toJson<int>(lastReadPageIndex),
       'lastReadSentenceIndex': serializer.toJson<int>(lastReadSentenceIndex),
       'lastReadScrollOffset': serializer.toJson<double>(lastReadScrollOffset),
+      'anchorParagraphIndex': serializer.toJson<int?>(anchorParagraphIndex),
+      'anchorCharOffset': serializer.toJson<int?>(anchorCharOffset),
       'currentChapter': serializer.toJson<String?>(currentChapter),
       'updatedAt': serializer.toJson<DateTime>(updatedAt),
     };
@@ -938,6 +1009,8 @@ class ReadingProgress extends DataClass implements Insertable<ReadingProgress> {
     int? lastReadPageIndex,
     int? lastReadSentenceIndex,
     double? lastReadScrollOffset,
+    Value<int?> anchorParagraphIndex = const Value.absent(),
+    Value<int?> anchorCharOffset = const Value.absent(),
     Value<String?> currentChapter = const Value.absent(),
     DateTime? updatedAt,
   }) => ReadingProgress(
@@ -945,6 +1018,12 @@ class ReadingProgress extends DataClass implements Insertable<ReadingProgress> {
     lastReadPageIndex: lastReadPageIndex ?? this.lastReadPageIndex,
     lastReadSentenceIndex: lastReadSentenceIndex ?? this.lastReadSentenceIndex,
     lastReadScrollOffset: lastReadScrollOffset ?? this.lastReadScrollOffset,
+    anchorParagraphIndex: anchorParagraphIndex.present
+        ? anchorParagraphIndex.value
+        : this.anchorParagraphIndex,
+    anchorCharOffset: anchorCharOffset.present
+        ? anchorCharOffset.value
+        : this.anchorCharOffset,
     currentChapter: currentChapter.present
         ? currentChapter.value
         : this.currentChapter,
@@ -964,6 +1043,12 @@ class ReadingProgress extends DataClass implements Insertable<ReadingProgress> {
       lastReadScrollOffset: data.lastReadScrollOffset.present
           ? data.lastReadScrollOffset.value
           : this.lastReadScrollOffset,
+      anchorParagraphIndex: data.anchorParagraphIndex.present
+          ? data.anchorParagraphIndex.value
+          : this.anchorParagraphIndex,
+      anchorCharOffset: data.anchorCharOffset.present
+          ? data.anchorCharOffset.value
+          : this.anchorCharOffset,
       currentChapter: data.currentChapter.present
           ? data.currentChapter.value
           : this.currentChapter,
@@ -978,6 +1063,8 @@ class ReadingProgress extends DataClass implements Insertable<ReadingProgress> {
           ..write('lastReadPageIndex: $lastReadPageIndex, ')
           ..write('lastReadSentenceIndex: $lastReadSentenceIndex, ')
           ..write('lastReadScrollOffset: $lastReadScrollOffset, ')
+          ..write('anchorParagraphIndex: $anchorParagraphIndex, ')
+          ..write('anchorCharOffset: $anchorCharOffset, ')
           ..write('currentChapter: $currentChapter, ')
           ..write('updatedAt: $updatedAt')
           ..write(')'))
@@ -990,6 +1077,8 @@ class ReadingProgress extends DataClass implements Insertable<ReadingProgress> {
     lastReadPageIndex,
     lastReadSentenceIndex,
     lastReadScrollOffset,
+    anchorParagraphIndex,
+    anchorCharOffset,
     currentChapter,
     updatedAt,
   );
@@ -1001,6 +1090,8 @@ class ReadingProgress extends DataClass implements Insertable<ReadingProgress> {
           other.lastReadPageIndex == this.lastReadPageIndex &&
           other.lastReadSentenceIndex == this.lastReadSentenceIndex &&
           other.lastReadScrollOffset == this.lastReadScrollOffset &&
+          other.anchorParagraphIndex == this.anchorParagraphIndex &&
+          other.anchorCharOffset == this.anchorCharOffset &&
           other.currentChapter == this.currentChapter &&
           other.updatedAt == this.updatedAt);
 }
@@ -1010,6 +1101,8 @@ class ReadingProgressesCompanion extends UpdateCompanion<ReadingProgress> {
   final Value<int> lastReadPageIndex;
   final Value<int> lastReadSentenceIndex;
   final Value<double> lastReadScrollOffset;
+  final Value<int?> anchorParagraphIndex;
+  final Value<int?> anchorCharOffset;
   final Value<String?> currentChapter;
   final Value<DateTime> updatedAt;
   final Value<int> rowid;
@@ -1018,6 +1111,8 @@ class ReadingProgressesCompanion extends UpdateCompanion<ReadingProgress> {
     this.lastReadPageIndex = const Value.absent(),
     this.lastReadSentenceIndex = const Value.absent(),
     this.lastReadScrollOffset = const Value.absent(),
+    this.anchorParagraphIndex = const Value.absent(),
+    this.anchorCharOffset = const Value.absent(),
     this.currentChapter = const Value.absent(),
     this.updatedAt = const Value.absent(),
     this.rowid = const Value.absent(),
@@ -1027,6 +1122,8 @@ class ReadingProgressesCompanion extends UpdateCompanion<ReadingProgress> {
     this.lastReadPageIndex = const Value.absent(),
     this.lastReadSentenceIndex = const Value.absent(),
     this.lastReadScrollOffset = const Value.absent(),
+    this.anchorParagraphIndex = const Value.absent(),
+    this.anchorCharOffset = const Value.absent(),
     this.currentChapter = const Value.absent(),
     required DateTime updatedAt,
     this.rowid = const Value.absent(),
@@ -1037,6 +1134,8 @@ class ReadingProgressesCompanion extends UpdateCompanion<ReadingProgress> {
     Expression<int>? lastReadPageIndex,
     Expression<int>? lastReadSentenceIndex,
     Expression<double>? lastReadScrollOffset,
+    Expression<int>? anchorParagraphIndex,
+    Expression<int>? anchorCharOffset,
     Expression<String>? currentChapter,
     Expression<DateTime>? updatedAt,
     Expression<int>? rowid,
@@ -1048,6 +1147,9 @@ class ReadingProgressesCompanion extends UpdateCompanion<ReadingProgress> {
         'last_read_sentence_index': lastReadSentenceIndex,
       if (lastReadScrollOffset != null)
         'last_read_scroll_offset': lastReadScrollOffset,
+      if (anchorParagraphIndex != null)
+        'anchor_paragraph_index': anchorParagraphIndex,
+      if (anchorCharOffset != null) 'anchor_char_offset': anchorCharOffset,
       if (currentChapter != null) 'current_chapter': currentChapter,
       if (updatedAt != null) 'updated_at': updatedAt,
       if (rowid != null) 'rowid': rowid,
@@ -1059,6 +1161,8 @@ class ReadingProgressesCompanion extends UpdateCompanion<ReadingProgress> {
     Value<int>? lastReadPageIndex,
     Value<int>? lastReadSentenceIndex,
     Value<double>? lastReadScrollOffset,
+    Value<int?>? anchorParagraphIndex,
+    Value<int?>? anchorCharOffset,
     Value<String?>? currentChapter,
     Value<DateTime>? updatedAt,
     Value<int>? rowid,
@@ -1069,6 +1173,8 @@ class ReadingProgressesCompanion extends UpdateCompanion<ReadingProgress> {
       lastReadSentenceIndex:
           lastReadSentenceIndex ?? this.lastReadSentenceIndex,
       lastReadScrollOffset: lastReadScrollOffset ?? this.lastReadScrollOffset,
+      anchorParagraphIndex: anchorParagraphIndex ?? this.anchorParagraphIndex,
+      anchorCharOffset: anchorCharOffset ?? this.anchorCharOffset,
       currentChapter: currentChapter ?? this.currentChapter,
       updatedAt: updatedAt ?? this.updatedAt,
       rowid: rowid ?? this.rowid,
@@ -1094,6 +1200,12 @@ class ReadingProgressesCompanion extends UpdateCompanion<ReadingProgress> {
         lastReadScrollOffset.value,
       );
     }
+    if (anchorParagraphIndex.present) {
+      map['anchor_paragraph_index'] = Variable<int>(anchorParagraphIndex.value);
+    }
+    if (anchorCharOffset.present) {
+      map['anchor_char_offset'] = Variable<int>(anchorCharOffset.value);
+    }
     if (currentChapter.present) {
       map['current_chapter'] = Variable<String>(currentChapter.value);
     }
@@ -1113,6 +1225,8 @@ class ReadingProgressesCompanion extends UpdateCompanion<ReadingProgress> {
           ..write('lastReadPageIndex: $lastReadPageIndex, ')
           ..write('lastReadSentenceIndex: $lastReadSentenceIndex, ')
           ..write('lastReadScrollOffset: $lastReadScrollOffset, ')
+          ..write('anchorParagraphIndex: $anchorParagraphIndex, ')
+          ..write('anchorCharOffset: $anchorCharOffset, ')
           ..write('currentChapter: $currentChapter, ')
           ..write('updatedAt: $updatedAt, ')
           ..write('rowid: $rowid')
@@ -3890,6 +4004,8 @@ typedef $$ReadingProgressesTableCreateCompanionBuilder =
       Value<int> lastReadPageIndex,
       Value<int> lastReadSentenceIndex,
       Value<double> lastReadScrollOffset,
+      Value<int?> anchorParagraphIndex,
+      Value<int?> anchorCharOffset,
       Value<String?> currentChapter,
       required DateTime updatedAt,
       Value<int> rowid,
@@ -3900,6 +4016,8 @@ typedef $$ReadingProgressesTableUpdateCompanionBuilder =
       Value<int> lastReadPageIndex,
       Value<int> lastReadSentenceIndex,
       Value<double> lastReadScrollOffset,
+      Value<int?> anchorParagraphIndex,
+      Value<int?> anchorCharOffset,
       Value<String?> currentChapter,
       Value<DateTime> updatedAt,
       Value<int> rowid,
@@ -3957,6 +4075,16 @@ class $$ReadingProgressesTableFilterComposer
 
   ColumnFilters<double> get lastReadScrollOffset => $composableBuilder(
     column: $table.lastReadScrollOffset,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get anchorParagraphIndex => $composableBuilder(
+    column: $table.anchorParagraphIndex,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get anchorCharOffset => $composableBuilder(
+    column: $table.anchorCharOffset,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -4018,6 +4146,16 @@ class $$ReadingProgressesTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<int> get anchorParagraphIndex => $composableBuilder(
+    column: $table.anchorParagraphIndex,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get anchorCharOffset => $composableBuilder(
+    column: $table.anchorCharOffset,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get currentChapter => $composableBuilder(
     column: $table.currentChapter,
     builder: (column) => ColumnOrderings(column),
@@ -4073,6 +4211,16 @@ class $$ReadingProgressesTableAnnotationComposer
 
   GeneratedColumn<double> get lastReadScrollOffset => $composableBuilder(
     column: $table.lastReadScrollOffset,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get anchorParagraphIndex => $composableBuilder(
+    column: $table.anchorParagraphIndex,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get anchorCharOffset => $composableBuilder(
+    column: $table.anchorCharOffset,
     builder: (column) => column,
   );
 
@@ -4145,6 +4293,8 @@ class $$ReadingProgressesTableTableManager
                 Value<int> lastReadPageIndex = const Value.absent(),
                 Value<int> lastReadSentenceIndex = const Value.absent(),
                 Value<double> lastReadScrollOffset = const Value.absent(),
+                Value<int?> anchorParagraphIndex = const Value.absent(),
+                Value<int?> anchorCharOffset = const Value.absent(),
                 Value<String?> currentChapter = const Value.absent(),
                 Value<DateTime> updatedAt = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
@@ -4153,6 +4303,8 @@ class $$ReadingProgressesTableTableManager
                 lastReadPageIndex: lastReadPageIndex,
                 lastReadSentenceIndex: lastReadSentenceIndex,
                 lastReadScrollOffset: lastReadScrollOffset,
+                anchorParagraphIndex: anchorParagraphIndex,
+                anchorCharOffset: anchorCharOffset,
                 currentChapter: currentChapter,
                 updatedAt: updatedAt,
                 rowid: rowid,
@@ -4163,6 +4315,8 @@ class $$ReadingProgressesTableTableManager
                 Value<int> lastReadPageIndex = const Value.absent(),
                 Value<int> lastReadSentenceIndex = const Value.absent(),
                 Value<double> lastReadScrollOffset = const Value.absent(),
+                Value<int?> anchorParagraphIndex = const Value.absent(),
+                Value<int?> anchorCharOffset = const Value.absent(),
                 Value<String?> currentChapter = const Value.absent(),
                 required DateTime updatedAt,
                 Value<int> rowid = const Value.absent(),
@@ -4171,6 +4325,8 @@ class $$ReadingProgressesTableTableManager
                 lastReadPageIndex: lastReadPageIndex,
                 lastReadSentenceIndex: lastReadSentenceIndex,
                 lastReadScrollOffset: lastReadScrollOffset,
+                anchorParagraphIndex: anchorParagraphIndex,
+                anchorCharOffset: anchorCharOffset,
                 currentChapter: currentChapter,
                 updatedAt: updatedAt,
                 rowid: rowid,

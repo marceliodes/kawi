@@ -415,6 +415,95 @@ void main() {
       );
     });
 
+    test(
+      'round-trips readingProgress anchor fields and imports legacy backups without them',
+      () async {
+        final t0 = DateTime.utc(2026, 4, 1);
+        await sourceDb.insertOrUpdateDocument(
+          DocumentsCompanion.insert(
+            id: 'hash-anchor',
+            title: 'Anchor Book',
+            filePath: '/source/anchor.epub',
+            format: 'epub',
+            pageCount: const Value(10),
+            addedAt: t0,
+          ),
+        );
+        await sourceDb.updateProgress(
+          ReadingProgressesCompanion.insert(
+            documentId: 'hash-anchor',
+            lastReadPageIndex: const Value(2),
+            lastReadSentenceIndex: const Value(4),
+            lastReadScrollOffset: const Value(0.0),
+            anchorParagraphIndex: const Value(15),
+            anchorCharOffset: const Value(28),
+            currentChapter: const Value('Chapter 3'),
+            updatedAt: t0,
+          ),
+        );
+
+        final payload = await sourceService.createBackupPayload();
+        final encoded = jsonEncode(payload.toJson());
+        final parsed = targetService.parseAndValidateBackupJson(encoded);
+        expect(parsed.readingProgress.first.anchorParagraphIndex, 15);
+        expect(parsed.readingProgress.first.anchorCharOffset, 28);
+
+        await targetDb.insertOrUpdateDocument(
+          DocumentsCompanion.insert(
+            id: 'hash-anchor',
+            title: 'Anchor Book',
+            filePath: '/target/anchor.epub',
+            format: 'epub',
+            pageCount: const Value(10),
+            addedAt: t0,
+          ),
+        );
+        await targetService.restoreBackup(parsed);
+        final restored = await targetDb.getProgressForDocument('hash-anchor');
+        expect(restored?.anchorParagraphIndex, 15);
+        expect(restored?.anchorCharOffset, 28);
+
+        // Legacy backup JSON without anchorParagraphIndex / anchorCharOffset
+        final legacyJson = jsonEncode({
+          'schemaVersion': 1,
+          'app': 'kawi',
+          'exportedAt': t0.toIso8601String(),
+          'books': [
+            {
+              'contentHash': 'hash-legacy',
+              'title': 'Legacy Book',
+              'format': 'epub',
+              'fileName': 'legacy.epub',
+              'pageCount': 10,
+              'addedAt': t0.toIso8601String(),
+              'isCompleted': false,
+            },
+          ],
+          'shelves': const [],
+          'bookShelves': const [],
+          'readingProgress': [
+            {
+              'bookHash': 'hash-legacy',
+              'lastPage': 1,
+              'lastSentenceIndex': 3,
+              'lastScrollOffset': 0.0,
+              'progress': 0.2,
+              'isCompleted': false,
+              'updatedAt': t0.toIso8601String(),
+            },
+          ],
+          'bookmarks': const [],
+          'highlights': const [],
+          'preferences': const <String, String>{},
+        });
+        final legacyParsed = targetService.parseAndValidateBackupJson(
+          legacyJson,
+        );
+        expect(legacyParsed.readingProgress.first.anchorParagraphIndex, isNull);
+        expect(legacyParsed.readingProgress.first.anchorCharOffset, isNull);
+      },
+    );
+
     test('FilePickerWindows.buildWin32SaveFilterString formats filters', () {
       expect(
         FilePickerWindows.buildWin32SaveFilterString('kawi-backup-2026-04-09.json'),
