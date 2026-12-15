@@ -116,7 +116,7 @@ final class KawiWord extends Struct {
       if (byte == 0) break;
       list.add(byte);
     }
-    return String.fromCharCodes(list);
+    return utf8.decode(list, allowMalformed: true);
   }
 }
 

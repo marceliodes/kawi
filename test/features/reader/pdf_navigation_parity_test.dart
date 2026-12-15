@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:drift/native.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -72,7 +70,7 @@ void main() {
       id: 'doc-pdf-parity-1',
       title: 'Navigation Parity Test PDF',
       author: 'Author',
-      filePath: File('test_assets/sample.pdf').absolute.path,
+      filePath: '/tmp/nonexistent_parity_sample.pdf',
       format: 'pdf',
       pageCount: 5,
       addedAt: DateTime.now(),
@@ -97,7 +95,6 @@ void main() {
           () => _TestReaderSettingsNotifier(
             const ReaderSettings(
               mode: ReadingMode.paginated,
-              pdfViewMode: PdfViewMode.textReflow,
               fontSize: 16.0,
               lineHeight: 1.5,
             ),

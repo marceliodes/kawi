@@ -504,6 +504,59 @@ void main() {
       },
     );
 
+    test(
+      'round-trips PDF highlight rectsJson in backup and imports legacy highlights without rectsJson',
+      () async {
+        final t0 = DateTime.utc(2026, 4, 2);
+        const rectsJson = '[[0.12,0.2,0.48,0.24]]';
+        await sourceDb.insertOrUpdateDocument(
+          DocumentsCompanion.insert(
+            id: 'hash-pdf-hl',
+            title: 'PDF Highlight Book',
+            filePath: '/source/hl.pdf',
+            format: 'pdf',
+            pageCount: const Value(5),
+            addedAt: t0,
+          ),
+        );
+        await sourceDb.insertHighlight(
+          HighlightsCompanion.insert(
+            id: 'hl-pdf-1',
+            documentId: 'hash-pdf-hl',
+            startChapterIndex: 0,
+            startParagraphIndex: 0,
+            startCharOffset: 0,
+            endChapterIndex: 0,
+            endParagraphIndex: 0,
+            endCharOffset: 2,
+            highlightedText: 'Hello world',
+            colorHex: '#FFD54F',
+            rectsJson: const Value(rectsJson),
+            createdAt: t0,
+          ),
+        );
+
+        final payload = await sourceService.createBackupPayload();
+        final encoded = jsonEncode(payload.toJson());
+        final parsed = targetService.parseAndValidateBackupJson(encoded);
+        expect(parsed.highlights.first.rectsJson, rectsJson);
+
+        await targetDb.insertOrUpdateDocument(
+          DocumentsCompanion.insert(
+            id: 'hash-pdf-hl',
+            title: 'PDF Highlight Book',
+            filePath: '/target/hl.pdf',
+            format: 'pdf',
+            pageCount: const Value(5),
+            addedAt: t0,
+          ),
+        );
+        await targetService.restoreBackup(parsed);
+        final restored = await targetDb.getHighlightsForDocument('hash-pdf-hl');
+        expect(restored.single.rectsJson, rectsJson);
+      },
+    );
+
     test('FilePickerWindows.buildWin32SaveFilterString formats filters', () {
       expect(
         FilePickerWindows.buildWin32SaveFilterString('kawi-backup-2026-04-09.json'),

@@ -2627,6 +2627,17 @@ class $HighlightsTable extends Highlights
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _rectsJsonMeta = const VerificationMeta(
+    'rectsJson',
+  );
+  @override
+  late final GeneratedColumn<String> rectsJson = GeneratedColumn<String>(
+    'rects_json',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _createdAtMeta = const VerificationMeta(
     'createdAt',
   );
@@ -2651,6 +2662,7 @@ class $HighlightsTable extends Highlights
     highlightedText,
     colorHex,
     note,
+    rectsJson,
     createdAt,
   ];
   @override
@@ -2769,6 +2781,12 @@ class $HighlightsTable extends Highlights
         note.isAcceptableOrUnknown(data['note']!, _noteMeta),
       );
     }
+    if (data.containsKey('rects_json')) {
+      context.handle(
+        _rectsJsonMeta,
+        rectsJson.isAcceptableOrUnknown(data['rects_json']!, _rectsJsonMeta),
+      );
+    }
     if (data.containsKey('created_at')) {
       context.handle(
         _createdAtMeta,
@@ -2830,6 +2848,10 @@ class $HighlightsTable extends Highlights
         DriftSqlType.string,
         data['${effectivePrefix}note'],
       ),
+      rectsJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}rects_json'],
+      ),
       createdAt: attachedDatabase.typeMapping.read(
         DriftSqlType.dateTime,
         data['${effectivePrefix}created_at'],
@@ -2855,6 +2877,7 @@ class HighlightEntry extends DataClass implements Insertable<HighlightEntry> {
   final String highlightedText;
   final String colorHex;
   final String? note;
+  final String? rectsJson;
   final DateTime createdAt;
   const HighlightEntry({
     required this.id,
@@ -2868,6 +2891,7 @@ class HighlightEntry extends DataClass implements Insertable<HighlightEntry> {
     required this.highlightedText,
     required this.colorHex,
     this.note,
+    this.rectsJson,
     required this.createdAt,
   });
   @override
@@ -2886,6 +2910,9 @@ class HighlightEntry extends DataClass implements Insertable<HighlightEntry> {
     if (!nullToAbsent || note != null) {
       map['note'] = Variable<String>(note);
     }
+    if (!nullToAbsent || rectsJson != null) {
+      map['rects_json'] = Variable<String>(rectsJson);
+    }
     map['created_at'] = Variable<DateTime>(createdAt);
     return map;
   }
@@ -2903,6 +2930,9 @@ class HighlightEntry extends DataClass implements Insertable<HighlightEntry> {
       highlightedText: Value(highlightedText),
       colorHex: Value(colorHex),
       note: note == null && nullToAbsent ? const Value.absent() : Value(note),
+      rectsJson: rectsJson == null && nullToAbsent
+          ? const Value.absent()
+          : Value(rectsJson),
       createdAt: Value(createdAt),
     );
   }
@@ -2926,6 +2956,7 @@ class HighlightEntry extends DataClass implements Insertable<HighlightEntry> {
       highlightedText: serializer.fromJson<String>(json['highlightedText']),
       colorHex: serializer.fromJson<String>(json['colorHex']),
       note: serializer.fromJson<String?>(json['note']),
+      rectsJson: serializer.fromJson<String?>(json['rectsJson']),
       createdAt: serializer.fromJson<DateTime>(json['createdAt']),
     );
   }
@@ -2944,6 +2975,7 @@ class HighlightEntry extends DataClass implements Insertable<HighlightEntry> {
       'highlightedText': serializer.toJson<String>(highlightedText),
       'colorHex': serializer.toJson<String>(colorHex),
       'note': serializer.toJson<String?>(note),
+      'rectsJson': serializer.toJson<String?>(rectsJson),
       'createdAt': serializer.toJson<DateTime>(createdAt),
     };
   }
@@ -2960,6 +2992,7 @@ class HighlightEntry extends DataClass implements Insertable<HighlightEntry> {
     String? highlightedText,
     String? colorHex,
     Value<String?> note = const Value.absent(),
+    Value<String?> rectsJson = const Value.absent(),
     DateTime? createdAt,
   }) => HighlightEntry(
     id: id ?? this.id,
@@ -2973,6 +3006,7 @@ class HighlightEntry extends DataClass implements Insertable<HighlightEntry> {
     highlightedText: highlightedText ?? this.highlightedText,
     colorHex: colorHex ?? this.colorHex,
     note: note.present ? note.value : this.note,
+    rectsJson: rectsJson.present ? rectsJson.value : this.rectsJson,
     createdAt: createdAt ?? this.createdAt,
   );
   HighlightEntry copyWithCompanion(HighlightsCompanion data) {
@@ -3004,6 +3038,7 @@ class HighlightEntry extends DataClass implements Insertable<HighlightEntry> {
           : this.highlightedText,
       colorHex: data.colorHex.present ? data.colorHex.value : this.colorHex,
       note: data.note.present ? data.note.value : this.note,
+      rectsJson: data.rectsJson.present ? data.rectsJson.value : this.rectsJson,
       createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
     );
   }
@@ -3022,6 +3057,7 @@ class HighlightEntry extends DataClass implements Insertable<HighlightEntry> {
           ..write('highlightedText: $highlightedText, ')
           ..write('colorHex: $colorHex, ')
           ..write('note: $note, ')
+          ..write('rectsJson: $rectsJson, ')
           ..write('createdAt: $createdAt')
           ..write(')'))
         .toString();
@@ -3040,6 +3076,7 @@ class HighlightEntry extends DataClass implements Insertable<HighlightEntry> {
     highlightedText,
     colorHex,
     note,
+    rectsJson,
     createdAt,
   );
   @override
@@ -3057,6 +3094,7 @@ class HighlightEntry extends DataClass implements Insertable<HighlightEntry> {
           other.highlightedText == this.highlightedText &&
           other.colorHex == this.colorHex &&
           other.note == this.note &&
+          other.rectsJson == this.rectsJson &&
           other.createdAt == this.createdAt);
 }
 
@@ -3072,6 +3110,7 @@ class HighlightsCompanion extends UpdateCompanion<HighlightEntry> {
   final Value<String> highlightedText;
   final Value<String> colorHex;
   final Value<String?> note;
+  final Value<String?> rectsJson;
   final Value<DateTime> createdAt;
   final Value<int> rowid;
   const HighlightsCompanion({
@@ -3086,6 +3125,7 @@ class HighlightsCompanion extends UpdateCompanion<HighlightEntry> {
     this.highlightedText = const Value.absent(),
     this.colorHex = const Value.absent(),
     this.note = const Value.absent(),
+    this.rectsJson = const Value.absent(),
     this.createdAt = const Value.absent(),
     this.rowid = const Value.absent(),
   });
@@ -3101,6 +3141,7 @@ class HighlightsCompanion extends UpdateCompanion<HighlightEntry> {
     required String highlightedText,
     required String colorHex,
     this.note = const Value.absent(),
+    this.rectsJson = const Value.absent(),
     required DateTime createdAt,
     this.rowid = const Value.absent(),
   }) : id = Value(id),
@@ -3126,6 +3167,7 @@ class HighlightsCompanion extends UpdateCompanion<HighlightEntry> {
     Expression<String>? highlightedText,
     Expression<String>? colorHex,
     Expression<String>? note,
+    Expression<String>? rectsJson,
     Expression<DateTime>? createdAt,
     Expression<int>? rowid,
   }) {
@@ -3142,6 +3184,7 @@ class HighlightsCompanion extends UpdateCompanion<HighlightEntry> {
       if (highlightedText != null) 'highlighted_text': highlightedText,
       if (colorHex != null) 'color_hex': colorHex,
       if (note != null) 'note': note,
+      if (rectsJson != null) 'rects_json': rectsJson,
       if (createdAt != null) 'created_at': createdAt,
       if (rowid != null) 'rowid': rowid,
     });
@@ -3159,6 +3202,7 @@ class HighlightsCompanion extends UpdateCompanion<HighlightEntry> {
     Value<String>? highlightedText,
     Value<String>? colorHex,
     Value<String?>? note,
+    Value<String?>? rectsJson,
     Value<DateTime>? createdAt,
     Value<int>? rowid,
   }) {
@@ -3174,6 +3218,7 @@ class HighlightsCompanion extends UpdateCompanion<HighlightEntry> {
       highlightedText: highlightedText ?? this.highlightedText,
       colorHex: colorHex ?? this.colorHex,
       note: note ?? this.note,
+      rectsJson: rectsJson ?? this.rectsJson,
       createdAt: createdAt ?? this.createdAt,
       rowid: rowid ?? this.rowid,
     );
@@ -3215,6 +3260,9 @@ class HighlightsCompanion extends UpdateCompanion<HighlightEntry> {
     if (note.present) {
       map['note'] = Variable<String>(note.value);
     }
+    if (rectsJson.present) {
+      map['rects_json'] = Variable<String>(rectsJson.value);
+    }
     if (createdAt.present) {
       map['created_at'] = Variable<DateTime>(createdAt.value);
     }
@@ -3238,6 +3286,7 @@ class HighlightsCompanion extends UpdateCompanion<HighlightEntry> {
           ..write('highlightedText: $highlightedText, ')
           ..write('colorHex: $colorHex, ')
           ..write('note: $note, ')
+          ..write('rectsJson: $rectsJson, ')
           ..write('createdAt: $createdAt, ')
           ..write('rowid: $rowid')
           ..write(')'))
@@ -5565,6 +5614,7 @@ typedef $$HighlightsTableCreateCompanionBuilder = HighlightsCompanion Function({
   required String highlightedText,
   required String colorHex,
   Value<String?> note,
+  Value<String?> rectsJson,
   required DateTime createdAt,
   Value<int> rowid,
 });
@@ -5580,6 +5630,7 @@ typedef $$HighlightsTableUpdateCompanionBuilder = HighlightsCompanion Function({
   Value<String> highlightedText,
   Value<String> colorHex,
   Value<String?> note,
+  Value<String?> rectsJson,
   Value<DateTime> createdAt,
   Value<int> rowid,
 });
@@ -5662,6 +5713,11 @@ class $$HighlightsTableFilterComposer
 
   ColumnFilters<String> get note => $composableBuilder(
     column: $table.note,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get rectsJson => $composableBuilder(
+    column: $table.rectsJson,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -5753,6 +5809,11 @@ class $$HighlightsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get rectsJson => $composableBuilder(
+    column: $table.rectsJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<DateTime> get createdAt => $composableBuilder(
     column: $table.createdAt,
     builder: (column) => ColumnOrderings(column),
@@ -5835,6 +5896,9 @@ class $$HighlightsTableAnnotationComposer
   GeneratedColumn<String> get note =>
       $composableBuilder(column: $table.note, builder: (column) => column);
 
+  GeneratedColumn<String> get rectsJson =>
+      $composableBuilder(column: $table.rectsJson, builder: (column) => column);
+
   GeneratedColumn<DateTime> get createdAt =>
       $composableBuilder(column: $table.createdAt, builder: (column) => column);
 
@@ -5901,6 +5965,7 @@ class $$HighlightsTableTableManager
                 Value<String> highlightedText = const Value.absent(),
                 Value<String> colorHex = const Value.absent(),
                 Value<String?> note = const Value.absent(),
+                Value<String?> rectsJson = const Value.absent(),
                 Value<DateTime> createdAt = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => HighlightsCompanion(
@@ -5915,6 +5980,7 @@ class $$HighlightsTableTableManager
                 highlightedText: highlightedText,
                 colorHex: colorHex,
                 note: note,
+                rectsJson: rectsJson,
                 createdAt: createdAt,
                 rowid: rowid,
               ),
@@ -5931,6 +5997,7 @@ class $$HighlightsTableTableManager
                 required String highlightedText,
                 required String colorHex,
                 Value<String?> note = const Value.absent(),
+                Value<String?> rectsJson = const Value.absent(),
                 required DateTime createdAt,
                 Value<int> rowid = const Value.absent(),
               }) => HighlightsCompanion.insert(
@@ -5945,6 +6012,7 @@ class $$HighlightsTableTableManager
                 highlightedText: highlightedText,
                 colorHex: colorHex,
                 note: note,
+                rectsJson: rectsJson,
                 createdAt: createdAt,
                 rowid: rowid,
               ),

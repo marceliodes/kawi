@@ -1,8 +1,11 @@
 import 'dart:math' as math;
-import 'dart:ui';
 
+import 'package:flutter/rendering.dart';
+
+import '../models/highlight.dart';
 import '../models/search_models.dart';
 import 'document_extractor.dart';
+import 'pdf_page_word_cache.dart';
 
 /// Pure-Dart geometric mapper converting PDF point coordinates (`WordBounds`,
 /// `PdfLink`) and TTS/search state into merged per-line rects and widget-space rects.
@@ -55,6 +58,342 @@ abstract final class PdfHighlightMapper {
       pageHeight: pageHeight,
       widgetSize: widgetSize,
     );
+  }
+
+  /// Scales a normalized (`0.0..1.0`) PDF rectangle into widget pixel
+  /// coordinates for [widgetSize].
+  static Rect scaleNormalizedRectToWidget(
+    Rect normalizedRect, {
+    required Size widgetSize,
+  }) {
+    if (widgetSize.width <= 0 || widgetSize.height <= 0) {
+      return Rect.zero;
+    }
+    final left = (normalizedRect.left * widgetSize.width).clamp(
+      0.0,
+      widgetSize.width,
+    );
+    final top = (normalizedRect.top * widgetSize.height).clamp(
+      0.0,
+      widgetSize.height,
+    );
+    final right = (normalizedRect.right * widgetSize.width).clamp(
+      0.0,
+      widgetSize.width,
+    );
+    final bottom = (normalizedRect.bottom * widgetSize.height).clamp(
+      0.0,
+      widgetSize.height,
+    );
+    if (right <= left || bottom <= top) {
+      return Rect.zero;
+    }
+    return Rect.fromLTRB(left, top, right, bottom);
+  }
+
+  /// Maps a tap/drag point [point] (optionally transformed by a zoom/pan
+  /// [viewerTransform]) into normalized PDF page coordinates (`0.0..1.0`).
+  ///
+  /// Returns `null` if [widgetSize] is empty, [viewerTransform] is singular, or
+  /// [clampToBounds] is `false` and the point falls outside `[0..1]`.
+  static Offset? screenToNormalizedPagePoint(
+    Offset point, {
+    required Size widgetSize,
+    Matrix4? viewerTransform,
+    bool clampToBounds = true,
+  }) {
+    if (widgetSize.width <= 0 || widgetSize.height <= 0) {
+      return null;
+    }
+    var local = point;
+    if (viewerTransform != null) {
+      final inverse = Matrix4.tryInvert(viewerTransform);
+      if (inverse == null) return null;
+      local = MatrixUtils.transformPoint(inverse, point);
+    }
+    final rawX = local.dx / widgetSize.width;
+    final rawY = local.dy / widgetSize.height;
+    if (!clampToBounds &&
+        (rawX < 0.0 || rawX > 1.0 || rawY < 0.0 || rawY > 1.0)) {
+      return null;
+    }
+    return Offset(rawX.clamp(0.0, 1.0), rawY.clamp(0.0, 1.0));
+  }
+
+  /// Converts PDF-point [WordBounds] into normalized (`0.0..1.0`) words.
+  static List<NormalizedPdfWord> normalizeWords(
+    List<WordBounds> words, {
+    required double pageWidth,
+    required double pageHeight,
+  }) {
+    if (words.isEmpty || pageWidth <= 0 || pageHeight <= 0) {
+      return const [];
+    }
+    final result = <NormalizedPdfWord>[];
+    for (var i = 0; i < words.length; i++) {
+      final w = words[i];
+      final nx0 = (w.x0 / pageWidth).clamp(0.0, 1.0);
+      final ny0 = (w.y0 / pageHeight).clamp(0.0, 1.0);
+      final nx1 = (w.x1 / pageWidth).clamp(0.0, 1.0);
+      final ny1 = (w.y1 / pageHeight).clamp(0.0, 1.0);
+      result.add(
+        NormalizedPdfWord(
+          word: w.word,
+          index: i,
+          nx0: math.min(nx0, nx1),
+          ny0: math.min(ny0, ny1),
+          nx1: math.max(nx0, nx1),
+          ny1: math.max(ny0, ny1),
+        ),
+      );
+    }
+    return List<NormalizedPdfWord>.unmodifiable(result);
+  }
+
+  /// Hit-tests a normalized point [normalizedPoint] (`0.0..1.0`) against
+  /// [words] for an initial long-press. Uses a tight touch slop so pressing
+  /// blank margins or empty whitespace returns `null`.
+  static int? hitTestWordAtNormalizedPoint(
+    Offset normalizedPoint, {
+    required List<NormalizedPdfWord> words,
+    required Size widgetSize,
+    double touchSlopPx = 8.0,
+  }) {
+    if (words.isEmpty || widgetSize.width <= 0 || widgetSize.height <= 0) {
+      return null;
+    }
+    final nx = normalizedPoint.dx;
+    final ny = normalizedPoint.dy;
+
+    // 1. Direct containment check
+    for (var i = 0; i < words.length; i++) {
+      final w = words[i];
+      if (nx >= w.nx0 && nx <= w.nx1 && ny >= w.ny0 && ny <= w.ny1) {
+        return i;
+      }
+    }
+
+    // 2. Tight touch-slop neighborhood check (for small PDF fonts)
+    final slopX = (touchSlopPx / widgetSize.width).clamp(0.004, 0.04);
+    final slopY = (touchSlopPx / widgetSize.height).clamp(0.004, 0.04);
+
+    int? bestIdx;
+    double bestDistSq = double.infinity;
+    for (var i = 0; i < words.length; i++) {
+      final w = words[i];
+      if (nx >= w.nx0 - slopX &&
+          nx <= w.nx1 + slopX &&
+          ny >= w.ny0 - slopY &&
+          ny <= w.ny1 + slopY) {
+        final cx = nx.clamp(w.nx0, w.nx1);
+        final cy = ny.clamp(w.ny0, w.ny1);
+        final dx = (nx - cx) * widgetSize.width;
+        final dy = (ny - cy) * widgetSize.height;
+        final distSq = dx * dx + dy * dy;
+        if (distSq < bestDistSq) {
+          bestDistSq = distSq;
+          bestIdx = i;
+        }
+      }
+    }
+    return bestIdx;
+  }
+
+  /// Resolves the nearest word index in reading layout while dragging a
+  /// selection or start/end handle across words, spaces, or lines.
+  static int? resolveNearestWordIndexForDrag(
+    Offset normalizedPoint, {
+    required List<NormalizedPdfWord> words,
+  }) {
+    if (words.isEmpty) return null;
+
+    final nx = normalizedPoint.dx.clamp(0.0, 1.0);
+    final ny = normalizedPoint.dy.clamp(0.0, 1.0);
+
+    // Group words into visual lines in reading order.
+    final lines = <({double top, double bottom, List<int> indices})>[];
+    for (var i = 0; i < words.length; i++) {
+      final w = words[i];
+      if (lines.isEmpty) {
+        lines.add((top: w.ny0, bottom: w.ny1, indices: [i]));
+        continue;
+      }
+      final cur = lines.last;
+      final curMid = (cur.top + cur.bottom) * 0.5;
+      final wMid = (w.ny0 + w.ny1) * 0.5;
+      final minH = math.min(cur.bottom - cur.top, w.ny1 - w.ny0);
+      final tol = math.max(minH * 0.65, 0.004);
+      final prevWord = words[cur.indices.last];
+      final sameLine =
+          (curMid - wMid).abs() <= tol && w.nx0 >= prevWord.nx0 - 0.01;
+      if (sameLine) {
+        cur.indices.add(i);
+        lines[lines.length - 1] = (
+          top: math.min(cur.top, w.ny0),
+          bottom: math.max(cur.bottom, w.ny1),
+          indices: cur.indices,
+        );
+      } else {
+        lines.add((top: w.ny0, bottom: w.ny1, indices: [i]));
+      }
+    }
+
+    // Pick straddling line or vertically closest line.
+    var targetLine = lines.first;
+    var bestLineDist = double.infinity;
+    for (final line in lines) {
+      if (ny >= line.top && ny <= line.bottom) {
+        targetLine = line;
+        bestLineDist = 0.0;
+        break;
+      }
+      final dist = ny < line.top ? (line.top - ny) : (ny - line.bottom);
+      if (dist < bestLineDist) {
+        bestLineDist = dist;
+        targetLine = line;
+      }
+    }
+
+    // Within targetLine, pick containing or horizontally closest word.
+    var bestWordIdx = targetLine.indices.first;
+    var bestDx = double.infinity;
+    for (final idx in targetLine.indices) {
+      final w = words[idx];
+      if (nx >= w.nx0 && nx <= w.nx1) {
+        return idx;
+      }
+      final dx = nx < w.nx0 ? (w.nx0 - nx) : (nx - w.nx1);
+      if (dx < bestDx) {
+        bestDx = dx;
+        bestWordIdx = idx;
+      }
+    }
+    return bestWordIdx;
+  }
+
+  /// Merges normalized (`0.0..1.0`) word boxes on the same visual line into
+  /// clean continuous per-line rectangles.
+  static List<Rect> mergeNormalizedLineRects(List<Rect> normalizedRects) {
+    if (normalizedRects.isEmpty) return const [];
+    final merged = <Rect>[];
+    var current = normalizedRects.first;
+
+    for (var i = 1; i < normalizedRects.length; i++) {
+      final next = normalizedRects[i];
+      final currentMidY = (current.top + current.bottom) * 0.5;
+      final nextMidY = (next.top + next.bottom) * 0.5;
+      final minHeight = math.min(current.height, next.height);
+      final tolerance = math.max(minHeight * 0.65, 0.004);
+      final sameLine =
+          (currentMidY - nextMidY).abs() <= tolerance &&
+          next.left >= current.left - 0.01;
+
+      if (sameLine) {
+        current = Rect.fromLTRB(
+          math.min(current.left, next.left),
+          math.min(current.top, next.top),
+          math.max(current.right, next.right),
+          math.max(current.bottom, next.bottom),
+        );
+      } else {
+        merged.add(current);
+        current = next;
+      }
+    }
+
+    merged.add(current);
+    return List<Rect>.unmodifiable(merged);
+  }
+
+  /// Builds a normalized selection span (ordered start/end indices, merged
+  /// per-line normalized rects, and clean selected text) for [anchorWordIndex]
+  /// through [extentWordIndex].
+  static ({
+    int startWordIndex,
+    int endWordIndex,
+    List<Rect> normalizedRects,
+    String selectedText,
+  })
+  buildWordRangeSelection({
+    required int anchorWordIndex,
+    required int extentWordIndex,
+    required List<NormalizedPdfWord> words,
+  }) {
+    if (words.isEmpty) {
+      return (
+        startWordIndex: 0,
+        endWordIndex: 0,
+        normalizedRects: const [],
+        selectedText: '',
+      );
+    }
+    final maxIdx = words.length - 1;
+    final startIdx = math.min(anchorWordIndex, extentWordIndex).clamp(0, maxIdx);
+    final endIdx = math.max(anchorWordIndex, extentWordIndex).clamp(0, maxIdx);
+
+    final slice = words.sublist(startIdx, endIdx + 1);
+    final mergedRects = mergeNormalizedLineRects([
+      for (final w in slice) w.normalizedRect,
+    ]);
+
+    final textBuffer = StringBuffer();
+    for (var i = 0; i < slice.length; i++) {
+      final token = slice[i].word.trim();
+      if (token.isEmpty) continue;
+      if (textBuffer.isNotEmpty) {
+        final prev = slice[i - 1];
+        final cur = slice[i];
+        final prevMid = (prev.ny0 + prev.ny1) * 0.5;
+        final curMid = (cur.ny0 + cur.ny1) * 0.5;
+        final minH = math.min(prev.ny1 - prev.ny0, cur.ny1 - cur.ny0);
+        final newLine = (curMid - prevMid).abs() > math.max(minH * 0.65, 0.004);
+        final prevStr = textBuffer.toString();
+        if (newLine &&
+            prevStr.endsWith('-') &&
+            prevStr.length >= 2 &&
+            !prevStr.endsWith(' -')) {
+          final trimmed = prevStr.substring(0, prevStr.length - 1);
+          textBuffer
+            ..clear()
+            ..write(trimmed);
+        } else {
+          textBuffer.write(' ');
+        }
+      }
+      textBuffer.write(token);
+    }
+
+    return (
+      startWordIndex: startIdx,
+      endWordIndex: endIdx,
+      normalizedRects: mergedRects,
+      selectedText: textBuffer.toString(),
+    );
+  }
+
+  /// Hit-tests a normalized tap point [normalizedPoint] against saved
+  /// [highlights] on a PDF page.
+  static Highlight? hitTestSavedHighlight(
+    Offset normalizedPoint, {
+    required List<Highlight> highlights,
+    double slop = 0.006,
+  }) {
+    final nx = normalizedPoint.dx;
+    final ny = normalizedPoint.dy;
+    for (var i = highlights.length - 1; i >= 0; i--) {
+      final hl = highlights[i];
+      final rects = hl.normalizedRects;
+      if (rects == null || rects.isEmpty) continue;
+      for (final r in rects) {
+        if (nx >= r.left - slop &&
+            nx <= r.right + slop &&
+            ny >= r.top - slop &&
+            ny <= r.bottom + slop) {
+          return hl;
+        }
+      }
+    }
+    return null;
   }
 
   /// Merges sequential word rectangles that lie on the same visual text line

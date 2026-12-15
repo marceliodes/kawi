@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../../core/database/app_database.dart';
@@ -13,6 +16,7 @@ class Highlight {
     required this.highlightedText,
     required this.colorHex,
     this.note,
+    this.normalizedRects,
     required this.createdAt,
   });
 
@@ -23,7 +27,46 @@ class Highlight {
   final String highlightedText;
   final String colorHex;
   final String? note;
+  final List<Rect>? normalizedRects;
   final DateTime createdAt;
+
+  /// Encodes normalized (`0.0..1.0`) highlight rectangles into a compact JSON
+  /// array `[[l,t,r,b], ...]`, rounded to 5 decimal places.
+  static String? encodeNormalizedRects(List<Rect>? rects) {
+    if (rects == null || rects.isEmpty) return null;
+    double round5(double v) => (v.clamp(0.0, 1.0) * 100000).round() / 100000.0;
+    final encoded = <List<double>>[
+      for (final r in rects)
+        if (r.right > r.left && r.bottom > r.top)
+          [round5(r.left), round5(r.top), round5(r.right), round5(r.bottom)],
+    ];
+    if (encoded.isEmpty) return null;
+    return jsonEncode(encoded);
+  }
+
+  /// Decodes normalized (`0.0..1.0`) highlight rectangles from [rectsJson].
+  static List<Rect>? decodeNormalizedRects(String? rectsJson) {
+    if (rectsJson == null || rectsJson.trim().isEmpty) return null;
+    try {
+      final decoded = jsonDecode(rectsJson);
+      if (decoded is! List) return null;
+      final rects = <Rect>[];
+      for (final item in decoded) {
+        if (item is List && item.length >= 4) {
+          final l = (item[0] as num).toDouble().clamp(0.0, 1.0);
+          final t = (item[1] as num).toDouble().clamp(0.0, 1.0);
+          final r = (item[2] as num).toDouble().clamp(0.0, 1.0);
+          final b = (item[3] as num).toDouble().clamp(0.0, 1.0);
+          if (r > l && b > t) {
+            rects.add(Rect.fromLTRB(l, t, r, b));
+          }
+        }
+      }
+      return rects.isEmpty ? null : List<Rect>.unmodifiable(rects);
+    } catch (_) {
+      return null;
+    }
+  }
 
   bool get isUnderline => colorHex.toLowerCase() == 'underline';
 
@@ -95,6 +138,7 @@ class Highlight {
       highlightedText: entry.highlightedText,
       colorHex: entry.colorHex,
       note: entry.note,
+      normalizedRects: decodeNormalizedRects(entry.rectsJson),
       createdAt: entry.createdAt,
     );
   }
@@ -107,6 +151,8 @@ class Highlight {
     'highlightedText': highlightedText,
     'colorHex': colorHex,
     'note': note,
+    if (normalizedRects != null && normalizedRects!.isNotEmpty)
+      'rectsJson': encodeNormalizedRects(normalizedRects),
     'createdAt': createdAt.toIso8601String(),
   };
 
@@ -122,6 +168,7 @@ class Highlight {
     highlightedText: json['highlightedText'] as String,
     colorHex: json['colorHex'] as String,
     note: json['note'] as String?,
+    normalizedRects: decodeNormalizedRects(json['rectsJson'] as String?),
     createdAt: DateTime.parse(json['createdAt'] as String),
   );
 
@@ -133,6 +180,7 @@ class Highlight {
     String? highlightedText,
     String? colorHex,
     String? note,
+    List<Rect>? normalizedRects,
     DateTime? createdAt,
   }) {
     return Highlight(
@@ -143,6 +191,7 @@ class Highlight {
       highlightedText: highlightedText ?? this.highlightedText,
       colorHex: colorHex ?? this.colorHex,
       note: note ?? this.note,
+      normalizedRects: normalizedRects ?? this.normalizedRects,
       createdAt: createdAt ?? this.createdAt,
     );
   }
@@ -159,6 +208,7 @@ class Highlight {
           highlightedText == other.highlightedText &&
           colorHex == other.colorHex &&
           note == other.note &&
+          listEquals(normalizedRects, other.normalizedRects) &&
           createdAt == other.createdAt;
 
   @override
@@ -170,6 +220,7 @@ class Highlight {
     highlightedText,
     colorHex,
     note,
+    normalizedRects == null ? null : Object.hashAll(normalizedRects!),
     createdAt,
   );
 

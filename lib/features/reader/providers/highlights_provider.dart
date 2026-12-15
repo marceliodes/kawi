@@ -1,3 +1,5 @@
+import 'dart:ui';
+
 import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -48,6 +50,7 @@ class HighlightsController {
     required String highlightedText,
     required String colorHex,
     String? note,
+    List<Rect>? normalizedRects,
   }) async {
     // Ensure offsets are strictly non-negative (>= 0)
     final safeStartAnchor = startAnchor.charOffset < 0
@@ -77,6 +80,9 @@ class HighlightsController {
         'hl_${DateTime.now().millisecondsSinceEpoch}_${canonicalStart.chapterIndex}_${canonicalStart.paragraphIndex}_${canonicalStart.charOffset}';
     final now = DateTime.now();
 
+    final encodedRects = Highlight.encodeNormalizedRects(normalizedRects);
+    final decodedRects = Highlight.decodeNormalizedRects(encodedRects);
+
     await _db.insertHighlight(
       HighlightsCompanion.insert(
         id: id,
@@ -90,6 +96,7 @@ class HighlightsController {
         highlightedText: highlightedText,
         colorHex: colorHex,
         note: Value(note),
+        rectsJson: Value(encodedRects),
         createdAt: now,
       ),
     );
@@ -102,6 +109,7 @@ class HighlightsController {
       highlightedText: highlightedText,
       colorHex: colorHex,
       note: note,
+      normalizedRects: decodedRects,
       createdAt: now,
     );
   }

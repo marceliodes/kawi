@@ -25,8 +25,8 @@ void main() {
   });
 
   group('Bookmarks Drift Database Operations', () {
-    test('database schemaVersion is 5', () {
-      expect(db.schemaVersion, 5);
+    test('database schemaVersion is 6', () {
+      expect(db.schemaVersion, 6);
     });
 
     test('can insert and watch bookmarks for a document', () async {

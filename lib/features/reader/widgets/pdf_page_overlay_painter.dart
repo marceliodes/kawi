@@ -5,32 +5,101 @@ import '../../../core/theme/reader_theme_data.dart';
 import '../models/reader_settings.dart';
 import '../services/pdf_highlight_mapper.dart';
 
-/// Paints geometric TTS sentence and in-book search highlight rectangles on top
-/// of a rasterized PDF page.
+/// Paint specification for a persisted user highlight on a PDF page, expressed
+/// in normalized (`0.0..1.0`) page coordinates so it scales cleanly at any zoom.
+@immutable
+class PdfSavedHighlightPaint {
+  const PdfSavedHighlightPaint({
+    required this.normalizedRects,
+    required this.color,
+    this.isUnderline = false,
+  });
+
+  final List<Rect> normalizedRects;
+  final Color color;
+  final bool isUnderline;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PdfSavedHighlightPaint &&
+          runtimeType == other.runtimeType &&
+          color == other.color &&
+          isUnderline == other.isUnderline &&
+          listEquals(normalizedRects, other.normalizedRects);
+
+  @override
+  int get hashCode =>
+      Object.hash(color, isUnderline, Object.hashAll(normalizedRects));
+}
+
+/// Paints persisted user highlights, geometric TTS sentence highlights,
+/// in-book search match rectangles, and active text selection highlights on
+/// top of a rasterized PDF page.
 class PdfPageOverlayPainter extends CustomPainter {
   const PdfPageOverlayPainter({
     required this.pageWidth,
     required this.pageHeight,
     required this.theme,
+    this.savedHighlights = const [],
     this.passiveSearchRects = const [],
     this.activeSearchRects = const [],
     this.ttsRects = const [],
     this.ttsHighlightStyle = TtsHighlightStyle.background,
+    this.activeSelectionNormalizedRects = const [],
   });
 
   final double pageWidth;
   final double pageHeight;
   final ReaderThemeData theme;
+  final List<PdfSavedHighlightPaint> savedHighlights;
   final List<Rect> passiveSearchRects;
   final List<Rect> activeSearchRects;
   final List<Rect> ttsRects;
   final TtsHighlightStyle ttsHighlightStyle;
+  final List<Rect> activeSelectionNormalizedRects;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (pageWidth <= 0 || pageHeight <= 0 || size.isEmpty) return;
 
-    // 1. Passive search match highlights
+    // 1. Saved user highlights (normalized 0.0..1.0 coordinates)
+    if (savedHighlights.isNotEmpty) {
+      for (final hl in savedHighlights) {
+        if (hl.normalizedRects.isEmpty) continue;
+        if (hl.isUnderline) {
+          final underlinePaint = Paint()
+            ..color = hl.color
+            ..strokeWidth = 2.0
+            ..style = PaintingStyle.stroke;
+          for (final nr in hl.normalizedRects) {
+            final rect = _paddedNormalizedWidgetRect(nr, size);
+            if (rect != Rect.zero) {
+              canvas.drawLine(
+                Offset(rect.left, rect.bottom),
+                Offset(rect.right, rect.bottom),
+                underlinePaint,
+              );
+            }
+          }
+        } else {
+          final fillPaint = Paint()
+            ..color = hl.color.withValues(alpha: theme.isDark ? 0.42 : 0.35)
+            ..style = PaintingStyle.fill;
+          for (final nr in hl.normalizedRects) {
+            final rect = _paddedNormalizedWidgetRect(nr, size);
+            if (rect != Rect.zero) {
+              canvas.drawRRect(
+                RRect.fromRectAndRadius(rect, const Radius.circular(2)),
+                fillPaint,
+              );
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Passive search match highlights
     if (passiveSearchRects.isNotEmpty) {
       final passivePaint = Paint()
         ..color = theme.isDark
@@ -49,7 +118,7 @@ class PdfPageOverlayPainter extends CustomPainter {
       }
     }
 
-    // 2. Active search match highlights (high-contrast amber + accent underline)
+    // 3. Active search match highlights (high-contrast amber + accent underline)
     if (activeSearchRects.isNotEmpty) {
       final activeFill = Paint()
         ..color = theme.isDark
@@ -77,7 +146,7 @@ class PdfPageOverlayPainter extends CustomPainter {
       }
     }
 
-    // 3. TTS sentence highlights
+    // 4. TTS sentence highlights
     if (ttsRects.isNotEmpty) {
       if (ttsHighlightStyle == TtsHighlightStyle.underline) {
         final ttsUnderline = Paint()
@@ -111,6 +180,43 @@ class PdfPageOverlayPainter extends CustomPainter {
         }
       }
     }
+
+    // 5. Active text selection highlights (normalized 0.0..1.0 coordinates)
+    if (activeSelectionNormalizedRects.isNotEmpty) {
+      final selectionFill = Paint()
+        ..color = theme.accent.withValues(alpha: theme.isDark ? 0.34 : 0.26)
+        ..style = PaintingStyle.fill;
+      final stemPaint = Paint()
+        ..color = theme.accent
+        ..strokeWidth = 2.0
+        ..style = PaintingStyle.stroke;
+
+      Rect? firstPainted;
+      Rect? lastPainted;
+      for (final nr in activeSelectionNormalizedRects) {
+        final rect = _paddedNormalizedWidgetRect(nr, size);
+        if (rect != Rect.zero) {
+          firstPainted ??= rect;
+          lastPainted = rect;
+          canvas.drawRRect(
+            RRect.fromRectAndRadius(rect, const Radius.circular(2)),
+            selectionFill,
+          );
+        }
+      }
+      if (firstPainted != null && lastPainted != null) {
+        canvas.drawLine(
+          Offset(firstPainted.left, firstPainted.top),
+          Offset(firstPainted.left, firstPainted.bottom),
+          stemPaint,
+        );
+        canvas.drawLine(
+          Offset(lastPainted.right, lastPainted.top),
+          Offset(lastPainted.right, lastPainted.bottom),
+          stemPaint,
+        );
+      }
+    }
   }
 
   Rect _paddedWidgetRect(Rect pdfRect, Size size) {
@@ -129,14 +235,33 @@ class PdfPageOverlayPainter extends CustomPainter {
     );
   }
 
+  Rect _paddedNormalizedWidgetRect(Rect normalizedRect, Size size) {
+    final scaled = PdfHighlightMapper.scaleNormalizedRectToWidget(
+      normalizedRect,
+      widgetSize: size,
+    );
+    if (scaled == Rect.zero) return Rect.zero;
+    return Rect.fromLTRB(
+      (scaled.left - 1.5).clamp(0.0, size.width),
+      (scaled.top - 1.0).clamp(0.0, size.height),
+      (scaled.right + 1.5).clamp(0.0, size.width),
+      (scaled.bottom + 1.0).clamp(0.0, size.height),
+    );
+  }
+
   @override
   bool shouldRepaint(covariant PdfPageOverlayPainter oldDelegate) {
     return pageWidth != oldDelegate.pageWidth ||
         pageHeight != oldDelegate.pageHeight ||
         theme != oldDelegate.theme ||
         ttsHighlightStyle != oldDelegate.ttsHighlightStyle ||
+        !listEquals(savedHighlights, oldDelegate.savedHighlights) ||
         !listEquals(passiveSearchRects, oldDelegate.passiveSearchRects) ||
         !listEquals(activeSearchRects, oldDelegate.activeSearchRects) ||
-        !listEquals(ttsRects, oldDelegate.ttsRects);
+        !listEquals(ttsRects, oldDelegate.ttsRects) ||
+        !listEquals(
+          activeSelectionNormalizedRects,
+          oldDelegate.activeSelectionNormalizedRects,
+        );
   }
 }

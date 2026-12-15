@@ -215,7 +215,6 @@ void main() {
       final theme = ReaderThemeTokens.fromPreset(ReaderThemePreset.paper);
       final settings = ReaderSettings(
         mode: mode,
-        pdfViewMode: PdfViewMode.originalLayout,
         contentMaxWidth: contentMaxWidth,
         horizontalPadding: 40,
       );

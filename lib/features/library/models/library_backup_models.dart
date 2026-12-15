@@ -170,6 +170,7 @@ class LibraryBackupHighlight {
     required this.highlightedText,
     required this.colorHex,
     this.note,
+    this.rectsJson,
     required this.createdAt,
   });
 
@@ -184,6 +185,7 @@ class LibraryBackupHighlight {
   final String highlightedText;
   final String colorHex;
   final String? note;
+  final String? rectsJson;
   final DateTime createdAt;
 
   Map<String, dynamic> toJson() => {
@@ -198,6 +200,7 @@ class LibraryBackupHighlight {
     'highlightedText': highlightedText,
     'colorHex': colorHex,
     'note': note,
+    if (rectsJson != null) 'rectsJson': rectsJson,
     'createdAt': createdAt.toUtc().toIso8601String(),
   };
 }

@@ -143,6 +143,7 @@ class LibraryBackupService {
             highlightedText: h.highlightedText,
             colorHex: h.colorHex,
             note: h.note,
+            rectsJson: h.rectsJson,
             createdAt: h.createdAt,
           ),
         )
@@ -532,6 +533,7 @@ class LibraryBackupService {
             highlightedText: hl.highlightedText,
             colorHex: hl.colorHex,
             note: Value(hl.note),
+            rectsJson: Value(hl.rectsJson),
             createdAt: hl.createdAt,
           ),
         );
@@ -780,6 +782,7 @@ class LibraryBackupService {
       ),
       colorHex: _requireNonEmptyString(map['colorHex'], 'highlights.colorHex'),
       note: _optionalString(map['note'], 'highlights.note'),
+      rectsJson: _optionalString(map['rectsJson'], 'highlights.rectsJson'),
       createdAt: _requireDateTime(map['createdAt'], 'highlights.createdAt'),
     );
   }
