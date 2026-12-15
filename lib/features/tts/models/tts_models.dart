@@ -5,7 +5,19 @@ import 'package:flutter/services.dart';
 import '../../reader/models/reading_anchor.dart';
 
 /// Supported offline TTS engine families.
-enum TtsEngineType { kokoro, piper, mock }
+enum TtsEngineType {
+  kokoro,
+  piper,
+  mock;
+
+  /// Concise 1-line resource/performance hint shown in TTS selectors.
+  String? get resourceHint => switch (this) {
+    TtsEngineType.piper =>
+      'Lightweight & fast — best for battery and older devices',
+    TtsEngineType.kokoro => 'Natural neural voice — higher CPU & RAM usage',
+    TtsEngineType.mock => null,
+  };
+}
 
 /// Represents a downloadable or installed TTS voice model.
 class TtsVoiceModel {

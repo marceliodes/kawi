@@ -10,13 +10,16 @@ import '../../core/theme/spacing.dart';
 import '../../core/theme/theme_provider.dart';
 import '../../core/theme/typography.dart';
 import '../../core/utils/app_info_service.dart';
+import '../../core/utils/app_update_service.dart';
 import '../../core/utils/url_launcher_helper.dart';
 import '../../features/reader/providers/reader_settings_provider.dart';
 import '../../features/tts/providers/voice_manager_provider.dart';
 
 /// Kawi-native About tab rendered inside [SettingsModal].
 class AboutTab extends ConsumerStatefulWidget {
-  const AboutTab({super.key});
+  const AboutTab({super.key, this.updateService});
+
+  final AppUpdateService? updateService;
 
   @override
   ConsumerState<AboutTab> createState() => _AboutTabState();
@@ -25,6 +28,8 @@ class AboutTab extends ConsumerStatefulWidget {
 class _AboutTabState extends ConsumerState<AboutTab> {
   bool _showDiagnostics = false;
   bool _copiedDiagnostics = false;
+  bool _isCheckingUpdate = false;
+  UpdateCheckResult? _updateResult;
   Timer? _copiedResetTimer;
 
   static const _links = <({String label, String url, IconData icon})>[
@@ -87,6 +92,23 @@ class _AboutTabState extends ConsumerState<AboutTab> {
     });
   }
 
+  Future<void> _checkForUpdates(KawiAppInfo appInfo) async {
+    if (_isCheckingUpdate) return;
+    setState(() {
+      _isCheckingUpdate = true;
+      _updateResult = null;
+    });
+    final service = widget.updateService ?? AppUpdateService();
+    final result = await service.checkForUpdates(
+      currentVersion: appInfo.versionWithBuild,
+    );
+    if (!mounted) return;
+    setState(() {
+      _isCheckingUpdate = false;
+      _updateResult = result;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = ReaderTheme.of(context);
@@ -113,7 +135,7 @@ class _AboutTabState extends ConsumerState<AboutTab> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _buildHeroHeader(theme, appInfo),
+        _buildHeroHeader(context, theme, appInfo),
         const SizedBox(height: Spacing.md),
         _buildLinksGrid(context, theme),
         const SizedBox(height: Spacing.md),
@@ -125,7 +147,11 @@ class _AboutTabState extends ConsumerState<AboutTab> {
     );
   }
 
-  Widget _buildHeroHeader(ReaderThemeData theme, KawiAppInfo appInfo) {
+  Widget _buildHeroHeader(
+    BuildContext context,
+    ReaderThemeData theme,
+    KawiAppInfo appInfo,
+  ) {
     return Container(
       padding: const EdgeInsets.all(Spacing.md),
       decoration: BoxDecoration(
@@ -207,6 +233,8 @@ class _AboutTabState extends ConsumerState<AboutTab> {
             ],
           ),
           const SizedBox(height: Spacing.sm),
+          _buildUpdateSection(context, theme, appInfo),
+          const SizedBox(height: Spacing.sm),
           Text(
             'Modern e-book reader with offline, natural TTS.',
             textAlign: TextAlign.center,
@@ -218,6 +246,242 @@ class _AboutTabState extends ConsumerState<AboutTab> {
         ],
       ),
     );
+  }
+
+  Widget _buildUpdateSection(
+    BuildContext context,
+    ReaderThemeData theme,
+    KawiAppInfo appInfo,
+  ) {
+    if (_isCheckingUpdate) {
+      return Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: 14,
+            height: 14,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              color: theme.accent,
+            ),
+          ),
+          const SizedBox(width: Spacing.xs),
+          Text(
+            'Checking for updates...',
+            style: AppTypography.micro.copyWith(color: theme.textMuted),
+          ),
+        ],
+      );
+    }
+
+    switch (_updateResult) {
+      case UpdateUpToDate():
+        return Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: Spacing.xs,
+          runSpacing: Spacing.xxs,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                PhosphorIcon(
+                  PhosphorIconsFill.checkCircle,
+                  size: 15,
+                  color: theme.accent,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  "You're on the latest version",
+                  style: AppTypography.micro.copyWith(
+                    color: theme.textPrimary,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
+            TextButton(
+              onPressed: () => _checkForUpdates(appInfo),
+              style: TextButton.styleFrom(
+                foregroundColor: theme.textMuted,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: Spacing.xs,
+                  vertical: 2,
+                ),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: Text(
+                'Check again',
+                style: AppTypography.micro.copyWith(color: theme.textMuted),
+              ),
+            ),
+          ],
+        );
+
+      case UpdateAvailable(:final latestVersion, :final downloadUrl, :final releaseNotesUrl):
+        return Container(
+          padding: const EdgeInsets.symmetric(
+            horizontal: Spacing.sm,
+            vertical: Spacing.xs,
+          ),
+          decoration: BoxDecoration(
+            color: theme.accent.withValues(alpha: 0.08),
+            borderRadius: BorderRadius.circular(Radii.sm),
+            border: Border.all(color: theme.accent.withValues(alpha: 0.35)),
+          ),
+          child: Column(
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  PhosphorIcon(
+                    PhosphorIconsFill.arrowCircleUp,
+                    size: 16,
+                    color: theme.accent,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    'Update available: v$latestVersion',
+                    style: AppTypography.micro.copyWith(
+                      color: theme.textPrimary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: Spacing.xs),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: Spacing.xs,
+                runSpacing: Spacing.xxs,
+                children: [
+                  FilledButton.icon(
+                    onPressed: () => UrlLauncherHelper.openExternalUrl(
+                      downloadUrl,
+                      context: context,
+                    ),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: theme.accent,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: Spacing.sm,
+                        vertical: 6,
+                      ),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    icon: const PhosphorIcon(
+                      PhosphorIconsLight.downloadSimple,
+                      size: 14,
+                    ),
+                    label: Text(
+                      'Download',
+                      style: AppTypography.micro.copyWith(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: () => UrlLauncherHelper.openExternalUrl(
+                      releaseNotesUrl,
+                      context: context,
+                    ),
+                    style: TextButton.styleFrom(
+                      foregroundColor: theme.textPrimary,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: Spacing.xs,
+                        vertical: 6,
+                      ),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    icon: PhosphorIcon(
+                      PhosphorIconsLight.article,
+                      size: 14,
+                      color: theme.textMuted,
+                    ),
+                    label: Text(
+                      'Release Notes',
+                      style: AppTypography.micro.copyWith(
+                        color: theme.textPrimary,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+
+      case UpdateCheckError(:final message):
+        return Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: Spacing.xs,
+          runSpacing: Spacing.xxs,
+          children: [
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: AppTypography.micro.copyWith(color: theme.textMuted),
+            ),
+            TextButton(
+              onPressed: () => _checkForUpdates(appInfo),
+              style: TextButton.styleFrom(
+                foregroundColor: theme.accent,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: Spacing.xs,
+                  vertical: 2,
+                ),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: Text(
+                'Try Again',
+                style: AppTypography.micro.copyWith(
+                  color: theme.accent,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        );
+
+      case null:
+        return OutlinedButton.icon(
+          onPressed: () => _checkForUpdates(appInfo),
+          style: OutlinedButton.styleFrom(
+            foregroundColor: theme.textPrimary,
+            side: BorderSide(color: theme.borderSubtle),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(Radii.sm),
+            ),
+            padding: const EdgeInsets.symmetric(
+              horizontal: Spacing.sm,
+              vertical: 6,
+            ),
+            minimumSize: Size.zero,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          icon: PhosphorIcon(
+            PhosphorIconsLight.arrowsClockwise,
+            size: 14,
+            color: theme.textMuted,
+          ),
+          label: Text(
+            'Check for Updates',
+            style: AppTypography.micro.copyWith(
+              color: theme.textPrimary,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        );
+    }
   }
 
   Widget _buildLinksGrid(BuildContext context, ReaderThemeData theme) {

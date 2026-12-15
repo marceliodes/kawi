@@ -650,6 +650,15 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
             ],
           ),
 
+          if (voiceState.activeVoice?.engineType.resourceHint
+              case final hint?) ...[
+            const SizedBox(height: Spacing.xs),
+            Text(
+              hint,
+              style: AppTypography.micro.copyWith(color: theme.textMuted),
+            ),
+          ],
+
           if (voiceState.activeVoice?.engineType == TtsEngineType.kokoro ||
               voiceState.isKokoroInstalled) ...[
             const SizedBox(height: Spacing.sm),
