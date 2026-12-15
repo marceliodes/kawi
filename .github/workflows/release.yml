@@ -197,6 +197,33 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
+      - name: Validate & configure Android release signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]] || [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
+            missing=()
+            [ -n "${ANDROID_KEYSTORE_BASE64}" ] || missing+=("ANDROID_KEYSTORE_BASE64")
+            [ -n "${ANDROID_KEYSTORE_PASSWORD}" ] || missing+=("ANDROID_KEYSTORE_PASSWORD")
+            [ -n "${ANDROID_KEY_ALIAS}" ] || missing+=("ANDROID_KEY_ALIAS")
+            [ -n "${ANDROID_KEY_PASSWORD}" ] || missing+=("ANDROID_KEY_PASSWORD")
+            if [ "${#missing[@]}" -gt 0 ]; then
+              echo "::error::Missing required Android signing secret(s): ${missing[*]}"
+              exit 1
+            fi
+            umask 077
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 -d > android/app/release.jks
+            {
+              printf 'storeFile=%s\n' 'release.jks'
+              printf 'storePassword=%s\n' "${ANDROID_KEYSTORE_PASSWORD}"
+              printf 'keyAlias=%s\n' "${ANDROID_KEY_ALIAS}"
+              printf 'keyPassword=%s\n' "${ANDROID_KEY_PASSWORD}"
+            } > android/key.properties
+          fi
+
       - name: Setup Java 17
         uses: actions/setup-java@v5
         with:
@@ -250,6 +277,10 @@ jobs:
         with:
           name: kawi-android-arm64
           path: dist/*
+
+      - name: Clean up Android signing credentials
+        if: always()
+        run: rm -f android/app/release.jks android/key.properties
 
   windows:
     name: Windows (x64)

@@ -24,8 +24,11 @@ class LibraryBackupService {
     return 'kawi-backup-$year-$month-$day.json';
   }
 
+  static const Set<String> deprecatedSettingKeys = {'reader_pdf_view_mode'};
+
   static bool isPortableSettingKey(String key) =>
-      key.startsWith('reader_') || key.startsWith('library_');
+      !deprecatedSettingKeys.contains(key) &&
+      (key.startsWith('reader_') || key.startsWith('library_'));
 
   static String _metadataSignature({
     required String title,

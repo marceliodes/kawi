@@ -1,7 +1,18 @@
+import java.io.FileInputStream
+import java.util.Properties
+import org.gradle.api.GradleException
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+val keystorePropertiesFile = rootProject.file("key.properties")
+val keystoreProperties = Properties()
+val hasKeystoreProperties = keystorePropertiesFile.exists()
+if (hasKeystoreProperties) {
+    FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
 }
 
 android {
@@ -29,11 +40,37 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (hasKeystoreProperties) {
+            create("release") {
+                val storeFilePath = keystoreProperties.getProperty("storeFile")?.trim().orEmpty()
+                val storePwd = keystoreProperties.getProperty("storePassword").orEmpty()
+                val alias = keystoreProperties.getProperty("keyAlias")?.trim().orEmpty()
+                val keyPwd = keystoreProperties.getProperty("keyPassword").orEmpty()
+                if (storeFilePath.isEmpty() || storePwd.isEmpty() || alias.isEmpty() || keyPwd.isEmpty()) {
+                    throw GradleException(
+                        "android/key.properties is incomplete; storeFile, storePassword, keyAlias, and keyPassword are required.",
+                    )
+                }
+                storeFile = file(storeFilePath)
+                storePassword = storePwd
+                keyAlias = alias
+                keyPassword = keyPwd
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            if (hasKeystoreProperties) {
+                signingConfig = signingConfigs.getByName("release")
+            } else if (System.getenv("CI") == "true") {
+                throw GradleException(
+                    "Release signing is required in CI: android/key.properties not found.",
+                )
+            } else {
+                signingConfig = signingConfigs.getByName("debug")
+            }
         }
     }
 }

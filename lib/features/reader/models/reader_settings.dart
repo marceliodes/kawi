@@ -109,8 +109,11 @@ class ReaderSettings {
   }
 
   factory ReaderSettings.fromSettingsMap(Map<String, String> map) {
+    final rawFontFamily = map['reader_font_family']?.trim();
     return ReaderSettings(
-      fontFamily: map['reader_font_family'] ?? AppTypography.readerSerif,
+      fontFamily: (rawFontFamily != null && rawFontFamily.isNotEmpty)
+          ? rawFontFamily
+          : AppTypography.readerSerif,
       fontSize: double.tryParse(map['reader_font_size'] ?? '') ?? 18.0,
       lineHeight: double.tryParse(map['reader_line_height'] ?? '') ?? 1.6,
       paragraphSpacing:

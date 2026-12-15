@@ -70,3 +70,8 @@ native/prebuilt/**/*.dylib
 android/build/
 **/.cxx/
 tmp/
+
+# Android release signing credentials
+android/key.properties
+*.jks
+*.keystore
