@@ -111,6 +111,7 @@ class ReaderCanvas extends ConsumerStatefulWidget {
 
 class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
   final FocusNode _focusNode = FocusNode();
+  final GlobalKey _pdfContinuousListKey = GlobalKey();
   ItemScrollController? _internalItemScrollController;
   ItemPositionsListener? _internalItemPositionsListener;
 
@@ -1768,16 +1769,35 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
     }
   }
 
+  ScrollableState? _findVerticalScrollable(BuildContext? root) {
+    if (root == null) return null;
+    ScrollableState? found;
+    void visit(Element element) {
+      if (found != null) return;
+      if (element is StatefulElement && element.state is ScrollableState) {
+        final state = element.state as ScrollableState;
+        if (state.widget.axisDirection == AxisDirection.down ||
+            state.widget.axisDirection == AxisDirection.up) {
+          found = state;
+          return;
+        }
+      }
+      element.visitChildren(visit);
+    }
+
+    root.visitChildElements(visit);
+    return found;
+  }
+
   void _scrollContinuousByViewportStep({required bool forward}) {
-    BuildContext? targetContext;
+    ScrollableState? scrollable;
     for (final state in _activeNodeStates) {
       if (state.mounted) {
-        targetContext = state.context;
-        break;
+        scrollable = Scrollable.maybeOf(state.context);
+        if (scrollable != null) break;
       }
     }
-    if (targetContext == null) return;
-    final scrollable = Scrollable.maybeOf(targetContext);
+    scrollable ??= _findVerticalScrollable(_pdfContinuousListKey.currentContext);
     if (scrollable == null || !scrollable.position.hasPixels) return;
     final pos = scrollable.position;
     final step = pos.viewportDimension * 0.85;
@@ -1859,6 +1879,11 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
         widget.onPageChanged(_currentChapterIndex, 0.0);
         widget.onEpubPageChanged?.call(_currentChapterIndex, 0);
       }
+      return;
+    }
+
+    if (!widget.settings.isPaginated) {
+      _scrollContinuousByViewportStep(forward: true);
       return;
     }
 
@@ -1955,6 +1980,11 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
       return;
     }
 
+    if (!widget.settings.isPaginated) {
+      _scrollContinuousByViewportStep(forward: false);
+      return;
+    }
+
     final total = widget.pageCount > 0 ? widget.pageCount : 1;
     final curPage =
         _safeGetPage(widget.pageController)?.round() ??
@@ -1984,6 +2014,13 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
   void goToFirstPage({bool animate = true}) {
     _focusNode.requestFocus();
     if (_isEpub) {
+      scrollToPage(0);
+      return;
+    }
+    if (!widget.settings.isPaginated) {
+      if (!_isProgrammaticNavigation) {
+        widget.onUserNavigated?.call();
+      }
       scrollToPage(0);
       return;
     }
@@ -2045,6 +2082,13 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
       }
       widget.onPageChanged(target, 0.0);
       widget.onEpubPageChanged?.call(target, -1);
+      return;
+    }
+    if (!widget.settings.isPaginated) {
+      if (!_isProgrammaticNavigation) {
+        widget.onUserNavigated?.call();
+      }
+      scrollToPage(lastPageIndex);
       return;
     }
     final curPage =
@@ -3080,6 +3124,7 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
           );
 
           final list = ScrollablePositionedList.builder(
+            key: _pdfContinuousListKey,
             itemScrollController: _effectiveItemScrollController,
             itemPositionsListener: _effectiveItemPositionsListener,
             initialScrollIndex: widget.initialPageIndex.clamp(

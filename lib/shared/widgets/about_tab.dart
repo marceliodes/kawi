@@ -14,6 +14,7 @@ import '../../core/utils/app_update_service.dart';
 import '../../core/utils/url_launcher_helper.dart';
 import '../../features/reader/providers/reader_settings_provider.dart';
 import '../../features/tts/providers/voice_manager_provider.dart';
+import 'keyboard_shortcuts_dialog.dart';
 
 /// Kawi-native About tab rendered inside [SettingsModal].
 class AboutTab extends ConsumerStatefulWidget {
@@ -140,6 +141,10 @@ class _AboutTabState extends ConsumerState<AboutTab> {
         _buildLinksGrid(context, theme),
         const SizedBox(height: Spacing.md),
         _buildDiagnosticsCard(theme, debugInfo),
+        if (isDesktopShortcutPlatform()) ...[
+          const SizedBox(height: Spacing.md),
+          _buildKeyboardShortcutsRow(context, theme),
+        ],
         const SizedBox(height: Spacing.md),
         _buildLicenseFooter(context, theme, appInfo),
         const SizedBox(height: Spacing.sm),
@@ -640,6 +645,74 @@ class _AboutTabState extends ConsumerState<AboutTab> {
             ),
           ],
         ],
+      ),
+    );
+  }
+
+  Widget _buildKeyboardShortcutsRow(
+    BuildContext context,
+    ReaderThemeData theme,
+  ) {
+    return Material(
+      color: theme.bgCanvas,
+      borderRadius: BorderRadius.circular(Radii.md),
+      child: InkWell(
+        onTap: () => KeyboardShortcutsDialog.show(context),
+        borderRadius: BorderRadius.circular(Radii.md),
+        child: Container(
+          padding: const EdgeInsets.symmetric(
+            horizontal: Spacing.sm,
+            vertical: Spacing.sm,
+          ),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(Radii.md),
+            border: Border.all(color: theme.borderSubtle),
+          ),
+          child: Row(
+            children: [
+              PhosphorIcon(
+                PhosphorIconsLight.keyboard,
+                size: 17,
+                color: theme.textMuted,
+              ),
+              const SizedBox(width: Spacing.xs),
+              Expanded(
+                child: Text(
+                  'Keyboard Shortcuts',
+                  style: AppTypography.body.copyWith(
+                    color: theme.textPrimary,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: Spacing.xs,
+                  vertical: 2,
+                ),
+                decoration: BoxDecoration(
+                  color: theme.bgCard,
+                  borderRadius: BorderRadius.circular(Radii.sm),
+                  border: Border.all(color: theme.borderSubtle),
+                ),
+                child: Text(
+                  '?',
+                  style: AppTypography.micro.copyWith(
+                    fontFamily: 'monospace',
+                    color: theme.textMuted,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              const SizedBox(width: Spacing.xxs),
+              PhosphorIcon(
+                PhosphorIconsLight.caretRight,
+                size: 15,
+                color: theme.textMuted,
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

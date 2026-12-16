@@ -29,6 +29,7 @@ import '../services/document_extractor.dart';
 import '../services/mupdf_document_service.dart';
 import '../services/pdf_page_raster_cache.dart';
 import '../services/pdf_page_word_cache.dart';
+import '../../../shared/widgets/keyboard_shortcuts_dialog.dart';
 import '../../../shared/widgets/settings_modal.dart';
 import '../widgets/reader_canvas.dart';
 import '../widgets/reader_navigation_drawer.dart';
@@ -1860,6 +1861,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         actions: actions,
         child: Focus(
           autofocus: true,
+          onKeyEvent: (_, event) =>
+              handleKeyboardShortcutsTrigger(context, event),
           child: Scaffold(
             key: _scaffoldKey,
             backgroundColor: isReflowable
