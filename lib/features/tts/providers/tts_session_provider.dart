@@ -89,9 +89,7 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
       onPrevious: service.previousSentence,
     );
 
-    ref.onDispose(() {
-      service.bindSessionTransportCallbacks();
-    });
+    ref.onDispose(service.bindSessionTransportCallbacks);
 
     return const TtsSessionState();
   }
@@ -593,12 +591,19 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
   }) async {
     try {
       final db = ref.read(databaseProvider);
+      final ttsAnchor = ref.read(ttsStateProvider).currentSentenceStartAnchor;
+      final matchingAnchor =
+          (ttsAnchor != null && ttsAnchor.chapterIndex == chapterIndex)
+          ? ttsAnchor
+          : null;
       await db.updateProgress(
         ReadingProgressesCompanion.insert(
           documentId: document.id,
           lastReadPageIndex: Value(chapterIndex),
           lastReadSentenceIndex: Value(sentenceIndex),
           lastReadScrollOffset: const Value(0.0),
+          anchorParagraphIndex: Value(matchingAnchor?.paragraphIndex),
+          anchorCharOffset: Value(matchingAnchor?.charOffset),
           currentChapter: Value(chapterTitle),
           updatedAt: DateTime.now(),
         ),

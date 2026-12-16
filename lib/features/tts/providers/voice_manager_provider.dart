@@ -172,7 +172,7 @@ class VoiceManagerNotifier extends Notifier<VoiceManagerState> {
     if (!voice.isInstalled) return;
     state = state.copyWith(activeVoice: voice);
     ref
-        .read(audioPlaybackServiceProvider)
+        .read(ttsServiceProvider)
         .setActiveVoice(voice, initializeImmediately: initializeImmediately);
     try {
       final db = ref.read(databaseProvider);
@@ -190,7 +190,6 @@ class VoiceManagerNotifier extends Notifier<VoiceManagerState> {
       clearDownloading: true,
       downloadProgress: 0.0,
       downloadStatus: '',
-      errorMessage: null,
     );
   }
 
@@ -250,7 +249,6 @@ class VoiceManagerNotifier extends Notifier<VoiceManagerState> {
         clearDownloading: true,
         downloadProgress: 0.0,
         downloadStatus: '',
-        errorMessage: null,
       );
     } catch (e) {
       if (!ref.mounted) return;
@@ -281,15 +279,6 @@ class VoiceManagerNotifier extends Notifier<VoiceManagerState> {
           engineType: TtsEngineType.kokoro,
         );
     await downloadVoice(kokoroVoice);
-  }
-
-  Future<void> deleteKokoroEngine() async {
-    final kokoroVoice =
-        state.kokoroVoices.where((v) => v.isInstalled).firstOrNull ??
-        state.kokoroVoices.firstOrNull;
-    if (kokoroVoice != null) {
-      await deleteVoice(kokoroVoice);
-    }
   }
 }
 

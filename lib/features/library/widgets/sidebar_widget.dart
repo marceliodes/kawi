@@ -426,7 +426,6 @@ class _ShelfNameDialogState extends State<_ShelfNameDialog> {
             controller: _controller,
             autofocus: true,
             maxLength: 48,
-            maxLines: 1,
             textInputAction: TextInputAction.done,
             onSubmitted: (_) => _submit(),
             decoration: InputDecoration(

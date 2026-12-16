@@ -50,7 +50,7 @@ void main() {
     });
 
     test('DocumentEntryX exposes format helpers for all 8 formats', () {
-      final now = DateTime(2026, 1, 1);
+      final now = DateTime(2026);
       for (final fmt in DocumentFormat.supportedExtensions) {
         final entry = DocumentEntry(
           id: 'doc-$fmt',

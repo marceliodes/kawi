@@ -107,11 +107,18 @@ class AudioPlaybackService {
   final Map<int, _ReadyAudioChunk> _prebufferedQueue = {};
   int _playbackGeneration = 1;
   int _underrunCount = 0;
+  Future<Directory>? _tempRootDirFuture;
+  int? _ensuredGeneration;
+  Future<Directory>? _ensuredGenerationDirFuture;
 
   bool get hasPrebufferedAudio => _prebufferedQueue.isNotEmpty;
   int? get prebufferedSentenceIndex => _prebufferedQueue.isEmpty
       ? null
       : _prebufferedQueue.keys.reduce((a, b) => a < b ? a : b);
+
+  @visibleForTesting
+  int get debugPrebufferedRetainedWavBytes =>
+      _prebufferedQueue.values.fold<int>(0, (sum, c) => sum + c.wavBytes.length);
 
   AudioPlayer get audioPlayer => _audioPlayer;
   MediaSessionBridge get mediaSessionBridge => _mediaSessionBridge;
@@ -175,11 +182,6 @@ class AudioPlaybackService {
   /// Debug/profile telemetry snapshot.
   final ValueNotifier<TtsTelemetrySnapshot> telemetryNotifier =
       ValueNotifier<TtsTelemetrySnapshot>(const TtsTelemetrySnapshot());
-
-  final StreamController<AudioBufferEvent> _audioBufferController =
-      StreamController<AudioBufferEvent>.broadcast();
-  Stream<AudioBufferEvent> get audioBufferStream =>
-      _audioBufferController.stream;
 
   bool _isInitialized = false;
   Future<void>? _initFuture;
@@ -276,7 +278,7 @@ class AudioPlaybackService {
         _enqueueOrPlayChunk(
           _ReadyAudioChunk(
             sentenceIndex: message.sentenceIndex,
-            wavBytes: message.wavBytes,
+            wavBytes: message.materializeWavBytes(),
             durationMs: message.durationMs,
             sentenceText: message.sentenceText,
             startAnchor: message.startAnchor,
@@ -291,7 +293,7 @@ class AudioPlaybackService {
         _enqueueOrPlayChunk(
           _ReadyAudioChunk(
             sentenceIndex: message.sentenceIndex,
-            wavBytes: message.wavBytes,
+            wavBytes: message.materializeWavBytes(),
             durationMs: message.durationMs,
             sentenceText: message.sentenceText,
             startAnchor: message.startAnchor,
@@ -305,12 +307,6 @@ class AudioPlaybackService {
           return;
         }
         _handleWorkerStateUpdate(message.state);
-      } else if (message is AudioBufferEvent) {
-        if (message.generation != 0 &&
-            message.generation != _playbackGeneration) {
-          return;
-        }
-        _audioBufferController.add(message);
       } else if (message is TtsTelemetryEvent) {
         if (!kReleaseMode) {
           telemetryNotifier.value = TtsTelemetrySnapshot(
@@ -386,20 +382,50 @@ class AudioPlaybackService {
     stateNotifier.value = workerState;
   }
 
-  Future<Directory> _getTempRootDir() async {
-    try {
-      return await getTemporaryDirectory();
-    } catch (_) {
-      return Directory.systemTemp;
+  Future<Directory> _getTempRootDir() {
+    final existing = _tempRootDirFuture;
+    if (existing != null) return existing;
+    late final Future<Directory> future;
+    future = () async {
+      try {
+        return await getTemporaryDirectory();
+      } catch (_) {
+        return Directory.systemTemp;
+      }
+    }().catchError((Object e, StackTrace st) {
+      if (identical(_tempRootDirFuture, future)) {
+        _tempRootDirFuture = null;
+      }
+      Error.throwWithStackTrace(e, st);
+    });
+    _tempRootDirFuture = future;
+    return future;
+  }
+
+  Future<Directory> _ensureGenerationDir(int generation) {
+    if (_ensuredGeneration == generation &&
+        _ensuredGenerationDirFuture != null) {
+      return _ensuredGenerationDirFuture!;
     }
+    _ensuredGeneration = generation;
+    late final Future<Directory> future;
+    future = () async {
+      final tempDir = await _getTempRootDir();
+      final genDir = Directory('${tempDir.path}/kawi_tts_g$generation');
+      return genDir.create(recursive: true);
+    }().catchError((Object e, StackTrace st) {
+      if (identical(_ensuredGenerationDirFuture, future)) {
+        _ensuredGeneration = null;
+        _ensuredGenerationDirFuture = null;
+      }
+      Error.throwWithStackTrace(e, st);
+    });
+    _ensuredGenerationDirFuture = future;
+    return future;
   }
 
   Future<File> _getTempWavFile(int sentenceIndex, int generation) async {
-    final tempDir = await _getTempRootDir();
-    final genDir = Directory('${tempDir.path}/kawi_tts_g$generation');
-    if (!genDir.existsSync()) {
-      genDir.createSync(recursive: true);
-    }
+    final genDir = await _ensureGenerationDir(generation);
     return File('${genDir.path}/kawi_tts_temp_${sentenceIndex % 4}.wav');
   }
 
@@ -409,7 +435,8 @@ class AudioPlaybackService {
     _isAudioPlaying = false;
     _isWaitingForAudio = false;
     _activePlayingIndex = null;
-    _prebufferedQueue.clear();
+    _ensuredGeneration = null;
+    _ensuredGenerationDirFuture = null;
     _prebufferedQueue.clear();
     unawaited(_cleanupTempFiles(keepGeneration: _playbackGeneration));
   }
@@ -417,7 +444,7 @@ class AudioPlaybackService {
   Future<void> _cleanupTempFiles({int? keepGeneration}) async {
     try {
       final tempDir = await _getTempRootDir();
-      if (!tempDir.existsSync()) return;
+      if (!await tempDir.exists()) return;
       await for (final entity in tempDir.list(followLinks: false)) {
         final name = entity.path.split(Platform.pathSeparator).last;
         if (entity is Directory && name.startsWith('kawi_tts_g')) {
@@ -470,17 +497,20 @@ class AudioPlaybackService {
       return;
     }
 
-    // Otherwise cache into prebuffer queue (single writer for this sentenceIndex)
+    // Otherwise cache into prebuffer queue (single writer for this sentenceIndex).
+    // Release the Dart Uint8List from the queued entry once fileFuture owns it
+    // so prebuffered sentences do not hold 0.5-1.5 MB each in heap memory.
     final gen = _playbackGeneration;
+    final bytesToWrite = chunk.wavBytes;
     final fileFuture = () async {
       final tempFile = await _getTempWavFile(chunk.sentenceIndex, gen);
-      await tempFile.writeAsBytes(chunk.wavBytes, flush: true);
+      await tempFile.writeAsBytes(bytesToWrite);
       return tempFile.path;
     }();
 
     _prebufferedQueue[chunk.sentenceIndex] = _ReadyAudioChunk(
       sentenceIndex: chunk.sentenceIndex,
-      wavBytes: chunk.wavBytes,
+      wavBytes: Uint8List(0),
       durationMs: chunk.durationMs,
       sentenceText: chunk.sentenceText,
       startAnchor: chunk.startAnchor,
@@ -520,7 +550,7 @@ class AudioPlaybackService {
         filePath = await chunk.filePathFuture!;
       } else {
         final tempFile = await _getTempWavFile(chunk.sentenceIndex, gen);
-        await tempFile.writeAsBytes(chunk.wavBytes, flush: true);
+        await tempFile.writeAsBytes(chunk.wavBytes);
         filePath = tempFile.path;
       }
 
@@ -913,6 +943,9 @@ class AudioPlaybackService {
     _isAudioPlaying = false;
     _isWaitingForAudio = false;
     _activePlayingIndex = null;
+    _tempRootDirFuture = null;
+    _ensuredGeneration = null;
+    _ensuredGenerationDirFuture = null;
     _prebufferedQueue.clear();
     _playerCompleteSubscription?.cancel();
     _playerCompleteSubscription = null;
@@ -925,7 +958,6 @@ class AudioPlaybackService {
     _fromIsolatePort.close();
     _isolate?.kill(priority: Isolate.immediate);
     _isolate = null;
-    _audioBufferController.close();
     stateNotifier.removeListener(_syncMediaSessionState);
     unawaited(_mediaSessionBridge.dispose());
     telemetryNotifier.dispose();

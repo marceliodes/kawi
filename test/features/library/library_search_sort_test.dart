@@ -43,16 +43,14 @@ void main() {
         title: 'Zebra Tales',
         author: 'Bob Smith',
         format: 'epub',
-        addedAt: DateTime(2026, 1, 1),
+        addedAt: DateTime(2026),
         lastReadAt: DateTime(2026, 2, 10),
       ),
       _makeDoc(
         id: 'doc-2',
         title: 'Alpha Notes',
-        author: null,
         format: 'md',
         addedAt: DateTime(2026, 2, 15),
-        lastReadAt: null,
       ),
       _makeDoc(
         id: 'doc-3',
@@ -162,12 +160,12 @@ void main() {
       container1
           .read(librarySortProvider.notifier)
           .setSortOption(LibrarySortOption.author);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final persisted = await db
+          .watchSetting(librarySortSettingKey)
+          .firstWhere((v) => v == LibrarySortOption.author.name)
+          .timeout(const Duration(seconds: 5));
 
-      expect(
-        await db.getSetting(librarySortSettingKey),
-        LibrarySortOption.author.name,
-      );
+      expect(persisted, LibrarySortOption.author.name);
 
       final container2 = ProviderContainer(
         overrides: [databaseProvider.overrideWithValue(db)],
@@ -193,8 +191,8 @@ void main() {
           author: const Value('Frank Herbert'),
           filePath: '/sandbox/dune.epub',
           format: 'epub',
-          addedAt: DateTime(2026, 1, 1),
-          lastReadAt: Value(DateTime(2026, 2, 1)),
+          addedAt: DateTime(2026),
+          lastReadAt: Value(DateTime(2026, 2)),
         ),
       );
       await db.insertOrUpdateDocument(
@@ -212,7 +210,7 @@ void main() {
         ShelvesCompanion.insert(
           id: 'shelf-1',
           name: 'Favorites',
-          createdAt: DateTime(2026, 1, 1),
+          createdAt: DateTime(2026),
         ),
       );
       await db.addDocumentToShelf('b1', 'shelf-1');

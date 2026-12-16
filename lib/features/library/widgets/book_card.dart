@@ -1,5 +1,5 @@
+import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -44,17 +44,34 @@ class BookCard extends ConsumerStatefulWidget {
   final VoidCallback? onLongPressSelect;
   final VoidCallback? onToggleSelect;
 
+  static final Map<String, bool> _coverValidityCache = <String, bool>{};
+
+  /// Invalidates cached cover validity for [coverPath] after cover healing or deletion.
+  static void invalidateCoverCache(String? coverPath) {
+    if (coverPath != null && coverPath.isNotEmpty) {
+      _coverValidityCache.remove(coverPath);
+    }
+  }
+
+  /// Clears all memoized cover validity entries (intended for unit/widget tests).
+  @visibleForTesting
+  static void clearCoverValidationCache() {
+    _coverValidityCache.clear();
+  }
+
   @override
   ConsumerState<BookCard> createState() => _BookCardState();
 }
 
 class _BookCardState extends ConsumerState<BookCard> {
   Uint8List? _inMemoryCoverBytes;
+  bool? _isCoverValid;
 
   @override
   void initState() {
     super.initState();
-    _checkAndHealCover();
+    _initCoverState();
+    unawaited(_inspectAndHealCover());
   }
 
   @override
@@ -62,27 +79,85 @@ class _BookCardState extends ConsumerState<BookCard> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.document.id != widget.document.id ||
         oldWidget.document.coverPath != widget.document.coverPath) {
-      _checkAndHealCover();
+      if (oldWidget.document.id != widget.document.id ||
+          (widget.document.coverPath != null &&
+              widget.document.coverPath != oldWidget.document.coverPath)) {
+        _inMemoryCoverBytes = null;
+      }
+      _initCoverState();
+      unawaited(_inspectAndHealCover());
     }
   }
 
-  void _checkAndHealCover() {
+  void _initCoverState() {
+    final coverPath = widget.document.coverPath;
+    if (coverPath == null || coverPath.isEmpty) {
+      _isCoverValid = false;
+      return;
+    }
+    _isCoverValid = BookCard._coverValidityCache[coverPath];
+  }
+
+  Future<void> _inspectAndHealCover() async {
     final doc = widget.document;
     final fmt = doc.normalizedFormat;
-    if (fmt != 'epub' && fmt != 'fb2') return;
+    final hasEmbeddedCoverFormat = fmt == 'epub' || fmt == 'fb2';
+    final coverPath = doc.coverPath;
 
-    final hasCoverFile =
-        doc.coverPath != null && File(doc.coverPath!).existsSync();
-    final isBmp = doc.coverPath?.toLowerCase().endsWith('.bmp') == true;
+    if (coverPath == null || coverPath.isEmpty) {
+      if (mounted && _isCoverValid != false) {
+        setState(() => _isCoverValid = false);
+      }
+      if (hasEmbeddedCoverFormat) {
+        await _extractCover();
+      }
+      return;
+    }
 
-    if (!hasCoverFile || isBmp) {
-      _extractCover();
+    final cachedValid = BookCard._coverValidityCache[coverPath];
+    final isBmp = coverPath.toLowerCase().endsWith('.bmp');
+    if (cachedValid != null) {
+      if (mounted && _isCoverValid != cachedValid) {
+        setState(() => _isCoverValid = cachedValid);
+      }
+      if (hasEmbeddedCoverFormat && (!cachedValid || isBmp)) {
+        await _extractCover();
+      }
+      return;
+    }
+
+    final coverFile = File(coverPath);
+    final exists = await coverFile.exists();
+    var valid = exists;
+    if (exists && isBmp) {
+      if (hasEmbeddedCoverFormat) {
+        valid = false;
+      } else {
+        try {
+          final bytes = await coverFile.readAsBytes();
+          final isInvalidBmp =
+              DocumentIngestionService.isAllBlackBmp(bytes) ||
+              DocumentIngestionService.hasTransparentBmpAlpha(bytes);
+          valid = !isInvalidBmp;
+        } catch (_) {
+          valid = false;
+        }
+      }
+    }
+
+    BookCard._coverValidityCache[coverPath] = valid;
+    if (mounted && widget.document.coverPath == coverPath) {
+      setState(() => _isCoverValid = valid);
+    }
+
+    if (hasEmbeddedCoverFormat && (!exists || isBmp)) {
+      await _extractCover();
     }
   }
 
   Future<void> _extractCover() async {
     final doc = widget.document;
-    if (!File(doc.filePath).existsSync()) return;
+    if (!await File(doc.filePath).exists()) return;
 
     try {
       final bytes = await DocumentExtractor.extractCoverBytes(doc.filePath);
@@ -103,11 +178,14 @@ class _BookCardState extends ConsumerState<BookCard> {
 
         if (doc.coverPath != null && doc.coverPath != newCoverFile.path) {
           try {
+            BookCard.invalidateCoverCache(doc.coverPath);
             final old = File(doc.coverPath!);
             await FileImage(old).evict();
-            if (old.existsSync()) await old.delete();
+            if (await old.exists()) await old.delete();
           } catch (_) {}
         }
+        BookCard.invalidateCoverCache(newCoverFile.path);
+        BookCard._coverValidityCache[newCoverFile.path] = true;
         await FileImage(newCoverFile).evict();
 
         final db = ref.read(databaseProvider);
@@ -125,30 +203,14 @@ class _BookCardState extends ConsumerState<BookCard> {
     final progressAsync = ref.watch(documentProgressProvider(document.id));
 
     final isReflowable = document.isReflowable;
-    final hasEmbeddedCoverFormat =
-        document.normalizedFormat == 'epub' ||
-        document.normalizedFormat == 'fb2';
-    final hasCoverFile =
-        document.coverPath != null && File(document.coverPath!).existsSync();
-
-    bool isCoverBlack = false;
-    if (hasCoverFile) {
-      final isBmp = document.coverPath!.toLowerCase().endsWith('.bmp');
-      if (isBmp) {
-        if (hasEmbeddedCoverFormat) {
-          isCoverBlack = true;
-        } else {
-          try {
-            final bytes = File(document.coverPath!).readAsBytesSync();
-            isCoverBlack =
-                DocumentIngestionService.isAllBlackBmp(bytes) ||
-                DocumentIngestionService.hasTransparentBmpAlpha(bytes);
-          } catch (_) {}
-        }
-      }
-    }
-
-    final showCoverImage = hasCoverFile && !isCoverBlack;
+    final coverPath = document.coverPath;
+    final showCoverImage =
+        coverPath != null &&
+        coverPath.isNotEmpty &&
+        (_isCoverValid ?? BookCard._coverValidityCache[coverPath] ?? false);
+    final coverCacheWidth = (180 * MediaQuery.devicePixelRatioOf(context))
+        .round()
+        .clamp(240, 540);
     final hasMenuActions =
         widget.onRemoveFromShelf != null || widget.onDeleteFromLibrary != null;
 
@@ -231,6 +293,7 @@ class _BookCardState extends ConsumerState<BookCard> {
                                 ? Image.memory(
                                     _inMemoryCoverBytes!,
                                     fit: BoxFit.cover,
+                                    cacheWidth: coverCacheWidth,
                                     errorBuilder: (context, error, stackTrace) {
                                       return TypesetBookJacket(
                                         title: document.title,
@@ -240,8 +303,9 @@ class _BookCardState extends ConsumerState<BookCard> {
                                   )
                                 : (showCoverImage
                                       ? Image.file(
-                                          File(document.coverPath!),
+                                          File(coverPath),
                                           fit: BoxFit.cover,
+                                          cacheWidth: coverCacheWidth,
                                           errorBuilder:
                                               (context, error, stackTrace) {
                                                 return TypesetBookJacket(

@@ -12,9 +12,6 @@ final ttsServiceProvider = Provider<AudioPlaybackService>((ref) {
   return service;
 });
 
-/// Alias provider for readability.
-final audioPlaybackServiceProvider = ttsServiceProvider;
-
 /// Notifier exposing reactive [TtsState] to the UI.
 class TtsStateNotifier extends Notifier<TtsState> {
   @override
@@ -114,9 +111,3 @@ class TtsStateNotifier extends Notifier<TtsState> {
 final ttsStateProvider = NotifierProvider<TtsStateNotifier, TtsState>(
   TtsStateNotifier.new,
 );
-
-/// Alias provider for ttsStateProvider to support ttsNotifierProvider naming.
-final ttsNotifierProvider = ttsStateProvider;
-
-/// Alias provider for ttsStateProvider.
-final ttsProvider = ttsStateProvider;

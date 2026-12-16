@@ -2,6 +2,22 @@
 
 All notable changes to Kawi are documented in this file.
 
+## [1.0.0] - 2026-12-16
+
+### Added
+- **Desktop Keyboard Shortcuts Cheat Sheet:** Added a desktop-only Keyboard Shortcuts dialog (`?` or **Settings → About**) listing all audited navigation, search, TTS, PDF zoom, and library shortcuts, alongside hardened Continuous mode navigation.
+- **Manual Update Checker:** Added an offline-first **Check for Updates** button in **Settings → About** to check GitHub Releases on demand.
+- **TTS Engine Resource Hints:** Added per-engine resource and performance guidance for offline Kokoro and Piper neural voices in the Voice Manager.
+- **PDF Original Layout Selection & Highlighting:** Added dual-platform text selection and highlighting in PDF Original Layout alongside zoom, annotations, bookmarks, and local library management.
+
+### Changed & Improved
+- **Finalized EPUB & PDF Reading Experience:** Added sub-chapter EPUB reading position persistence across continuous and paginated modes, streamlined PDF reading to Original Layout, and optimized reader rebuilds, cover caching, startup I/O, and TTS isolate/ONNX lifecycle.
+- **Android Release Signing & Backup Compatibility:** Configured dedicated Android release keystore signing and verified `v0.9.4` → `v1.0.0` JSON backup compatibility.
+- **Linux Packaging:** Fixed `.desktop` `Exec` path handling and updated Linux tarball/AppImage release packaging.
+
+### Upgrade Note (Android `v0.9.x` → `v1.0.0`)
+Because `v1.0.0` switches from debug signing to a dedicated release keystore, Android `v0.9.x` users must migrate via backup: **export JSON backup → uninstall `v0.9.4` → install `v1.0.0` → import JSON backup**.
+
 ## [0.9.4] - 2026-12-11
 
 ### Fixed

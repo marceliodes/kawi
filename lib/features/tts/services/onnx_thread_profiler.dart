@@ -34,16 +34,25 @@ class OnnxThreadConfig {
 }
 
 /// Computes dynamic ONNX Runtime thread counts based on [processorCount]
-/// (defaulting to [Platform.numberOfProcessors]).
+/// (defaulting to [Platform.numberOfProcessors]) and [isAndroid] (defaulting
+/// to `!kIsWeb && Platform.isAndroid`).
 ///
 /// Reserves CPU cores for Flutter's UI, raster, audio playback, and OS threads
 /// so scrolling and rendering stay at 60fps during background neural synthesis.
-OnnxThreadConfig computeOnnxThreadConfig({int? processorCount}) {
+/// On Android big.LITTLE SoCs with `> 4` cores, caps intra-op threads to `2`
+/// so inference stays on performance cores instead of stalling on efficiency cores.
+OnnxThreadConfig computeOnnxThreadConfig({
+  int? processorCount,
+  bool? isAndroid,
+}) {
   final cores = (processorCount ?? Platform.numberOfProcessors).clamp(1, 128);
+  final effectiveIsAndroid = isAndroid ?? (!kIsWeb && Platform.isAndroid);
 
   final int intraOp;
   if (cores <= 4) {
     intraOp = 1;
+  } else if (effectiveIsAndroid) {
+    intraOp = 2;
   } else if (cores <= 8) {
     intraOp = (cores - 3).clamp(2, 6);
   } else {

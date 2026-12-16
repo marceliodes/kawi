@@ -30,10 +30,10 @@ void main() {
           .read(themePresetProvider.notifier)
           .setPreset(ReaderThemePreset.gruvboxDark);
 
-      // Allow async DB write to complete.
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-
-      final stored = await db.getSetting(themePresetSettingKey);
+      final stored = await db
+          .watchSetting(themePresetSettingKey)
+          .firstWhere((v) => v == ReaderThemePreset.gruvboxDark.name)
+          .timeout(const Duration(seconds: 5));
       expect(stored, ReaderThemePreset.gruvboxDark.name);
 
       // Simulate fresh app startup with the same persisted database.
@@ -58,16 +58,16 @@ void main() {
       addTearDown(container.dispose);
 
       container.read(themePresetProvider.notifier).cycleNext();
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final stored = await db
+          .watchSetting(themePresetSettingKey)
+          .firstWhere((v) => v == ReaderThemePreset.cupertinoLight.name)
+          .timeout(const Duration(seconds: 5));
 
       expect(
         container.read(themePresetProvider),
         ReaderThemePreset.cupertinoLight,
       );
-      expect(
-        await db.getSetting(themePresetSettingKey),
-        ReaderThemePreset.cupertinoLight.name,
-      );
+      expect(stored, ReaderThemePreset.cupertinoLight.name);
     });
   });
 }

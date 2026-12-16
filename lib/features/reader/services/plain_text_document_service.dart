@@ -33,7 +33,7 @@ class ParsedReflowableDocument {
 abstract class CachedReflowableDocumentService implements DocumentService {
   const CachedReflowableDocumentService();
 
-  static const int _maxCachedBooks = 8;
+  static const int _maxCachedBooks = 3;
 
   Map<String, ParsedReflowableDocument> get cache;
   Map<String, Future<ParsedReflowableDocument>> get inFlightLoads;
@@ -59,6 +59,11 @@ abstract class CachedReflowableDocumentService implements DocumentService {
       cache.remove(cache.keys.first);
     }
     cache[filePath] = doc;
+  }
+
+  /// Removes the parsed document payload for [filePath] from memory.
+  void evictDocument(String filePath) {
+    cache.remove(filePath);
   }
 
   List<DocumentNode>? getCachedChapterNodes(String filePath, int chapterIndex) {

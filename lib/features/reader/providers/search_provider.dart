@@ -164,9 +164,6 @@ class BookSearchController extends Notifier<SearchState> {
 final searchControllerProvider =
     NotifierProvider<BookSearchController, SearchState>(BookSearchController.new);
 
-/// Provider exposing the active search state snapshot.
-final searchStateProvider = searchControllerProvider;
-
 /// Provider exposing the currently active/focused search match.
 final activeSearchMatchProvider = Provider<SearchMatch?>((ref) {
   return ref.watch(searchControllerProvider).activeMatch;

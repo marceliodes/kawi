@@ -507,7 +507,6 @@ void main() {
         highlights: const [],
         theme: theme,
         ttsSentenceRange: (start: 20, end: 39),
-        ttsHighlightStyle: TtsHighlightStyle.background,
       );
 
       final bgChildren = bgSpan.children!.cast<TextSpan>();

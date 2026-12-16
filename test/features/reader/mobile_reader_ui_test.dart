@@ -28,7 +28,6 @@ class _TestTtsNotifier extends TtsStateNotifier {
     currentSentenceIndex: 99,
     totalSentences: 250,
     currentSentenceText: 'Sample sentence.',
-    speechRate: 1.0,
   );
 }
 
@@ -284,7 +283,7 @@ void main() {
           filePath: '/sandbox/hud_book.epub',
           format: 'epub',
           pageCount: 5,
-          addedAt: DateTime(2026, 1, 1),
+          addedAt: DateTime(2026),
           isCompleted: false,
           fileSizeBytes: 2048,
         );

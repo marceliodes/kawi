@@ -10,6 +10,8 @@ class ReadingProgresses extends Table {
       integer().withDefault(const Constant(0))();
   RealColumn get lastReadScrollOffset =>
       real().withDefault(const Constant(0.0))();
+  IntColumn get anchorParagraphIndex => integer().nullable()();
+  IntColumn get anchorCharOffset => integer().nullable()();
   TextColumn get currentChapter => text().nullable()();
   DateTimeColumn get updatedAt => dateTime()();
 

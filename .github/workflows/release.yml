@@ -22,7 +22,7 @@ jobs:
       version: ${{ steps.ver.outputs.version }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Determine version string
         id: ver
@@ -45,7 +45,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install Linux build dependencies
         run: |
@@ -83,7 +83,7 @@ jobs:
 
       - name: Cache Linux x64 libmupdf.so
         id: cache-mupdf-linux
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: native/prebuilt/linux/x64/libmupdf.so
           key: mupdf-linux-x64-${{ hashFiles('native/src/**', 'tools/build_mupdf.sh') }}
@@ -184,7 +184,7 @@ jobs:
             "${APPDIR}" "dist/kawi-${VERSION}-linux-x64.AppImage"
 
       - name: Upload Linux artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: kawi-linux-x64
           path: dist/*
@@ -195,7 +195,34 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
+
+      - name: Validate & configure Android release signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]] || [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
+            missing=()
+            [ -n "${ANDROID_KEYSTORE_BASE64}" ] || missing+=("ANDROID_KEYSTORE_BASE64")
+            [ -n "${ANDROID_KEYSTORE_PASSWORD}" ] || missing+=("ANDROID_KEYSTORE_PASSWORD")
+            [ -n "${ANDROID_KEY_ALIAS}" ] || missing+=("ANDROID_KEY_ALIAS")
+            [ -n "${ANDROID_KEY_PASSWORD}" ] || missing+=("ANDROID_KEY_PASSWORD")
+            if [ "${#missing[@]}" -gt 0 ]; then
+              echo "::error::Missing required Android signing secret(s): ${missing[*]}"
+              exit 1
+            fi
+            umask 077
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 -d > android/app/release.jks
+            {
+              printf 'storeFile=%s\n' 'release.jks'
+              printf 'storePassword=%s\n' "${ANDROID_KEYSTORE_PASSWORD}"
+              printf 'keyAlias=%s\n' "${ANDROID_KEY_ALIAS}"
+              printf 'keyPassword=%s\n' "${ANDROID_KEY_PASSWORD}"
+            } > android/key.properties
+          fi
 
       - name: Setup Java 17
         uses: actions/setup-java@v5
@@ -224,7 +251,7 @@ jobs:
 
       - name: Cache Android arm64-v8a libmupdf.so
         id: cache-mupdf-android
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: android/app/src/main/jniLibs/arm64-v8a/libmupdf.so
           key: mupdf-android-arm64-${{ hashFiles('native/src/**', 'scripts/build_mupdf_android.sh') }}
@@ -246,10 +273,14 @@ jobs:
             "dist/kawi-${VERSION}-android-arm64.apk"
 
       - name: Upload Android artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: kawi-android-arm64
           path: dist/*
+
+      - name: Clean up Android signing credentials
+        if: always()
+        run: rm -f android/app/release.jks android/key.properties
 
   windows:
     name: Windows (x64)
@@ -258,7 +289,7 @@ jobs:
     continue-on-error: true
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup MSVC x64 developer environment
         uses: ilammy/msvc-dev-cmd@v1
@@ -274,7 +305,7 @@ jobs:
 
       - name: Cache Windows x64 mupdf.dll
         id: cache-mupdf-windows
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: native/prebuilt/windows/x64/mupdf.dll
           key: mupdf-windows-x64-${{ hashFiles('native/src/**', 'scripts/build_mupdf_windows.ps1') }}
@@ -393,7 +424,7 @@ jobs:
           Compress-Archive -Path "$ReleaseDir\*" -DestinationPath $ZipPath -Force
 
       - name: Upload Windows artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: kawi-windows-x64
           path: dist/*
@@ -406,8 +437,15 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout CHANGELOG.md
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            CHANGELOG.md
+
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           pattern: kawi-*
           path: release-assets
@@ -416,20 +454,49 @@ jobs:
       - name: Generate SHA256SUMS
         working-directory: release-assets
         run: |
+          rm -f SHA256SUMS
           ls -la
-          sha256sum * > SHA256SUMS
+          LC_ALL=C sha256sum kawi-* > SHA256SUMS
           cat SHA256SUMS
 
       - name: Upload combined checksummed artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: kawi-release-${{ needs.resolve-version.outputs.version }}
           path: release-assets/*
 
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          NOTES_FILE="/tmp/release-notes.md"
+          rm -f "${NOTES_FILE}"
+          if [ -f CHANGELOG.md ]; then
+            awk -v ver="${VERSION}" '
+              index($0, "## [" ver "]") == 1 { in_section=1; next }
+              in_section && index($0, "## [") == 1 { exit }
+              in_section { print }
+            ' CHANGELOG.md > "${NOTES_FILE}"
+          fi
+          if [ -s "${NOTES_FILE}" ] && grep -q '[^[:space:]]' "${NOTES_FILE}"; then
+            sed -i '/./,$!d' "${NOTES_FILE}"
+            sed -i -e :a -e '/^\n*$/{$d;N;ba' -e '}' "${NOTES_FILE}"
+            echo "has_notes=true" >> "$GITHUB_OUTPUT"
+            echo "body_path=${NOTES_FILE}" >> "$GITHUB_OUTPUT"
+          else
+            rm -f "${NOTES_FILE}"
+            echo "has_notes=false" >> "$GITHUB_OUTPUT"
+            echo "body_path=" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
-          prerelease: ${{ startsWith(github.ref_name, 'v0.') || contains(github.ref_name, '-') }}
-          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          body_path: ${{ steps.notes.outputs.body_path }}
+          generate_release_notes: ${{ steps.notes.outputs.has_notes != 'true' }}
+          fail_on_unmatched_files: true
           files: release-assets/*

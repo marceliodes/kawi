@@ -1,4 +1,6 @@
-import 'package:drift/drift.dart';
+import 'dart:async';
+
+import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kawi/core/database/app_database.dart';
@@ -25,8 +27,8 @@ void main() {
   });
 
   group('Highlights Drift Database Operations', () {
-    test('database schemaVersion is 4', () {
-      expect(db.schemaVersion, 4);
+    test('database schemaVersion is 6', () {
+      expect(db.schemaVersion, 6);
     });
 
     test('can insert and watch highlights for a document', () async {
@@ -254,10 +256,16 @@ void main() {
       }
 
       var emissions = 0;
+      final firstEmission = Completer<void>();
       final sub = db
           .watchHighlightsForDocument('doc-parent')
           .skip(1)
-          .listen((_) => emissions++);
+          .listen((_) {
+            emissions++;
+            if (!firstEmission.isCompleted) {
+              firstEmission.complete();
+            }
+          });
       addTearDown(sub.cancel);
 
       await db.updateHighlightsColorBatch([
@@ -265,7 +273,8 @@ void main() {
         'hl-3',
         'hl-1',
       ], 'underline');
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await firstEmission.future.timeout(const Duration(seconds: 5));
+      await pumpEventQueue();
 
       expect(emissions, 1);
       final all = await db.getHighlightsForDocument('doc-parent');
@@ -305,6 +314,119 @@ void main() {
         await db.deleteHighlightsBatch(ids.sublist(0, 520));
         final remaining = await db.getHighlightsForDocument('doc-parent');
         expect(remaining.length, 30);
+      },
+    );
+
+    test(
+      'persists normalized rectsJson on highlights and upgrades v5 to v6 cleanly',
+      () async {
+        final now = DateTime.now();
+        const rectsJson = '[[0.1,0.2,0.5,0.24],[0.1,0.26,0.35,0.3]]';
+        await db.insertHighlight(
+          HighlightsCompanion.insert(
+            id: 'hl-pdf-rects',
+            documentId: 'doc-parent',
+            startChapterIndex: 0,
+            startParagraphIndex: 0,
+            startCharOffset: 1,
+            endChapterIndex: 0,
+            endParagraphIndex: 0,
+            endCharOffset: 4,
+            highlightedText: 'PDF highlight text',
+            colorHex: '#FFD54F',
+            rectsJson: const Value(rectsJson),
+            createdAt: now,
+          ),
+        );
+
+        final saved = await db.getHighlightsForDocument('doc-parent');
+        expect(saved.single.rectsJson, rectsJson);
+
+        final v5RawDb = NativeDatabase.memory(
+          setup: (rawDb) {
+            rawDb.execute('''
+              CREATE TABLE documents (
+                id TEXT NOT NULL PRIMARY KEY,
+                title TEXT NOT NULL,
+                author TEXT NULL,
+                file_path TEXT NOT NULL,
+                format TEXT NOT NULL,
+                page_count INTEGER NOT NULL DEFAULT 0,
+                added_at INTEGER NOT NULL,
+                last_read_at INTEGER NULL,
+                is_completed INTEGER NOT NULL DEFAULT 0,
+                cover_path TEXT NULL,
+                file_size_bytes INTEGER NOT NULL DEFAULT 0
+              );
+              CREATE TABLE reading_progresses (
+                document_id TEXT NOT NULL PRIMARY KEY REFERENCES documents (id),
+                last_read_page_index INTEGER NOT NULL DEFAULT 0,
+                last_read_sentence_index INTEGER NOT NULL DEFAULT 0,
+                last_read_scroll_offset REAL NOT NULL DEFAULT 0.0,
+                anchor_paragraph_index INTEGER NULL,
+                anchor_char_offset INTEGER NULL,
+                current_chapter TEXT NULL,
+                updated_at INTEGER NOT NULL
+              );
+              CREATE TABLE shelves (
+                id TEXT NOT NULL PRIMARY KEY,
+                name TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+              );
+              CREATE TABLE document_shelves (
+                document_id TEXT NOT NULL REFERENCES documents (id),
+                shelf_id TEXT NOT NULL REFERENCES shelves (id),
+                PRIMARY KEY (document_id, shelf_id)
+              );
+              CREATE TABLE app_settings (
+                key TEXT NOT NULL PRIMARY KEY,
+                value TEXT NOT NULL
+              );
+              CREATE TABLE bookmarks (
+                id TEXT NOT NULL PRIMARY KEY,
+                document_id TEXT NOT NULL REFERENCES documents (id),
+                chapter_index INTEGER NOT NULL,
+                paragraph_index INTEGER NOT NULL,
+                char_offset INTEGER NOT NULL DEFAULT 0,
+                chapter_title TEXT NULL,
+                snippet TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                note TEXT NULL
+              );
+              CREATE TABLE highlights (
+                id TEXT NOT NULL PRIMARY KEY,
+                document_id TEXT NOT NULL REFERENCES documents (id),
+                start_chapter_index INTEGER NOT NULL,
+                start_paragraph_index INTEGER NOT NULL,
+                start_char_offset INTEGER NOT NULL DEFAULT 0,
+                end_chapter_index INTEGER NOT NULL,
+                end_paragraph_index INTEGER NOT NULL,
+                end_char_offset INTEGER NOT NULL DEFAULT 0,
+                highlighted_text TEXT NOT NULL,
+                color_hex TEXT NOT NULL DEFAULT '#FFD54F',
+                note TEXT NULL,
+                created_at INTEGER NOT NULL
+              );
+              INSERT INTO documents (id, title, file_path, format, page_count, added_at)
+              VALUES ('v5-doc', 'V5 Book', '/v5.pdf', 'pdf', 3, 1700000000);
+              INSERT INTO highlights (
+                id, document_id, start_chapter_index, start_paragraph_index,
+                start_char_offset, end_chapter_index, end_paragraph_index,
+                end_char_offset, highlighted_text, color_hex, created_at
+              ) VALUES (
+                'hl-v5', 'v5-doc', 0, 0, 0, 0, 0, 5, 'Legacy', '#FFD54F', 1700000000
+              );
+              PRAGMA user_version = 5;
+            ''');
+          },
+        );
+        final migratedDb = AppDatabase(v5RawDb);
+        addTearDown(() async => migratedDb.close());
+
+        final migrated = await migratedDb.getHighlightsForDocument('v5-doc');
+        expect(migrated.length, 1);
+        expect(migrated.first.highlightedText, 'Legacy');
+        expect(migrated.first.rectsJson, isNull);
       },
     );
   });

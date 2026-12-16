@@ -161,7 +161,7 @@ void main() {
       id: 'doc-pdf-1',
       title: 'Sample PDF',
       author: 'Author',
-      filePath: File('test_assets/sample.pdf').absolute.path,
+      filePath: '/tmp/nonexistent_desktop_nav_sample.pdf',
       format: 'pdf',
       pageCount: 5,
       addedAt: DateTime.now(),
@@ -516,7 +516,6 @@ void main() {
                 () => _TestReaderSettingsNotifier(
                   const ReaderSettings(
                     mode: ReadingMode.paginated,
-                    pdfViewMode: PdfViewMode.textReflow,
                     fontSize: 16.0,
                     lineHeight: 1.5,
                   ),
@@ -772,7 +771,6 @@ void main() {
                 () => _TestReaderSettingsNotifier(
                   const ReaderSettings(
                     mode: ReadingMode.paginated,
-                    pdfViewMode: PdfViewMode.textReflow,
                     fontSize: 16.0,
                     lineHeight: 1.5,
                   ),

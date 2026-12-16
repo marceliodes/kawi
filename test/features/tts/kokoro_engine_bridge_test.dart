@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kawi/features/tts/models/tts_models.dart';
@@ -164,6 +165,52 @@ void main() {
       );
       expect(abbrevSegments, equals(['Dr. Smith arrived', 'and left']));
       expect(abbrevIpa, equals('dr. smith arrived, and left.'));
+    });
+
+    test('voice cache evicts previous voice style so at most 1 embedding stays resident', () async {
+      final tempDir = Directory.systemTemp.createTempSync('kokoro_voice_cache_');
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final voicesDir = Directory('${tempDir.path}/voices')..createSync();
+      File('${voicesDir.path}/af.bin').writeAsBytesSync(
+        Float32List.fromList([1.0, 2.0, 3.0, 4.0]).buffer.asUint8List(),
+      );
+      File('${voicesDir.path}/af_bella.bin').writeAsBytesSync(
+        Float32List.fromList([5.0, 6.0, 7.0, 8.0]).buffer.asUint8List(),
+      );
+      File('${voicesDir.path}/am_adam.bin').writeAsBytesSync(
+        Float32List.fromList([9.0, 10.0, 11.0, 12.0]).buffer.asUint8List(),
+      );
+
+      final bridge = KokoroEngineBridge()
+        ..debugResolvedModelPath = '${tempDir.path}/model_quantized.onnx';
+
+      expect(bridge.cachedVoiceEmbeddingCount, equals(0));
+
+      final defFirst = await bridge.loadVoiceEmbeddingForTesting('Default');
+      expect(bridge.cachedVoiceEmbeddingCount, equals(1));
+      expect(defFirst[0], equals(1.0));
+
+      // Repeat lookup returns identical cached Float32List
+      final defSecond = await bridge.loadVoiceEmbeddingForTesting('Default');
+      expect(identical(defFirst, defSecond), isTrue);
+      expect(bridge.cachedVoiceEmbeddingCount, equals(1));
+
+      // Switching styles clears previous embedding so count never exceeds 1
+      final bella = await bridge.loadVoiceEmbeddingForTesting('Bella');
+      expect(bridge.cachedVoiceEmbeddingCount, equals(1));
+      expect(bella[0], equals(5.0));
+
+      final adam = await bridge.loadVoiceEmbeddingForTesting('Adam');
+      expect(bridge.cachedVoiceEmbeddingCount, equals(1));
+      expect(adam[0], equals(9.0));
+
+      await bridge.dispose();
+      expect(bridge.cachedVoiceEmbeddingCount, equals(0));
     });
   });
 }

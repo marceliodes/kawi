@@ -122,18 +122,18 @@ class NoopMediaSessionBridge implements MediaSessionBridge {
 /// and triple taps on single-button headsets (`MediaButton.media`).
 class MediaButtonClickHandler {
   MediaButtonClickHandler({
-    required MediaSessionCallbacks? Function() getCallbacks,
+    required this.getCallbacks,
     this.multiTapWindow = const Duration(milliseconds: 350),
-  }) : _getCallbacks = getCallbacks;
+  });
 
-  final MediaSessionCallbacks? Function() _getCallbacks;
+  final MediaSessionCallbacks? Function() getCallbacks;
   final Duration multiTapWindow;
 
   Timer? _tapTimer;
   int _tapCount = 0;
 
   void handleClick(MediaButton button) {
-    final cb = _getCallbacks();
+    final cb = getCallbacks();
     if (cb == null) return;
 
     switch (button) {
@@ -155,7 +155,7 @@ class MediaButtonClickHandler {
           final count = _tapCount;
           _tapCount = 0;
           _tapTimer = null;
-          final currentCb = _getCallbacks();
+          final currentCb = getCallbacks();
           if (currentCb == null) return;
           if (count == 1) {
             if (currentCb.isPlaying()) {
@@ -184,10 +184,10 @@ class MediaButtonClickHandler {
 /// Encapsulates Android audio-focus interruption and becoming-noisy policies.
 class AudioFocusPolicyHandler {
   AudioFocusPolicyHandler({
-    required MediaSessionCallbacks? Function() getCallbacks,
-  }) : _getCallbacks = getCallbacks;
+    required this.getCallbacks,
+  });
 
-  final MediaSessionCallbacks? Function() _getCallbacks;
+  final MediaSessionCallbacks? Function() getCallbacks;
   bool _pausedByTransientInterruption = false;
 
   @visibleForTesting
@@ -195,14 +195,14 @@ class AudioFocusPolicyHandler {
 
   void handleBecomingNoisy() {
     _pausedByTransientInterruption = false;
-    final cb = _getCallbacks();
+    final cb = getCallbacks();
     if (cb != null && cb.isPlaying()) {
       cb.onPause();
     }
   }
 
   void handleInterruption(AudioInterruptionEvent event) {
-    final cb = _getCallbacks();
+    final cb = getCallbacks();
     if (cb == null) return;
 
     if (event.begin) {

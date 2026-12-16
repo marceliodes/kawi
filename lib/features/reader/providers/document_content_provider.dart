@@ -12,6 +12,7 @@ import '../models/reading_anchor.dart';
 import '../services/chapter_paginator.dart';
 import '../services/document_extractor.dart';
 import '../services/mupdf_document_service.dart';
+import '../services/pdf_page_word_cache.dart';
 
 export '../models/reading_anchor.dart';
 
@@ -121,6 +122,40 @@ final documentPageContentProvider =
     ) async {
       return DocumentExtractor.extractPageText(arg.filePath, arg.pageIndex);
     });
+
+/// Lightweight Original Layout page metadata (dimensions + hyperlinks) that
+/// avoids eager `fz_stext_page` / word extraction during normal PDF scrolling.
+///
+/// Falls back to [documentPageContentProvider] for virtual/test paths where the
+/// underlying file does not exist on disk.
+final documentOriginalLayoutPageProvider = FutureProvider.autoDispose.family<
+  PageContent,
+  ({String filePath, int pageIndex})
+>((ref, arg) async {
+  if (Platform.environment.containsKey('FLUTTER_TEST')) {
+    return ref.watch(documentPageContentProvider(arg).future);
+  }
+  final file = File(arg.filePath);
+  if (await file.exists()) {
+    return MuPdfDocumentService.instance.extractPageLayout(
+      arg.filePath,
+      arg.pageIndex,
+    );
+  }
+  return ref.watch(documentPageContentProvider(arg).future);
+});
+
+/// Lazily extracts and caches per-page PDF word bounding boxes off the main
+/// UI isolate, backed by [PdfPageWordCache].
+final documentPageWordsProvider = FutureProvider.autoDispose.family<
+  PdfPageWordLayout,
+  ({String filePath, int pageIndex})
+>((ref, arg) {
+  return MuPdfDocumentService.instance.extractPageWords(
+    arg.filePath,
+    arg.pageIndex,
+  );
+});
 
 /// Renders and caches a rasterized BMP bitmap for a fixed-layout MuPDF page
 /// at a quantized [targetWidthPx] bucket.

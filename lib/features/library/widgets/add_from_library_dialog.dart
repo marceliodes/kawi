@@ -291,6 +291,13 @@ class _AddFromLibraryDialogState extends ConsumerState<AddFromLibraryDialog> {
                                               ? Image.file(
                                                   File(doc.coverPath!),
                                                   fit: BoxFit.cover,
+                                                  cacheWidth:
+                                                      (32 *
+                                                              MediaQuery.devicePixelRatioOf(
+                                                                context,
+                                                              ))
+                                                          .round()
+                                                          .clamp(64, 128),
                                                   errorBuilder: (_, _, _) =>
                                                       _MiniThumbnailJacket(
                                                         format: doc.format,

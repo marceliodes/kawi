@@ -6,6 +6,7 @@ import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 import '../../../core/theme/reader_theme.dart';
 import '../../../core/theme/spacing.dart';
 import '../../../core/theme/typography.dart';
+import '../../../shared/widgets/keyboard_shortcuts_dialog.dart';
 import '../../../shared/widgets/settings_modal.dart';
 import '../../reader/models/document_format.dart';
 import '../providers/library_provider.dart';
@@ -26,7 +27,10 @@ class _KawiShellState extends ConsumerState<KawiShell> {
   Widget build(BuildContext context) {
     final theme = ReaderTheme.of(context);
 
-    return DropTarget(
+    return Focus(
+      autofocus: true,
+      onKeyEvent: (_, event) => handleKeyboardShortcutsTrigger(context, event),
+      child: DropTarget(
       onDragEntered: (_) => setState(() => _isDragging = true),
       onDragExited: (_) => setState(() => _isDragging = false),
       onDragDone: (details) async {
@@ -79,6 +83,7 @@ class _KawiShellState extends ConsumerState<KawiShell> {
           ),
           if (_isDragging) _buildDropScrim(theme),
         ],
+      ),
       ),
     );
   }

@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kawi/core/database/app_database.dart';
 import 'package:kawi/features/library/models/library_backup_models.dart';
 import 'package:kawi/features/library/services/library_backup_service.dart';
+import 'package:kawi/features/reader/models/reader_settings.dart';
 import 'package:windows_file_picker/windows_file_picker.dart';
 
 void main() {
@@ -38,7 +39,7 @@ void main() {
 
     test('exports versioned JSON and excludes device-local TTS voice keys', () async {
       final addedAt = DateTime.utc(2026, 1, 10, 8, 30);
-      final readAt = DateTime.utc(2026, 2, 1, 14, 0);
+      final readAt = DateTime.utc(2026, 2, 1, 14);
 
       await sourceDb.insertOrUpdateDocument(
         DocumentsCompanion.insert(
@@ -172,8 +173,8 @@ void main() {
     test(
       'restores by content hash and metadata fallback, skips unmatched/ambiguous, and is idempotent',
       () async {
-        final t0 = DateTime.utc(2026, 1, 1);
-        final t1 = DateTime.utc(2026, 2, 1);
+        final t0 = DateTime.utc(2026);
+        final t1 = DateTime.utc(2026, 2);
 
         // Source has 3 books:
         // 1. hash-exact (matches target by hash)
@@ -345,7 +346,7 @@ void main() {
     );
 
     test('rolls back entire restore transaction on mid-restore error', () async {
-      final t0 = DateTime.utc(2026, 1, 1);
+      final t0 = DateTime.utc(2026);
       await targetDb.insertOrUpdateDocument(
         DocumentsCompanion.insert(
           id: 'doc-keep',
@@ -414,6 +415,328 @@ void main() {
         'justify',
       );
     });
+
+    test(
+      'round-trips readingProgress anchor fields and imports legacy backups without them',
+      () async {
+        final t0 = DateTime.utc(2026, 4, 1);
+        await sourceDb.insertOrUpdateDocument(
+          DocumentsCompanion.insert(
+            id: 'hash-anchor',
+            title: 'Anchor Book',
+            filePath: '/source/anchor.epub',
+            format: 'epub',
+            pageCount: const Value(10),
+            addedAt: t0,
+          ),
+        );
+        await sourceDb.updateProgress(
+          ReadingProgressesCompanion.insert(
+            documentId: 'hash-anchor',
+            lastReadPageIndex: const Value(2),
+            lastReadSentenceIndex: const Value(4),
+            lastReadScrollOffset: const Value(0.0),
+            anchorParagraphIndex: const Value(15),
+            anchorCharOffset: const Value(28),
+            currentChapter: const Value('Chapter 3'),
+            updatedAt: t0,
+          ),
+        );
+
+        final payload = await sourceService.createBackupPayload();
+        final encoded = jsonEncode(payload.toJson());
+        final parsed = targetService.parseAndValidateBackupJson(encoded);
+        expect(parsed.readingProgress.first.anchorParagraphIndex, 15);
+        expect(parsed.readingProgress.first.anchorCharOffset, 28);
+
+        await targetDb.insertOrUpdateDocument(
+          DocumentsCompanion.insert(
+            id: 'hash-anchor',
+            title: 'Anchor Book',
+            filePath: '/target/anchor.epub',
+            format: 'epub',
+            pageCount: const Value(10),
+            addedAt: t0,
+          ),
+        );
+        await targetService.restoreBackup(parsed);
+        final restored = await targetDb.getProgressForDocument('hash-anchor');
+        expect(restored?.anchorParagraphIndex, 15);
+        expect(restored?.anchorCharOffset, 28);
+
+        // Legacy backup JSON without anchorParagraphIndex / anchorCharOffset
+        final legacyJson = jsonEncode({
+          'schemaVersion': 1,
+          'app': 'kawi',
+          'exportedAt': t0.toIso8601String(),
+          'books': [
+            {
+              'contentHash': 'hash-legacy',
+              'title': 'Legacy Book',
+              'format': 'epub',
+              'fileName': 'legacy.epub',
+              'pageCount': 10,
+              'addedAt': t0.toIso8601String(),
+              'isCompleted': false,
+            },
+          ],
+          'shelves': const [],
+          'bookShelves': const [],
+          'readingProgress': [
+            {
+              'bookHash': 'hash-legacy',
+              'lastPage': 1,
+              'lastSentenceIndex': 3,
+              'lastScrollOffset': 0.0,
+              'progress': 0.2,
+              'isCompleted': false,
+              'updatedAt': t0.toIso8601String(),
+            },
+          ],
+          'bookmarks': const [],
+          'highlights': const [],
+          'preferences': const <String, String>{},
+        });
+        final legacyParsed = targetService.parseAndValidateBackupJson(
+          legacyJson,
+        );
+        expect(legacyParsed.readingProgress.first.anchorParagraphIndex, isNull);
+        expect(legacyParsed.readingProgress.first.anchorCharOffset, isNull);
+      },
+    );
+
+    test(
+      'round-trips PDF highlight rectsJson in backup and imports legacy highlights without rectsJson',
+      () async {
+        final t0 = DateTime.utc(2026, 4, 2);
+        const rectsJson = '[[0.12,0.2,0.48,0.24]]';
+        await sourceDb.insertOrUpdateDocument(
+          DocumentsCompanion.insert(
+            id: 'hash-pdf-hl',
+            title: 'PDF Highlight Book',
+            filePath: '/source/hl.pdf',
+            format: 'pdf',
+            pageCount: const Value(5),
+            addedAt: t0,
+          ),
+        );
+        await sourceDb.insertHighlight(
+          HighlightsCompanion.insert(
+            id: 'hl-pdf-1',
+            documentId: 'hash-pdf-hl',
+            startChapterIndex: 0,
+            startParagraphIndex: 0,
+            startCharOffset: 0,
+            endChapterIndex: 0,
+            endParagraphIndex: 0,
+            endCharOffset: 2,
+            highlightedText: 'Hello world',
+            colorHex: '#FFD54F',
+            rectsJson: const Value(rectsJson),
+            createdAt: t0,
+          ),
+        );
+
+        final payload = await sourceService.createBackupPayload();
+        final encoded = jsonEncode(payload.toJson());
+        final parsed = targetService.parseAndValidateBackupJson(encoded);
+        expect(parsed.highlights.first.rectsJson, rectsJson);
+
+        await targetDb.insertOrUpdateDocument(
+          DocumentsCompanion.insert(
+            id: 'hash-pdf-hl',
+            title: 'PDF Highlight Book',
+            filePath: '/target/hl.pdf',
+            format: 'pdf',
+            pageCount: const Value(5),
+            addedAt: t0,
+          ),
+        );
+        await targetService.restoreBackup(parsed);
+        final restored = await targetDb.getHighlightsForDocument('hash-pdf-hl');
+        expect(restored.single.rectsJson, rectsJson);
+      },
+    );
+
+    test(
+      'imports a realistic v0.9.4 backup cleanly and strips removed settings',
+      () async {
+        final t0 = DateTime.utc(2026, 12, 11, 10, 30);
+        await targetDb.insertOrUpdateDocument(
+          DocumentsCompanion.insert(
+            id: 'hash-v094-epub',
+            title: 'The Dawn of Kawi',
+            author: const Value('Marcelio D. Adivio'),
+            filePath: '/target/dawn.epub',
+            format: 'epub',
+            pageCount: const Value(24),
+            addedAt: t0,
+          ),
+        );
+        await targetDb.insertOrUpdateDocument(
+          DocumentsCompanion.insert(
+            id: 'hash-v094-pdf',
+            title: 'Field Guide',
+            author: const Value('Ada Lovelace'),
+            filePath: '/target/guide.pdf',
+            format: 'pdf',
+            pageCount: const Value(120),
+            addedAt: t0,
+          ),
+        );
+
+        final v094Json = jsonEncode({
+          'schemaVersion': 1,
+          'app': 'kawi',
+          'appVersion': '0.9.4+5',
+          'exportedAt': '2026-12-11T12:00:00.000Z',
+          'books': [
+            {
+              'contentHash': 'hash-v094-epub',
+              'title': 'The Dawn of Kawi',
+              'author': 'Marcelio D. Adivio',
+              'format': 'epub',
+              'fileName': 'dawn.epub',
+              'pageCount': 24,
+              'addedAt': '2026-12-11T10:30:00.000Z',
+              'lastOpenedAt': '2026-12-11T11:45:00.000Z',
+              'isCompleted': false,
+            },
+            {
+              'contentHash': 'hash-v094-pdf',
+              'title': 'Field Guide',
+              'author': 'Ada Lovelace',
+              'format': 'pdf',
+              'fileName': 'guide.pdf',
+              'pageCount': 120,
+              'addedAt': '2026-12-11T10:30:00.000Z',
+              'lastOpenedAt': '2026-12-11T11:50:00.000Z',
+              'isCompleted': true,
+            },
+          ],
+          'shelves': [
+            {
+              'id': 'shelf-v094-1',
+              'name': 'Favorites',
+              'createdAt': '2026-12-11T10:35:00.000Z',
+            },
+          ],
+          'bookShelves': [
+            {'bookHash': 'hash-v094-epub', 'shelfId': 'shelf-v094-1'},
+          ],
+          'readingProgress': [
+            {
+              'bookHash': 'hash-v094-epub',
+              'lastPage': 7,
+              'lastSentenceIndex': 3,
+              'lastScrollOffset': 210.5,
+              // No anchorParagraphIndex / anchorCharOffset in v0.9.4
+              'currentChapter': 'Chapter 8',
+              'progress': 0.33,
+              'isCompleted': false,
+              'lastOpenedAt': '2026-12-11T11:45:00.000Z',
+              'updatedAt': '2026-12-11T11:45:00.000Z',
+            },
+            {
+              'bookHash': 'hash-v094-pdf',
+              'lastPage': 119,
+              'lastSentenceIndex': 0,
+              'lastScrollOffset': 0.0,
+              'progress': 1.0,
+              'isCompleted': true,
+              'lastOpenedAt': '2026-12-11T11:50:00.000Z',
+              'updatedAt': '2026-12-11T11:50:00.000Z',
+            },
+          ],
+          'bookmarks': [
+            {
+              'id': 'bm-v094-1',
+              'bookHash': 'hash-v094-epub',
+              'chapterIndex': 7,
+              'paragraphIndex': 4,
+              'charOffset': 12,
+              'chapterTitle': 'Chapter 8',
+              'snippet': 'A quiet passage',
+              'createdAt': '2026-12-11T11:40:00.000Z',
+              'note': 'Re-read later',
+            },
+          ],
+          'highlights': [
+            {
+              'id': 'hl-v094-1',
+              'bookHash': 'hash-v094-epub',
+              'startChapterIndex': 2,
+              'startParagraphIndex': 1,
+              'startCharOffset': 0,
+              'endChapterIndex': 2,
+              'endParagraphIndex': 1,
+              'endCharOffset': 25,
+              'highlightedText': 'Local-first reading focus',
+              'colorHex': '#FFD54F',
+              'note': 'Key theme',
+              // No rectsJson in v0.9.4
+              'createdAt': '2026-12-11T11:20:00.000Z',
+            },
+          ],
+          'preferences': {
+            'reader_font_family': '',
+            'reader_font_size': '20.0',
+            'reader_mode': 'paginated',
+            'reader_pdf_view_mode': 'reflow',
+            'reader_text_alignment': 'unknown_legacy_value',
+            'reader_theme_preset': 'gruvboxDark',
+            'library_sort_option': 'titleAsc',
+          },
+        });
+
+        final payload = targetService.parseAndValidateBackupJson(v094Json);
+        expect(payload.appVersion, '0.9.4+5');
+        expect(
+          payload.preferences.containsKey('reader_pdf_view_mode'),
+          isFalse,
+        );
+
+        final summary = await targetService.restoreBackup(payload);
+        expect(summary.matchedBooks, 2);
+        expect(summary.shelvesCreated, 1);
+        expect(summary.shelfAssignmentsMerged, 1);
+        expect(summary.readingProgressUpdated, 2);
+        expect(summary.bookmarksMerged, 1);
+        expect(summary.highlightsMerged, 1);
+        expect(summary.skippedEntries, 0);
+
+        final epubProg = await targetDb.getProgressForDocument('hash-v094-epub');
+        expect(epubProg, isNotNull);
+        expect(epubProg!.lastReadPageIndex, 7);
+        expect(epubProg.lastReadScrollOffset, 210.5);
+        expect(epubProg.anchorParagraphIndex, isNull);
+        expect(epubProg.anchorCharOffset, isNull);
+        expect(epubProg.currentChapter, 'Chapter 8');
+
+        final pdfDoc = await targetDb.getDocumentById('hash-v094-pdf');
+        expect(pdfDoc?.isCompleted, isTrue);
+
+        final bookmarks = await targetDb.getBookmarksForDocument(
+          'hash-v094-epub',
+        );
+        expect(bookmarks.single.note, 'Re-read later');
+
+        final highlights = await targetDb.getHighlightsForDocument(
+          'hash-v094-epub',
+        );
+        expect(highlights.single.highlightedText, 'Local-first reading focus');
+        expect(highlights.single.note, 'Key theme');
+        expect(highlights.single.rectsJson, isNull);
+
+        expect(await targetDb.getSetting('reader_pdf_view_mode'), isNull);
+        final allSettings = await targetDb.getAllSettings();
+        final hydrated = ReaderSettings.fromSettingsMap(allSettings);
+        expect(hydrated.fontFamily, isNotEmpty);
+        expect(hydrated.fontSize, 20.0);
+        expect(hydrated.mode, ReadingMode.paginated);
+        expect(hydrated.textAlignment, ReaderTextAlignment.left);
+      },
+    );
 
     test('FilePickerWindows.buildWin32SaveFilterString formats filters', () {
       expect(

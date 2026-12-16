@@ -32,7 +32,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase([QueryExecutor? e]) : super(e ?? _openConnection());
 
   @override
-  int get schemaVersion => 4;
+  int get schemaVersion => 6;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -49,6 +49,19 @@ class AppDatabase extends _$AppDatabase {
       }
       if (from < 4) {
         await m.createTable(highlights);
+      }
+      if (from < 5) {
+        await m.addColumn(
+          readingProgresses,
+          readingProgresses.anchorParagraphIndex,
+        );
+        await m.addColumn(
+          readingProgresses,
+          readingProgresses.anchorCharOffset,
+        );
+      }
+      if (from < 6) {
+        await m.addColumn(highlights, highlights.rectsJson);
       }
     },
   );
@@ -161,6 +174,8 @@ class AppDatabase extends _$AppDatabase {
             lastReadScrollOffset: Value(
               existingProgress?.lastReadScrollOffset ?? 0.0,
             ),
+            anchorParagraphIndex: Value(existingProgress?.anchorParagraphIndex),
+            anchorCharOffset: Value(existingProgress?.anchorCharOffset),
             currentChapter: Value(existingProgress?.currentChapter),
             updatedAt: Value(now),
           ),
@@ -373,24 +388,6 @@ class AppDatabase extends _$AppDatabase {
         .get();
   }
 
-  Stream<List<HighlightEntry>> watchHighlightsForChapter({
-    required String documentId,
-    required int chapterIndex,
-  }) {
-    return (select(highlights)
-          ..where(
-            (t) =>
-                t.documentId.equals(documentId) &
-                t.startChapterIndex.isSmallerOrEqualValue(chapterIndex) &
-                t.endChapterIndex.isBiggerOrEqualValue(chapterIndex),
-          )
-          ..orderBy([
-            (t) => OrderingTerm(expression: t.startParagraphIndex),
-            (t) => OrderingTerm(expression: t.startCharOffset),
-          ]))
-        .watch();
-  }
-
   Future<void> insertHighlight(HighlightsCompanion highlight) {
     return into(highlights).insertOnConflictUpdate(highlight);
   }
@@ -440,12 +437,6 @@ class AppDatabase extends _$AppDatabase {
         );
       }
     });
-  }
-
-  Future<void> deleteHighlightsForDocument(String documentId) {
-    return (delete(
-      highlights,
-    )..where((t) => t.documentId.equals(documentId))).go();
   }
 
   Future<List<DocumentEntry>> getAllDocuments() {

@@ -1,11 +1,44 @@
 import 'dart:async';
 import 'dart:isolate';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kawi/features/reader/models/reading_anchor.dart';
 import 'package:kawi/features/tts/models/tts_models.dart';
 import 'package:kawi/features/tts/services/tts_engine_bridge.dart';
 import 'package:kawi/features/tts/services/tts_isolate_worker.dart';
+
+class _SpyIdleBridge extends MockTtsEngineBridge {
+  _SpyIdleBridge(this.spyPort);
+
+  final SendPort spyPort;
+
+  @override
+  Future<void> initialize({
+    required TtsVoiceModel voice,
+    RootIsolateToken? rootIsolateToken,
+  }) async {
+    await super.initialize(voice: voice, rootIsolateToken: rootIsolateToken);
+    spyPort.send('init');
+  }
+
+  @override
+  Future<void> dispose() async {
+    await super.dispose();
+    spyPort.send('dispose');
+  }
+}
+
+void Function(SendPort) _spyIdleEntryPoint(
+  SendPort spySendPort,
+  Duration idleTimeout,
+) {
+  return TtsIsolateWorker.entryPointWithBridge(
+    () => _SpyIdleBridge(spySendPort),
+    lookaheadDepth: 1,
+    idleUnloadTimeout: idleTimeout,
+  );
+}
 
 void main() {
   group('TtsIsolateWorker & Message Bridge', () {
@@ -149,21 +182,41 @@ void main() {
       );
     });
 
+    Future<void> waitUntil(
+      bool Function() predicate, {
+      Duration timeout = const Duration(seconds: 5),
+    }) async {
+      final deadline = DateTime.now().add(timeout);
+      while (!predicate()) {
+        if (DateTime.now().isAfter(deadline)) {
+          fail('Timed out after ${timeout.inMilliseconds}ms waiting for isolate condition.');
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    }
+
     test(
       'zero-model safeguard: play without voice emits TtsErrorEvent',
       () async {
-        toWorkerPort.send(const LoadTextCommand('Test sentence.'));
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-
+        final loadedCompleter = Completer<void>();
         final errorCompleter = Completer<TtsErrorEvent>();
         final sub = broadcastController.stream.listen((msg) {
-          if (msg is TtsErrorEvent && !errorCompleter.isCompleted) {
+          if (msg is StateUpdatedEvent &&
+              msg.state.totalSentences == 1 &&
+              !loadedCompleter.isCompleted) {
+            loadedCompleter.complete();
+          } else if (msg is TtsErrorEvent && !errorCompleter.isCompleted) {
             errorCompleter.complete(msg);
           }
         });
 
+        toWorkerPort.send(const LoadTextCommand('Test sentence.'));
+        await loadedCompleter.future.timeout(const Duration(seconds: 5));
+
         toWorkerPort.send(const PlayCommand());
-        final error = await errorCompleter.future;
+        final error = await errorCompleter.future.timeout(
+          const Duration(seconds: 5),
+        );
         expect(error.errorMessage, contains('No TTS engine downloaded.'));
         await sub.cancel();
       },
@@ -243,15 +296,17 @@ void main() {
 
       // 5. Utterance completion at end marks completed
       toWorkerPort.send(const PlayCommand());
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await waitUntil(
+        () => events.any((e) => e is SpeakChunkEvent && e.sentenceIndex == 2),
+      );
       toWorkerPort.send(const UtteranceCompletedCommand());
-      while (!events.any(
-        (e) =>
-            e is StateUpdatedEvent &&
-            e.state.playbackState == TtsPlaybackState.completed,
-      )) {
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-      }
+      await waitUntil(
+        () => events.any(
+          (e) =>
+              e is StateUpdatedEvent &&
+              e.state.playbackState == TtsPlaybackState.completed,
+        ),
+      );
 
       final finalState = events.whereType<StateUpdatedEvent>().last;
       expect(
@@ -263,24 +318,40 @@ void main() {
     });
 
     test('sentence transition updates state strictly at sentence level', () async {
-      const sampleText = 'First sentence. Second sentence.';
-      toWorkerPort.send(const LoadTextCommand(sampleText));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-
       final stateEvents = <StateUpdatedEvent>[];
+      final speakEvents = <SpeakChunkEvent>[];
       final subscription = broadcastController.stream.listen((message) {
         if (message is StateUpdatedEvent) {
           stateEvents.add(message);
+        } else if (message is SpeakChunkEvent) {
+          speakEvents.add(message);
         }
       });
 
+      const mockVoice = TtsVoiceModel(
+        id: 'test-mock-voice',
+        name: 'Mock Test Voice',
+        engineType: TtsEngineType.mock,
+        isInstalled: true,
+      );
+      toWorkerPort.send(const ConfigureVoiceCommand(voice: mockVoice));
+      await waitUntil(
+        () => stateEvents.any((e) => e.state.hasInstalledModels),
+      );
+
+      const sampleText = 'First sentence. Second sentence.';
+      toWorkerPort.send(const LoadTextCommand(sampleText));
+      await waitUntil(
+        () => stateEvents.any((e) => e.state.totalSentences == 2),
+      );
+
       toWorkerPort.send(const PlayCommand());
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await waitUntil(() => speakEvents.any((e) => e.sentenceIndex == 0));
       toWorkerPort.send(const UtteranceCompletedCommand());
 
-      while (!stateEvents.any((e) => e.state.currentSentenceIndex == 1)) {
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-      }
+      await waitUntil(
+        () => stateEvents.any((e) => e.state.currentSentenceIndex == 1),
+      );
 
       final second = stateEvents.lastWhere(
         (e) => e.state.currentSentenceIndex == 1,
@@ -304,18 +375,25 @@ void main() {
         }
       });
 
-      // Send identical voice config twice back-to-back
+      // Send identical voice config twice back-to-back followed by a FIFO sentinel
       toWorkerPort.send(const ConfigureVoiceCommand(voice: mockVoice));
       toWorkerPort.send(const ConfigureVoiceCommand(voice: mockVoice));
+      toWorkerPort.send(const LoadTextCommand('Sentinel sentence.'));
 
-      // Wait for isolate processing
-      await Future<void>.delayed(const Duration(milliseconds: 150));
-
-      // Should only configure once
-      expect(
-        stateEvents.where((e) => e.state.activeVoice?.id == 'mock-v1').length,
-        equals(1),
+      // Once the FIFO sentinel is processed, both preceding voice commands have completed
+      await waitUntil(
+        () => stateEvents.any(
+          (e) => e.state.currentSentenceText == 'Sentinel sentence.',
+        ),
       );
+
+      // Should only configure once (exclude the sentinel LoadTextCommand event)
+      final voiceConfigEvents = stateEvents.where(
+        (e) =>
+            e.state.activeVoice?.id == 'mock-v1' &&
+            e.state.currentSentenceText != 'Sentinel sentence.',
+      );
+      expect(voiceConfigEvents.length, equals(1));
 
       await subscription.cancel();
     });
@@ -376,20 +454,24 @@ void main() {
       );
 
       toWorkerPort.send(const PlayCommand());
-      await Future<void>.delayed(const Duration(milliseconds: 250));
-
-      expect(playedIndices, contains(1));
       final expectedLookahead = List.generate(
         TtsIsolateWorker.defaultLookaheadDepth,
         (i) => 2 + i,
       );
+      await waitUntil(
+        () =>
+            playedIndices.contains(1) &&
+            expectedLookahead.every(prebufferedIndices.contains),
+      );
+
+      expect(playedIndices, contains(1));
       expect(prebufferedIndices, containsAll(expectedLookahead));
 
       // Seek invalidates lookahead and starts cleanly at target index
       prebufferedIndices.clear();
       playedIndices.clear();
       toWorkerPort.send(const SeekSentenceCommand(0));
-      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await waitUntil(() => playedIndices.contains(0));
       expect(playedIndices, contains(0));
 
       await subscription.cancel();
@@ -448,10 +530,166 @@ void main() {
       toLowCore.send(const ConfigureVoiceCommand(voice: mockVoice));
       toLowCore.send(LoadChunksCommand(chunks, startSentenceIndex: 1));
       toLowCore.send(const PlayCommand());
-      await Future<void>.delayed(const Duration(milliseconds: 250));
+      await waitUntil(
+        () => playedIndices.contains(1) && prebufferedIndices.contains(2),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 50));
 
       expect(playedIndices, equals([1]));
       expect(prebufferedIndices, equals([2]));
+    });
+
+    test('PlayAudioBytesEvent and PrebufferedAudioBytesEvent memoize TransferableTypedData across repeated reads', () async {
+      final raw = Uint8List.fromList([0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4]);
+      final playEvent = PlayAudioBytesEvent(
+        sentenceIndex: 0,
+        transferableWav: TransferableTypedData.fromList([raw]),
+        durationMs: 120,
+      );
+      final firstRead = playEvent.materializeWavBytes();
+      final secondRead = playEvent.wavBytes;
+      final thirdRead = playEvent.materializeWavBytes();
+      expect(firstRead, equals(raw));
+      expect(identical(firstRead, secondRead), isTrue);
+      expect(identical(firstRead, thirdRead), isTrue);
+
+      final preEvent = PrebufferedAudioBytesEvent(
+        sentenceIndex: 1,
+        transferableWav: TransferableTypedData.fromList([raw]),
+        durationMs: 120,
+      );
+      final preFirst = preEvent.wavBytes;
+      final preSecond = preEvent.materializeWavBytes();
+      expect(preFirst, equals(raw));
+      expect(identical(preFirst, preSecond), isTrue);
+    });
+
+    test('idle session unload disposes engine after StopCommand and transparently reloads on next PlayCommand', () async {
+      final workerPort = ReceivePort();
+      final workerStream = StreamController<dynamic>.broadcast();
+      workerPort.listen(workerStream.add);
+      final spyPort = ReceivePort();
+      final spyEvents = <String>[];
+      spyPort.listen((msg) {
+        if (msg is String) spyEvents.add(msg);
+      });
+
+      final readyCompleter = Completer<SendPort>();
+      final playedEvents = <PlayAudioBytesEvent>[];
+      workerStream.stream.listen((message) {
+        if (message is IsolateReadyEvent && !readyCompleter.isCompleted) {
+          readyCompleter.complete(message.isolateSendPort);
+        } else if (message is PlayAudioBytesEvent) {
+          playedEvents.add(message);
+        }
+      });
+
+      final idleIsolate = await Isolate.spawn(
+        _spyIdleEntryPoint(spyPort.sendPort, const Duration(milliseconds: 80)),
+        workerPort.sendPort,
+      );
+      addTearDown(() {
+        idleIsolate.kill(priority: Isolate.immediate);
+        workerPort.close();
+        workerStream.close();
+        spyPort.close();
+      });
+
+      final port = await readyCompleter.future;
+      const voice = TtsVoiceModel(
+        id: 'spy-voice',
+        name: 'Spy Voice',
+        engineType: TtsEngineType.mock,
+        isInstalled: true,
+      );
+
+      port.send(const ConfigureVoiceCommand(voice: voice));
+      port.send(const LoadTextCommand('First sentence. Second sentence.'));
+      port.send(const PlayCommand());
+
+      await waitUntil(() => playedEvents.length == 1);
+      expect(playedEvents.first.materializeWavBytes(), isNotEmpty);
+      expect(spyEvents.where((e) => e == 'init').length, equals(1));
+      expect(spyEvents.where((e) => e == 'dispose').length, equals(0));
+
+      // Stop playback -> idle timer triggers session unload
+      port.send(const StopCommand());
+      await waitUntil(() => spyEvents.where((e) => e == 'dispose').length == 1);
+
+      // Next PlayCommand transparently re-initializes the bridge and plays
+      port.send(const PlayCommand());
+      await waitUntil(() => playedEvents.length == 2);
+      expect(spyEvents.where((e) => e == 'init').length, equals(2));
+      expect(playedEvents.last.wavBytes, isNotEmpty);
+    });
+
+    test('idle session unload triggers after completed, does NOT trigger while paused, and cancels on new command', () async {
+      final workerPort = ReceivePort();
+      final workerStream = StreamController<dynamic>.broadcast();
+      workerPort.listen(workerStream.add);
+      final spyPort = ReceivePort();
+      final spyEvents = <String>[];
+      spyPort.listen((msg) {
+        if (msg is String) spyEvents.add(msg);
+      });
+
+      final readyCompleter = Completer<SendPort>();
+      var playCount = 0;
+      TtsPlaybackState latestState = TtsPlaybackState.stopped;
+      workerStream.stream.listen((message) {
+        if (message is IsolateReadyEvent && !readyCompleter.isCompleted) {
+          readyCompleter.complete(message.isolateSendPort);
+        } else if (message is PlayAudioBytesEvent) {
+          playCount++;
+        } else if (message is StateUpdatedEvent) {
+          latestState = message.state.playbackState;
+        }
+      });
+
+      final idleIsolate = await Isolate.spawn(
+        _spyIdleEntryPoint(spyPort.sendPort, const Duration(milliseconds: 100)),
+        workerPort.sendPort,
+      );
+      addTearDown(() {
+        idleIsolate.kill(priority: Isolate.immediate);
+        workerPort.close();
+        workerStream.close();
+        spyPort.close();
+      });
+
+      final port = await readyCompleter.future;
+      const voice = TtsVoiceModel(
+        id: 'spy-voice-2',
+        name: 'Spy Voice 2',
+        engineType: TtsEngineType.mock,
+        isInstalled: true,
+      );
+
+      port.send(const ConfigureVoiceCommand(voice: voice));
+      port.send(const LoadTextCommand('Only one sentence.'));
+      port.send(const PlayCommand());
+      await waitUntil(() => playCount == 1);
+
+      // 1) While paused, idle unload MUST NOT fire even past timeout
+      port.send(const PauseCommand());
+      await waitUntil(() => latestState == TtsPlaybackState.paused);
+      await Future<void>.delayed(const Duration(milliseconds: 180));
+      expect(spyEvents.where((e) => e == 'dispose').length, equals(0));
+
+      // 2) Stop starts idle timer, but a new LoadTextCommand before timeout cancels it
+      port.send(const StopCommand());
+      await waitUntil(() => latestState == TtsPlaybackState.stopped);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      port.send(const LoadTextCommand('Fresh sentence after cancel.'));
+      await Future<void>.delayed(const Duration(milliseconds: 140));
+      expect(spyEvents.where((e) => e == 'dispose').length, equals(0));
+
+      // 3) Reaching completed triggers idle session unload after timeout
+      port.send(const PlayCommand());
+      await waitUntil(() => playCount == 2);
+      port.send(const UtteranceCompletedCommand(nextIndex: 1));
+      await waitUntil(() => latestState == TtsPlaybackState.completed);
+      await waitUntil(() => spyEvents.where((e) => e == 'dispose').length == 1);
     });
   });
 }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/database/app_database.dart';
@@ -73,15 +75,23 @@ final ingestionServiceProvider = Provider<DocumentIngestionService>((ref) {
   return DocumentIngestionService(db);
 });
 
+final _selfHealScheduledByDb = Expando<bool>('_librarySelfHealScheduled');
+
 final documentsStreamProvider = StreamProvider.autoDispose<List<DocumentEntry>>(
   (ref) {
     final db = ref.watch(databaseProvider);
     final filter = ref.watch(libraryFilterProvider);
 
-    // Trigger cover & EPUB spine metadata self-healing in background on library load
-    final ingestion = ref.read(ingestionServiceProvider);
-    ingestion.selfHealLibraryCovers();
-    ingestion.selfHealLibraryMetadata();
+    // Schedule cover & EPUB spine metadata self-healing once per database
+    // session instead of re-scanning the entire library on every filter switch.
+    if (_selfHealScheduledByDb[db] != true) {
+      _selfHealScheduledByDb[db] = true;
+      final ingestion = ref.read(ingestionServiceProvider);
+      Future.microtask(() {
+        unawaited(ingestion.selfHealLibraryCovers());
+        unawaited(ingestion.selfHealLibraryMetadata());
+      });
+    }
 
     return switch (filter.category) {
       LibraryFilterCategory.all => db.watchAllDocuments(),
@@ -226,15 +236,3 @@ List<DocumentEntry> filterAndSortDocuments(
 
   return filtered;
 }
-
-final filteredLibraryDocumentsProvider =
-    Provider.autoDispose<AsyncValue<List<DocumentEntry>>>((ref) {
-      final documentsAsync = ref.watch(documentsStreamProvider);
-      final query = ref.watch(librarySearchQueryProvider);
-      final sortOption = ref.watch(librarySortProvider);
-
-      return documentsAsync.whenData(
-        (docs) =>
-            filterAndSortDocuments(docs, query: query, sortOption: sortOption),
-      );
-    });

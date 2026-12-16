@@ -215,7 +215,6 @@ void main() {
       final theme = ReaderThemeTokens.fromPreset(ReaderThemePreset.paper);
       final settings = ReaderSettings(
         mode: mode,
-        pdfViewMode: PdfViewMode.originalLayout,
         contentMaxWidth: contentMaxWidth,
         horizontalPadding: 40,
       );
@@ -355,8 +354,8 @@ void main() {
         await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
 
         // 3. Two-finger touch pinch (without GestureDetector arena contention)
-        final finger1 = TestPointer(10, PointerDeviceKind.touch);
-        final finger2 = TestPointer(11, PointerDeviceKind.touch);
+        final finger1 = TestPointer(10);
+        final finger2 = TestPointer(11);
         await tester.sendEventToBinding(
           finger1.down(center + const Offset(-40, 0)),
         );

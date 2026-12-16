@@ -1,17 +1,6 @@
 import 'dart:ui' show TextAlign;
 
 import '../../../core/theme/typography.dart';
-import 'document_format.dart';
-
-enum PdfViewMode {
-  originalLayout,
-  textReflow;
-
-  String get displayName => switch (this) {
-    originalLayout => 'Original Layout',
-    textReflow => 'Text Reflow',
-  };
-}
 
 enum ReaderTextAlignment {
   left,
@@ -58,7 +47,6 @@ class ReaderSettings {
     this.horizontalPadding = 24.0,
     this.mode = ReadingMode.continuous,
     this.textAlignment = ReaderTextAlignment.left,
-    this.pdfViewMode,
     this.ttsAutoAdvance = true,
     this.ttsHighlightStyle = TtsHighlightStyle.background,
   });
@@ -71,21 +59,10 @@ class ReaderSettings {
   final double horizontalPadding;
   final ReadingMode mode;
   final ReaderTextAlignment textAlignment;
-  final PdfViewMode? pdfViewMode;
   final bool ttsAutoAdvance;
   final TtsHighlightStyle ttsHighlightStyle;
 
   bool get isPaginated => mode == ReadingMode.paginated;
-
-  /// Resolves the effective fixed-layout view mode for [formatOrPath]:
-  /// explicit user override if set, else [PdfViewMode.textReflow] for MOBI
-  /// and [PdfViewMode.originalLayout] for PDF/XPS.
-  PdfViewMode effectivePdfViewModeFor(String formatOrPath) {
-    if (pdfViewMode != null) return pdfViewMode!;
-    return DocumentFormat.normalize(formatOrPath) == 'mobi'
-        ? PdfViewMode.textReflow
-        : PdfViewMode.originalLayout;
-  }
 
   /// Alias for contentMaxWidth to support columnWidth property access.
   double get columnWidth => contentMaxWidth;
@@ -99,7 +76,6 @@ class ReaderSettings {
     double? horizontalPadding,
     ReadingMode? mode,
     ReaderTextAlignment? textAlignment,
-    PdfViewMode? pdfViewMode,
     bool? ttsAutoAdvance,
     TtsHighlightStyle? ttsHighlightStyle,
   }) {
@@ -112,7 +88,6 @@ class ReaderSettings {
       horizontalPadding: horizontalPadding ?? this.horizontalPadding,
       mode: mode ?? this.mode,
       textAlignment: textAlignment ?? this.textAlignment,
-      pdfViewMode: pdfViewMode ?? this.pdfViewMode,
       ttsAutoAdvance: ttsAutoAdvance ?? this.ttsAutoAdvance,
       ttsHighlightStyle: ttsHighlightStyle ?? this.ttsHighlightStyle,
     );
@@ -128,26 +103,17 @@ class ReaderSettings {
       'reader_horizontal_padding': horizontalPadding.toString(),
       'reader_mode': mode.name,
       'reader_text_alignment': textAlignment.name,
-      if (pdfViewMode != null) 'reader_pdf_view_mode': pdfViewMode!.name,
       'reader_tts_auto_advance': ttsAutoAdvance.toString(),
       'reader_tts_highlight_style': ttsHighlightStyle.name,
     };
   }
 
   factory ReaderSettings.fromSettingsMap(Map<String, String> map) {
-    final rawPdfViewMode = map['reader_pdf_view_mode'];
-    PdfViewMode? parsedPdfViewMode;
-    if (rawPdfViewMode != null) {
-      for (final value in PdfViewMode.values) {
-        if (value.name == rawPdfViewMode) {
-          parsedPdfViewMode = value;
-          break;
-        }
-      }
-    }
-
+    final rawFontFamily = map['reader_font_family']?.trim();
     return ReaderSettings(
-      fontFamily: map['reader_font_family'] ?? AppTypography.readerSerif,
+      fontFamily: (rawFontFamily != null && rawFontFamily.isNotEmpty)
+          ? rawFontFamily
+          : AppTypography.readerSerif,
       fontSize: double.tryParse(map['reader_font_size'] ?? '') ?? 18.0,
       lineHeight: double.tryParse(map['reader_line_height'] ?? '') ?? 1.6,
       paragraphSpacing:
@@ -163,7 +129,6 @@ class ReaderSettings {
         (e) => e.name == map['reader_text_alignment'],
         orElse: () => ReaderTextAlignment.left,
       ),
-      pdfViewMode: parsedPdfViewMode,
       ttsAutoAdvance: map['reader_tts_auto_advance'] == null
           ? true
           : (map['reader_tts_auto_advance'] == 'true'),

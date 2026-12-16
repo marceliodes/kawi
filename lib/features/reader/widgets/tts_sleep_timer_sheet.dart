@@ -1,11 +1,8 @@
-import 'dart:ui';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
 import '../../../core/theme/reader_theme.dart';
-import '../../../core/theme/reader_theme_data.dart';
 import '../../../core/theme/spacing.dart';
 import '../../../core/theme/typography.dart';
 import '../../tts/models/tts_sleep_timer_state.dart';
@@ -279,7 +276,7 @@ class TtsSleepTimerMenuContent extends ConsumerWidget {
               child: InkWell(
                 key: const ValueKey('sleep_timer_extend_5m'),
                 borderRadius: BorderRadius.circular(10),
-                onTap: () => notifier.extendBy(kSleepTimerExtendStep),
+                onTap: notifier.extendBy,
                 child: Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: Spacing.sm,

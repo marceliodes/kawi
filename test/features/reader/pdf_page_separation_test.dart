@@ -49,7 +49,7 @@ void main() {
       filePath: '/sandbox/separation_test.pdf',
       format: 'pdf',
       pageCount: 3,
-      addedAt: DateTime(2026, 1, 1),
+      addedAt: DateTime(2026),
       isCompleted: false,
       fileSizeBytes: 10240,
     );
@@ -60,7 +60,7 @@ void main() {
       filePath: '/sandbox/reflowable_test.epub',
       format: 'epub',
       pageCount: 2,
-      addedAt: DateTime(2026, 1, 1),
+      addedAt: DateTime(2026),
       isCompleted: false,
       fileSizeBytes: 8192,
     );
@@ -131,7 +131,7 @@ void main() {
 
           final theme = ReaderThemeTokens.fromPreset(preset);
           final container = createContainer(
-            settings: const ReaderSettings(mode: ReadingMode.continuous),
+            settings: const ReaderSettings(),
           );
           addTearDown(container.dispose);
 
@@ -213,7 +213,7 @@ void main() {
         addTearDown(tester.view.resetPhysicalSize);
 
         final desktopContainer = createContainer(
-          settings: const ReaderSettings(mode: ReadingMode.continuous),
+          settings: const ReaderSettings(),
         );
         addTearDown(desktopContainer.dispose);
 
@@ -235,7 +235,7 @@ void main() {
         // Mobile: 360x800 (< 600px) -> 12px outer horizontal gutters => 336.0 width
         tester.view.physicalSize = const Size(360, 800);
         final mobileContainer = createContainer(
-          settings: const ReaderSettings(mode: ReadingMode.continuous),
+          settings: const ReaderSettings(),
         );
         addTearDown(mobileContainer.dispose);
 
@@ -331,7 +331,7 @@ void main() {
 
         final theme = ReaderThemeTokens.fromPreset(ReaderThemePreset.paper);
         final container = createContainer(
-          settings: const ReaderSettings(mode: ReadingMode.continuous),
+          settings: const ReaderSettings(),
           toc: const [TocEntry(title: 'Chapter 1', pageIndex: 0)],
         );
         addTearDown(container.dispose);

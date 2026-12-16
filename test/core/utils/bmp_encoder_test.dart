@@ -42,7 +42,7 @@ void main() {
     final codec = await ui.instantiateImageCodec(bmp);
     final frame = await codec.getNextFrame();
     final decoded = await frame.image.toByteData(
-      format: ui.ImageByteFormat.rawRgba,
+      
     );
     expect(decoded!.getUint32(0), 0xFFFFFFFF);
     expect(decoded.getUint32(4), 0x000000FF);

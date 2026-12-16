@@ -16,6 +16,7 @@ class Highlights extends Table {
   TextColumn get highlightedText => text()();
   TextColumn get colorHex => text()();
   TextColumn get note => text().nullable()();
+  TextColumn get rectsJson => text().nullable()();
   DateTimeColumn get createdAt => dateTime()();
 
   @override

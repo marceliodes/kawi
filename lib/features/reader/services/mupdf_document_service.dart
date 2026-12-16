@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
@@ -12,13 +13,83 @@ import '../../../core/utils/bmp_encoder.dart';
 import '../models/document_models.dart';
 import 'document_extractor.dart';
 import 'document_service.dart';
+import 'pdf_highlight_mapper.dart';
 import 'pdf_page_raster_cache.dart';
+import 'pdf_page_word_cache.dart';
 
 /// MuPDF-backed implementation of [DocumentService] for fixed-layout PDF documents.
 class MuPdfDocumentService implements DocumentService {
   const MuPdfDocumentService();
 
   static const MuPdfDocumentService instance = MuPdfDocumentService();
+
+  static final LinkedHashMap<({String filePath, int pageIndex}), PageContent>
+  _layoutCache =
+      LinkedHashMap<({String filePath, int pageIndex}), PageContent>();
+  static const int _maxLayoutCacheEntries = 64;
+
+  static final Map<({String filePath, int pageIndex}), Future<PdfPageWordLayout>>
+  _inFlightWordExtractions =
+      <({String filePath, int pageIndex}), Future<PdfPageWordLayout>>{};
+
+  /// Clears cached lightweight layout metadata for [filePath].
+  static void evictLayoutCacheForDocument(String filePath) {
+    final toRemove = _layoutCache.keys
+        .where((k) => k.filePath == filePath)
+        .toList(growable: false);
+    for (final key in toRemove) {
+      _layoutCache.remove(key);
+    }
+  }
+
+  /// Extracts lightweight page dimensions and hyperlinks for Original Layout
+  /// rendering without running `fz_stext_page` or word extraction.
+  Future<PageContent> extractPageLayout(String filePath, int pageIndex) async {
+    final key = (filePath: filePath, pageIndex: pageIndex);
+    final cached = _layoutCache.remove(key);
+    if (cached != null) {
+      _layoutCache[key] = cached;
+      return cached;
+    }
+
+    final result = await Isolate.run(
+      () => _extractPageLayoutSync(filePath, pageIndex),
+    );
+    while (_layoutCache.length >= _maxLayoutCacheEntries) {
+      _layoutCache.remove(_layoutCache.keys.first);
+    }
+    _layoutCache[key] = result;
+    return result;
+  }
+
+  /// Lazily extracts per-page word bounding boxes off the main UI isolate,
+  /// backed by [PdfPageWordCache] with in-flight request deduplication.
+  Future<PdfPageWordLayout> extractPageWords(
+    String filePath,
+    int pageIndex,
+  ) async {
+    final cached = PdfPageWordCache.instance.get(filePath, pageIndex);
+    if (cached != null) {
+      return cached;
+    }
+
+    final key = (filePath: filePath, pageIndex: pageIndex);
+    final existing = _inFlightWordExtractions[key];
+    if (existing != null) {
+      return existing;
+    }
+
+    final future = Isolate.run(() => _extractPageWordsSync(filePath, pageIndex))
+        .then((layout) {
+          PdfPageWordCache.instance.put(filePath, pageIndex, layout);
+          return layout;
+        })
+        .whenComplete(() {
+          _inFlightWordExtractions.remove(key);
+        });
+    _inFlightWordExtractions[key] = future;
+    return future;
+  }
 
   @override
   Future<DocumentMetadata> extractMetadata(
@@ -432,6 +503,201 @@ class MuPdfDocumentService implements DocumentService {
     return entries;
   }
 
+  static PageContent _extractPageLayoutSync(String filePath, int pageIndex) {
+    final bindings = MuPdfBindings.instance;
+    final ctx = bindings.createContext();
+    try {
+      final pathUtf8 = filePath.toNativeUtf8();
+      Pointer<FzDocument> doc = nullptr;
+      try {
+        doc = bindings.fzOpenDocument(ctx, pathUtf8);
+        if (doc == nullptr) {
+          return PageContent(
+            pageIndex: pageIndex,
+            plainText: '',
+            words: const [],
+          );
+        }
+
+        final isImageOnlyFormat = DocumentFormat.normalize(filePath) == 'cbz';
+        if (isImageOnlyFormat) {
+          final page = bindings.fzLoadPage(ctx, doc, pageIndex);
+          try {
+            final pageBounds = page != nullptr
+                ? _resolvePageBounds(bindings, ctx, doc, page, pageIndex)
+                : null;
+            return PageContent(
+              pageIndex: pageIndex,
+              plainText: '',
+              words: const [],
+              pageWidth: pageBounds?.width,
+              pageHeight: pageBounds?.height,
+            );
+          } finally {
+            if (page != nullptr) {
+              bindings.fzDropPage(ctx, page);
+            }
+          }
+        }
+
+        final page = bindings.fzLoadPage(ctx, doc, pageIndex);
+        if (page == nullptr) {
+          return PageContent(
+            pageIndex: pageIndex,
+            plainText: '',
+            words: const [],
+          );
+        }
+
+        try {
+          final pageBounds = _resolvePageBounds(
+            bindings,
+            ctx,
+            doc,
+            page,
+            pageIndex,
+          );
+          final links = _extractPageLinks(
+            bindings,
+            ctx,
+            doc,
+            page,
+            originX: pageBounds?.originX ?? 0.0,
+            originY: pageBounds?.originY ?? 0.0,
+          );
+          return PageContent(
+            pageIndex: pageIndex,
+            plainText: '',
+            words: const [],
+            pageWidth: pageBounds?.width,
+            pageHeight: pageBounds?.height,
+            links: links,
+          );
+        } finally {
+          bindings.fzDropPage(ctx, page);
+        }
+      } finally {
+        if (doc != nullptr) {
+          bindings.fzDropDocument(ctx, doc);
+        }
+        calloc.free(pathUtf8);
+      }
+    } finally {
+      bindings.dropContext(ctx);
+    }
+  }
+
+  static PdfPageWordLayout _extractPageWordsSync(
+    String filePath,
+    int pageIndex,
+  ) {
+    if (!File(filePath).existsSync()) {
+      return PdfPageWordLayout.empty;
+    }
+    final bindings = MuPdfBindings.instance;
+    final ctx = bindings.createContext();
+    try {
+      final pathUtf8 = filePath.toNativeUtf8();
+      Pointer<FzDocument> doc = nullptr;
+      try {
+        doc = bindings.fzOpenDocument(ctx, pathUtf8);
+        if (doc == nullptr) {
+          return PdfPageWordLayout.empty;
+        }
+        final page = bindings.fzLoadPage(ctx, doc, pageIndex);
+        if (page == nullptr) {
+          return PdfPageWordLayout.empty;
+        }
+        try {
+          final pageBounds = _resolvePageBounds(
+            bindings,
+            ctx,
+            doc,
+            page,
+            pageIndex,
+          );
+          final originX = pageBounds?.originX ?? 0.0;
+          final originY = pageBounds?.originY ?? 0.0;
+          final pageWidth = (pageBounds != null && pageBounds.width > 0)
+              ? pageBounds.width
+              : 612.0;
+          final pageHeight = (pageBounds != null && pageBounds.height > 0)
+              ? pageBounds.height
+              : 792.0;
+
+          final stextPage = bindings.fzNewStextPageFromPage(ctx, page, nullptr);
+          if (stextPage == nullptr) {
+            return PdfPageWordLayout(
+              pageWidth: pageWidth,
+              pageHeight: pageHeight,
+              words: const [],
+              normalizedWords: const [],
+            );
+          }
+
+          try {
+            final words = <WordBounds>[];
+            final wordsPtrPtr = calloc<Pointer<KawiWord>>();
+            try {
+              final count = bindings.kawiExtractWords(
+                ctx,
+                stextPage,
+                wordsPtrPtr,
+              );
+              final wordsPtr = wordsPtrPtr.value;
+              if (wordsPtr != nullptr && count > 0) {
+                try {
+                  for (var i = 0; i < count; i++) {
+                    final kw = wordsPtr[i];
+                    final wordText = kw.wordString.trim();
+                    if (wordText.isNotEmpty) {
+                      words.add(
+                        WordBounds(
+                          word: wordText,
+                          x0: kw.x0 - originX,
+                          y0: kw.y0 - originY,
+                          x1: kw.x1 - originX,
+                          y1: kw.y1 - originY,
+                        ),
+                      );
+                    }
+                  }
+                } finally {
+                  bindings.kawiFreeWords(wordsPtr);
+                }
+              }
+            } finally {
+              calloc.free(wordsPtrPtr);
+            }
+
+            final normalized = PdfHighlightMapper.normalizeWords(
+              words,
+              pageWidth: pageWidth,
+              pageHeight: pageHeight,
+            );
+            return PdfPageWordLayout(
+              pageWidth: pageWidth,
+              pageHeight: pageHeight,
+              words: List<WordBounds>.unmodifiable(words),
+              normalizedWords: normalized,
+            );
+          } finally {
+            bindings.fzDropStextPage(ctx, stextPage);
+          }
+        } finally {
+          bindings.fzDropPage(ctx, page);
+        }
+      } finally {
+        if (doc != nullptr) {
+          bindings.fzDropDocument(ctx, doc);
+        }
+        calloc.free(pathUtf8);
+      }
+    } finally {
+      bindings.dropContext(ctx);
+    }
+  }
+
   static PageContent _extractPageTextSync(String filePath, int pageIndex) {
     final bindings = MuPdfBindings.instance;
     final ctx = bindings.createContext();
@@ -477,7 +743,16 @@ class MuPdfDocumentService implements DocumentService {
             page,
             pageIndex,
           );
-          final links = _extractPageLinks(bindings, ctx, doc, page);
+          final originX = pageBounds?.originX ?? 0.0;
+          final originY = pageBounds?.originY ?? 0.0;
+          final links = _extractPageLinks(
+            bindings,
+            ctx,
+            doc,
+            page,
+            originX: originX,
+            originY: originY,
+          );
 
           final stextPage = bindings.fzNewStextPageFromPage(ctx, page, nullptr);
           if (stextPage == nullptr) {
@@ -532,10 +807,10 @@ class MuPdfDocumentService implements DocumentService {
                       words.add(
                         WordBounds(
                           word: wordText,
-                          x0: kw.x0,
-                          y0: kw.y0,
-                          x1: kw.x1,
-                          y1: kw.y1,
+                          x0: kw.x0 - originX,
+                          y0: kw.y0 - originY,
+                          x1: kw.x1 - originX,
+                          y1: kw.y1 - originY,
                         ),
                       );
                     }
@@ -584,7 +859,8 @@ class MuPdfDocumentService implements DocumentService {
     }
   }
 
-  static ({double width, double height})? _resolvePageBounds(
+  static ({double originX, double originY, double width, double height})?
+  _resolvePageBounds(
     MuPdfBindings bindings,
     Pointer<FzContext> ctx,
     Pointer<FzDocument> doc,
@@ -600,7 +876,12 @@ class MuPdfDocumentService implements DocumentService {
           final w = rectPtr.ref.x1 - rectPtr.ref.x0;
           final h = rectPtr.ref.y1 - rectPtr.ref.y0;
           if (w > 0 && h > 0) {
-            return (width: w, height: h);
+            return (
+              originX: rectPtr.ref.x0,
+              originY: rectPtr.ref.y0,
+              width: w,
+              height: h,
+            );
           }
         }
       } finally {
@@ -628,7 +909,7 @@ class MuPdfDocumentService implements DocumentService {
       final w = bindings.fzPixmapWidth(ctx, pixmap).toDouble();
       final h = bindings.fzPixmapHeight(ctx, pixmap).toDouble();
       if (w > 0 && h > 0) {
-        return (width: w, height: h);
+        return (originX: 0.0, originY: 0.0, width: w, height: h);
       }
       return null;
     } finally {
@@ -643,8 +924,10 @@ class MuPdfDocumentService implements DocumentService {
     MuPdfBindings bindings,
     Pointer<FzContext> ctx,
     Pointer<FzDocument> doc,
-    Pointer<FzPage> page,
-  ) {
+    Pointer<FzPage> page, {
+    double originX = 0.0,
+    double originY = 0.0,
+  }) {
     final extractFn = bindings.kawiExtractLinks;
     final freeFn = bindings.kawiFreeLinks;
     if (extractFn == null || freeFn == null) {
@@ -664,10 +947,10 @@ class MuPdfDocumentService implements DocumentService {
             final isExternal = kl.isExternal != 0;
             final targetPage = kl.targetPage >= 0 ? kl.targetPage : null;
             final link = PdfLink(
-              x0: kl.x0,
-              y0: kl.y0,
-              x1: kl.x1,
-              y1: kl.y1,
+              x0: kl.x0 - originX,
+              y0: kl.y0 - originY,
+              x1: kl.x1 - originX,
+              y1: kl.y1 - originY,
               isExternal: isExternal,
               targetPageIndex: isExternal ? null : targetPage,
               uri: rawUri.isNotEmpty ? rawUri : null,

@@ -1,13 +1,14 @@
 import 'dart:typed_data';
-import 'dart:ui';
 
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:kawi/features/reader/models/reader_settings.dart';
+import 'package:kawi/features/reader/models/highlight.dart';
 import 'package:kawi/features/reader/models/search_models.dart';
 import 'package:kawi/features/reader/providers/document_content_provider.dart';
 import 'package:kawi/features/reader/services/document_extractor.dart';
 import 'package:kawi/features/reader/services/pdf_highlight_mapper.dart';
 import 'package:kawi/features/reader/services/pdf_page_raster_cache.dart';
+import 'package:kawi/features/reader/services/pdf_page_word_cache.dart';
 
 void main() {
   group('PdfHighlightMapper', () {
@@ -156,33 +157,132 @@ void main() {
     });
   });
 
-  group('PdfViewMode Format Defaults & Persistence', () {
-    test('defaults PDF/XPS to originalLayout and MOBI to textReflow', () {
-      const settings = ReaderSettings();
-      expect(settings.pdfViewMode, isNull);
-      expect(
-        settings.effectivePdfViewModeFor('book.pdf'),
-        PdfViewMode.originalLayout,
+  group('PdfWordMapper', () {
+    final sampleWords = PdfHighlightMapper.normalizeWords(
+      const [
+        WordBounds(word: 'The', x0: 40, y0: 40, x1: 100, y1: 70),
+        WordBounds(word: 'quick', x0: 110, y0: 40, x1: 200, y1: 70),
+        WordBounds(word: 'brown', x0: 210, y0: 40, x1: 320, y1: 70),
+        WordBounds(word: 'fox', x0: 40, y0: 90, x1: 100, y1: 120),
+        WordBounds(word: 'jumps.', x0: 110, y0: 90, x1: 220, y1: 120),
+      ],
+      pageWidth: 400,
+      pageHeight: 500,
+    );
+
+    test('screenToNormalizedPagePoint applies inverse zoom/pan transform', () {
+      // Viewer translated by (50, 100) and scaled 2x
+      final transform = Matrix4.identity()
+        ..translateByDouble(50.0, 100.0, 0.0, 1.0)
+        ..scaleByDouble(2.0, 2.0, 1.0, 1.0);
+
+      // Local page point (200, 250) -> screen point (450, 600) -> normalized (0.5, 0.5)
+      final norm = PdfHighlightMapper.screenToNormalizedPagePoint(
+        const Offset(450, 600),
+        widgetSize: const Size(400, 500),
+        viewerTransform: transform,
       );
-      expect(
-        settings.effectivePdfViewModeFor('doc.xps'),
-        PdfViewMode.originalLayout,
+      expect(norm, isNotNull);
+      expect(norm!.dx, closeTo(0.5, 1e-6));
+      expect(norm.dy, closeTo(0.5, 1e-6));
+    });
+
+    test('hitTestWordAtNormalizedPoint hits word and ignores empty margin', () {
+      // Center of 'quick' (155/400 = 0.3875, 55/500 = 0.11)
+      final hit = PdfHighlightMapper.hitTestWordAtNormalizedPoint(
+        const Offset(0.3875, 0.11),
+        words: sampleWords,
+        widgetSize: const Size(400, 500),
       );
-      expect(
-        settings.effectivePdfViewModeFor('novel.mobi'),
-        PdfViewMode.textReflow,
+      expect(hit, 1);
+
+      // Far bottom-right empty margin
+      final miss = PdfHighlightMapper.hitTestWordAtNormalizedPoint(
+        const Offset(0.95, 0.95),
+        words: sampleWords,
+        widgetSize: const Size(400, 500),
+      );
+      expect(miss, isNull);
+    });
+
+    test('resolveNearestWordIndexForDrag and buildWordRangeSelection span lines', () {
+      // Dragging into blank space on line 2 after 'jumps.' resolves to 'jumps.' (index 4)
+      final endIdx = PdfHighlightMapper.resolveNearestWordIndexForDrag(
+        const Offset(0.85, 0.21),
+        words: sampleWords,
+      );
+      expect(endIdx, 4);
+
+      final selection = PdfHighlightMapper.buildWordRangeSelection(
+        anchorWordIndex: 1,
+        extentWordIndex: endIdx!,
+        words: sampleWords,
+      );
+      expect(selection.startWordIndex, 1);
+      expect(selection.endWordIndex, 4);
+      expect(selection.selectedText, 'quick brown fox jumps.');
+      expect(selection.normalizedRects.length, 2);
+      expect(selection.normalizedRects[0].left, closeTo(110 / 400, 1e-6));
+      expect(selection.normalizedRects[0].right, closeTo(320 / 400, 1e-6));
+      expect(selection.normalizedRects[1].left, closeTo(40 / 400, 1e-6));
+      expect(selection.normalizedRects[1].right, closeTo(220 / 400, 1e-6));
+    });
+
+    test('hitTestSavedHighlight matches persisted normalized rects', () {
+      final hl = Highlight(
+        id: 'h1',
+        documentId: 'd1',
+        startAnchor: const ReadingAnchor(
+          chapterIndex: 0,
+          paragraphIndex: 0,
+          charOffset: 0,
+        ),
+        endAnchor: const ReadingAnchor(
+          chapterIndex: 0,
+          paragraphIndex: 0,
+          charOffset: 1,
+        ),
+        highlightedText: 'The quick',
+        colorHex: '#FFD54F',
+        normalizedRects: const [Rect.fromLTRB(0.1, 0.08, 0.5, 0.14)],
+        createdAt: DateTime(2026),
       );
 
-      final overridden = settings.copyWith(pdfViewMode: PdfViewMode.textReflow);
       expect(
-        overridden.effectivePdfViewModeFor('book.pdf'),
-        PdfViewMode.textReflow,
+        PdfHighlightMapper.hitTestSavedHighlight(
+          const Offset(0.25, 0.11),
+          highlights: [hl],
+        ),
+        equals(hl),
       );
+      expect(
+        PdfHighlightMapper.hitTestSavedHighlight(
+          const Offset(0.8, 0.8),
+          highlights: [hl],
+        ),
+        isNull,
+      );
+    });
+  });
 
-      final map = overridden.toSettingsMap();
-      expect(map['reader_pdf_view_mode'], 'textReflow');
-      final restored = ReaderSettings.fromSettingsMap(map);
-      expect(restored.pdfViewMode, PdfViewMode.textReflow);
+  group('PdfPageWordCache', () {
+    test('enforces LRU capacity and evicts per document', () {
+      final cache = PdfPageWordCache(maxEntries: 2);
+      cache.put('/a.pdf', 0, PdfPageWordLayout.empty);
+      cache.put('/a.pdf', 1, PdfPageWordLayout.empty);
+      expect(cache.length, 2);
+
+      // Touch page 0 so page 1 is LRU
+      expect(cache.get('/a.pdf', 0), isNotNull);
+
+      cache.put('/b.pdf', 0, PdfPageWordLayout.empty);
+      expect(cache.get('/a.pdf', 1), isNull);
+      expect(cache.get('/a.pdf', 0), isNotNull);
+      expect(cache.get('/b.pdf', 0), isNotNull);
+
+      cache.evictForDocument('/a.pdf');
+      expect(cache.get('/a.pdf', 0), isNull);
+      expect(cache.get('/b.pdf', 0), isNotNull);
     });
   });
 }

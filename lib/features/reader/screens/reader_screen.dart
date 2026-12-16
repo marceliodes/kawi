@@ -26,12 +26,14 @@ import '../providers/bookmarks_provider.dart';
 import '../providers/reader_settings_provider.dart';
 import '../services/chapter_paginator.dart';
 import '../services/document_extractor.dart';
+import '../services/mupdf_document_service.dart';
 import '../services/pdf_page_raster_cache.dart';
+import '../services/pdf_page_word_cache.dart';
+import '../../../shared/widgets/keyboard_shortcuts_dialog.dart';
+import '../../../shared/widgets/settings_modal.dart';
 import '../widgets/reader_canvas.dart';
+import '../widgets/reader_navigation_drawer.dart';
 import '../widgets/reader_search_hud.dart';
-import '../widgets/reader_settings_modal.dart';
-import '../widgets/toc_drawer.dart';
-import '../widgets/typography_settings_sheet.dart';
 import '../widgets/tts_control_bar.dart';
 import '../providers/search_provider.dart';
 import '../../tts/providers/tts_provider.dart';
@@ -154,7 +156,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   List<PageChunk> _currentChapterPages = const [];
   double _currentScrollOffset = 0.0;
   String? _currentChapterTitle;
-  bool _isRestoring = false;
+  bool _isRestoring = true;
+  bool _hasLoadedInitialProgress = false;
+  ReadingAnchor? _lastKnownAnchor;
   bool _isUserDesyncedFromTts = false;
   int? _speakingChapterIndex;
   int? _speakingPageIndexInChapter;
@@ -195,7 +199,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
     if (_isReflowable) {
       Future.microtask(() {
-        if (mounted) {
+        if (mounted && !_hasLoadedInitialProgress) {
           ref.read(activeReadingAnchorProvider.notifier).clearAnchor();
         }
       });
@@ -275,11 +279,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     try {
       final db = ref.read(databaseProvider);
 
-      // Update lastReadAt for the document
-      await db.insertOrUpdateDocument(
-        widget.document
-            .toCompanion(true)
-            .copyWith(lastReadAt: Value(DateTime.now())),
+      // Update lastReadAt for the document without blocking initial position restore
+      unawaited(
+        db
+            .insertOrUpdateDocument(
+              widget.document
+                  .toCompanion(true)
+                  .copyWith(lastReadAt: Value(DateTime.now())),
+            )
+            .catchError((_) {}),
       );
 
       // If an active background TTS session is already running for this document,
@@ -290,18 +298,21 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           (activeTts.isPlaying || activeTts.isPaused)) {
         final maxIdx = _effectivePageCount > 0 ? _effectivePageCount - 1 : 0;
         final syncedChapter = activeSession.activeChapterIndex.clamp(0, maxIdx);
+        final syncedAnchor = activeTts.currentSentenceStartAnchor;
         _isRestoring = true;
+        _hasLoadedInitialProgress = true;
+        _lastKnownAnchor = syncedAnchor;
         setState(() {
           _currentPageIndex = syncedChapter;
           _currentChapterIndex = syncedChapter;
           _currentPageIndexInChapter = 0;
           _currentScrollOffset = 0.0;
+          _continuousInitialNodesChapter = syncedChapter;
           _isTtsBarVisible = true;
           _isUserDesyncedFromTts = false;
         });
         _activeChapterIndexNotifier.value = syncedChapter;
         _resolveChapterTitle(syncedChapter);
-        final syncedAnchor = activeTts.currentSentenceStartAnchor;
         if (_isReflowable && syncedAnchor != null) {
           ref
               .read(activeReadingAnchorProvider.notifier)
@@ -328,29 +339,52 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       // Retrieve saved progress
       final progress = await db.getProgressForDocument(widget.document.id);
       if (progress != null && mounted) {
+        final maxIdx = _effectivePageCount > 0 ? _effectivePageCount - 1 : 0;
+        final restoredChapter = progress.lastReadPageIndex.clamp(0, maxIdx);
+        final restoredPageInChapter = progress.lastReadSentenceIndex < 0
+            ? 0
+            : progress.lastReadSentenceIndex;
+
+        ReadingAnchor? restoredAnchor;
+        if (_isReflowable) {
+          if (progress.anchorParagraphIndex != null) {
+            restoredAnchor = ReadingAnchor(
+              chapterIndex: restoredChapter,
+              paragraphIndex: progress.anchorParagraphIndex!,
+              charOffset: progress.anchorCharOffset ?? 0,
+            );
+          } else if (restoredPageInChapter == 0) {
+            restoredAnchor = ReadingAnchor(
+              chapterIndex: restoredChapter,
+              paragraphIndex: 0,
+              charOffset: 0,
+            );
+          }
+        }
+
         _isRestoring = true;
+        _hasLoadedInitialProgress = true;
+        _lastKnownAnchor = restoredAnchor;
         setState(() {
-          _currentPageIndex = progress.lastReadPageIndex.clamp(
-            0,
-            _effectivePageCount > 0 ? _effectivePageCount - 1 : 0,
-          );
-          _currentChapterIndex = _currentPageIndex;
-          _currentPageIndexInChapter = progress.lastReadSentenceIndex;
+          _currentPageIndex = restoredChapter;
+          _currentChapterIndex = restoredChapter;
+          _currentPageIndexInChapter = restoredPageInChapter;
           _currentScrollOffset = progress.lastReadScrollOffset;
           _currentChapterTitle = progress.currentChapter;
+          _continuousInitialNodesChapter = restoredChapter;
         });
         _activeChapterIndexNotifier.value = _currentChapterIndex;
         _chapterTitleNotifier.value = progress.currentChapter;
 
         _resolveChapterTitle(_currentChapterIndex);
 
-        if (_isReflowable) {
+        if (_isReflowable && restoredAnchor != null) {
           ref
               .read(activeReadingAnchorProvider.notifier)
               .updateAnchor(
-                chapterIndex: _currentChapterIndex,
-                paragraphIndex: 0,
-                charOffset: 0,
+                chapterIndex: restoredAnchor.chapterIndex,
+                paragraphIndex: restoredAnchor.paragraphIndex,
+                charOffset: restoredAnchor.charOffset,
               );
         }
 
@@ -358,18 +392,18 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
           final settings = ref.read(readerSettingsProvider);
-          if (settings.isPaginated) {
-            if (_isReflowable) {
-              _canvasKey.currentState?.jumpToPageInChapter(
-                _currentPageIndexInChapter,
-              );
-            } else if (_pageController.hasClients &&
+          if (_isReflowable) {
+            _canvasKey.currentState?.restoreReadingPosition(
+              anchor: restoredAnchor,
+              fallbackPageIndexInChapter: restoredPageInChapter,
+            );
+          } else if (settings.isPaginated) {
+            if (_pageController.hasClients &&
                 _pageController.positions.length == 1 &&
                 _currentPageIndex > 0) {
               _pageController.jumpToPage(_currentPageIndex);
             }
           } else if (_currentPageIndex > 0) {
-            _continuousInitialNodesChapter = _currentPageIndex;
             _canvasKey.currentState?.scrollToPage(_currentPageIndex);
           }
           WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -377,7 +411,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           });
         });
       } else if (mounted) {
+        _hasLoadedInitialProgress = true;
+        _isRestoring = false;
         if (_isReflowable) {
+          const initialAnchor = ReadingAnchor(
+            chapterIndex: 0,
+            paragraphIndex: 0,
+            charOffset: 0,
+          );
+          _lastKnownAnchor = initialAnchor;
           ref
               .read(activeReadingAnchorProvider.notifier)
               .updateAnchor(chapterIndex: 0, paragraphIndex: 0, charOffset: 0);
@@ -385,7 +427,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         _resolveChapterTitle(0);
       }
     } catch (_) {
-      // Ignored: fallback to initial page
+      _hasLoadedInitialProgress = true;
+      _isRestoring = false;
     }
   }
 
@@ -453,6 +496,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     _ttsBarCollapseTrigger.dispose();
     _searchNotifier.clearSearch();
     PdfPageRasterCache.instance.evictForDocument(widget.document.filePath);
+    PdfPageWordCache.instance.evictForDocument(widget.document.filePath);
+    MuPdfDocumentService.evictLayoutCacheForDocument(widget.document.filePath);
+    DocumentExtractor.evictDocumentContentCache(widget.document.filePath);
     super.dispose();
   }
 
@@ -602,18 +648,55 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     } catch (_) {}
   }
 
+  ReadingAnchor? _captureLiveAnchor() {
+    if (!_isReflowable) return null;
+    if (mounted) {
+      try {
+        final isPaginated = ref.read(readerSettingsProvider).isPaginated;
+        if (!isPaginated) {
+          final liveContinuous = _canvasKey.currentState
+              ?.computeLeadingContinuousAnchor();
+          if (liveContinuous != null) {
+            _lastKnownAnchor = liveContinuous;
+            return liveContinuous;
+          }
+        }
+        final providerAnchor = ref.read(activeReadingAnchorProvider);
+        if (providerAnchor != null) {
+          _lastKnownAnchor = providerAnchor;
+          return providerAnchor;
+        }
+      } catch (_) {
+        // Safe fallback during dispose() when ref.read may be unavailable.
+      }
+    }
+    return _lastKnownAnchor;
+  }
+
   Future<void> _flushSaveProgress({
     int? pageIndex,
     double? offset,
     int? pageIndexInChapter,
+    ReadingAnchor? anchor,
   }) async {
     _progressSaveDebounce?.cancel();
     _progressSaveDebounce = null;
+    if (!_hasLoadedInitialProgress) return;
     try {
       final db = _db;
-      final resolvedPageIndex = pageIndex ?? _currentPageIndex;
-      final resolvedSentenceIndex =
+      final effectiveAnchor = anchor ?? _captureLiveAnchor();
+      final resolvedPageIndex =
+          pageIndex ??
+          (_isReflowable && effectiveAnchor != null
+              ? effectiveAnchor.chapterIndex
+              : _currentPageIndex);
+      final rawSentenceIndex =
           pageIndexInChapter ?? _currentPageIndexInChapter;
+      final resolvedSentenceIndex = rawSentenceIndex < 0
+          ? (_currentChapterPages.isNotEmpty
+                ? _currentChapterPages.length - 1
+                : 0)
+          : rawSentenceIndex;
       final resolvedOffset = offset ?? _currentScrollOffset;
 
       await db.updateProgress(
@@ -622,6 +705,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           lastReadPageIndex: Value(resolvedPageIndex),
           lastReadSentenceIndex: Value(resolvedSentenceIndex),
           lastReadScrollOffset: Value(resolvedOffset),
+          anchorParagraphIndex: Value(effectiveAnchor?.paragraphIndex),
+          anchorCharOffset: Value(effectiveAnchor?.charOffset),
           currentChapter: Value(_currentChapterTitle),
           updatedAt: DateTime.now(),
         ),
@@ -635,13 +720,16 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     int pageIndex,
     double offset, {
     int? pageIndexInChapter,
+    ReadingAnchor? anchor,
   }) {
+    if (!_hasLoadedInitialProgress) return;
     _progressSaveDebounce?.cancel();
     _progressSaveDebounce = Timer(const Duration(milliseconds: 500), () {
       _flushSaveProgress(
         pageIndex: pageIndex,
         offset: offset,
         pageIndexInChapter: pageIndexInChapter,
+        anchor: anchor,
       );
     });
   }
@@ -990,12 +1078,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     SettingsTab initialTab = SettingsTab.display,
   ]) async {
     _canvasKey.currentState?.clearAllSelections();
-    await ReaderSettingsModal.show(
+    await SettingsModal.show(
       context,
       initialTab: initialTab,
       onToggleTts: _toggleTtsPlayback,
       showTextAlignment: _isReflowable,
-      showPdfViewMode: !_isReflowable && _isTextSearchable,
       activeFilePath: widget.document.filePath,
     );
     if (!mounted) return;
@@ -1053,6 +1140,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           }
           return;
         }
+        if (!mounted) return;
 
         String textToRead = '';
 
@@ -1571,7 +1659,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   Widget build(BuildContext context) {
     final theme = ReaderTheme.of(context);
     final settings = ref.watch(readerSettingsProvider);
-    final isTtsPlaying = ref.watch(ttsProvider.select((s) => s.isPlaying));
+    final isTtsPlaying = ref.watch(ttsStateProvider.select((s) => s.isPlaying));
     final isReflowable = _isReflowable;
 
     // Keep mounted reader viewport synced when the headless TTS session
@@ -1598,6 +1686,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
               duration: const Duration(seconds: 6),
             ),
           );
+      }
+    });
+
+    ref.listen<ReadingAnchor?>(activeReadingAnchorProvider, (previous, next) {
+      if (!_isReflowable || next == null) return;
+      if (!_hasLoadedInitialProgress || _isRestoring) return;
+      _lastKnownAnchor = next;
+      if (!ref.read(readerSettingsProvider).isPaginated && next != previous) {
+        _debounceSaveProgress(next.chapterIndex, 0.0, anchor: next);
       }
     });
 
@@ -1764,12 +1861,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         actions: actions,
         child: Focus(
           autofocus: true,
+          onKeyEvent: (_, event) =>
+              handleKeyboardShortcutsTrigger(context, event),
           child: Scaffold(
             key: _scaffoldKey,
             backgroundColor: isReflowable
                 ? theme.bgCanvas
                 : theme.pdfViewportBackdrop,
-            drawer: TocDrawer(
+            drawer: ReaderNavigationDrawer(
               documentId: widget.document.id,
               filePath: widget.document.filePath,
               documentTitle: widget.document.title,
@@ -1983,9 +2082,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                           child: AnimatedOpacity(
                             duration: const Duration(milliseconds: 200),
                             opacity: _isChromeVisible ? 1.0 : 0.0,
-                            child: isMobile
-                                ? _buildMobileTopBar(theme)
-                                : _buildTopAppBar(theme, isTtsPlaying),
+                            child: RepaintBoundary(
+                              child: isMobile
+                                  ? _buildMobileTopBar(theme)
+                                  : _buildTopAppBar(theme, isTtsPlaying),
+                            ),
                           ),
                         ),
                       ),
@@ -2008,7 +2109,12 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                             child: AnimatedOpacity(
                               duration: const Duration(milliseconds: 200),
                               opacity: _isChromeVisible ? 1.0 : 0.0,
-                              child: _buildMobileBottomBar(theme, isTtsPlaying),
+                              child: RepaintBoundary(
+                                child: _buildMobileBottomBar(
+                                  theme,
+                                  isTtsPlaying,
+                                ),
+                              ),
                             ),
                           ),
                         ),
@@ -2083,14 +2189,16 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                         left: 0,
                         right: 0,
                         child: Center(
-                          child: TtsControlBar(
-                            onPlay: _startTts,
-                            collapseTrigger: _ttsBarCollapseTrigger,
-                            isReflowable: isReflowable,
-                            documentId: widget.document.id,
-                            onClose: () {
-                              setState(() => _isTtsBarVisible = false);
-                            },
+                          child: RepaintBoundary(
+                            child: TtsControlBar(
+                              onPlay: _startTts,
+                              collapseTrigger: _ttsBarCollapseTrigger,
+                              isReflowable: isReflowable,
+                              documentId: widget.document.id,
+                              onClose: () {
+                                setState(() => _isTtsBarVisible = false);
+                              },
+                            ),
                           ),
                         ),
                       ),
@@ -2105,25 +2213,27 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                             (_isChromeVisible ? 64 : 16),
                         left: isMobile ? Spacing.md : null,
                         right: isMobile ? Spacing.md : 24,
-                        child: ReaderSearchHud(
-                          onClose: () {
-                            setState(() {
-                              _isSearchHudVisible = false;
-                            });
-                            ref
-                                .read(searchControllerProvider.notifier)
-                                .clearSearch();
-                            _canvasKey.currentState?.requestFocus();
-                          },
-                          onNavigateToMatch: (match) {
-                            _navigateToAnchor(match.startAnchor);
-                          },
-                          onOpenAllResults: () {
-                            setState(() {
-                              _isSearchHudVisible = false;
-                            });
-                            _openNavigationDrawer(autoFocusSearch: true);
-                          },
+                        child: RepaintBoundary(
+                          child: ReaderSearchHud(
+                            onClose: () {
+                              setState(() {
+                                _isSearchHudVisible = false;
+                              });
+                              ref
+                                  .read(searchControllerProvider.notifier)
+                                  .clearSearch();
+                              _canvasKey.currentState?.requestFocus();
+                            },
+                            onNavigateToMatch: (match) {
+                              _navigateToAnchor(match.startAnchor);
+                            },
+                            onOpenAllResults: () {
+                              setState(() {
+                                _isSearchHudVisible = false;
+                              });
+                              _openNavigationDrawer(autoFocusSearch: true);
+                            },
+                          ),
                         ),
                       ),
                   ],
@@ -2440,7 +2550,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         final bookmarksAsync = ref.watch(
           bookmarksStreamProvider(widget.document.id),
         );
-        final settings = ref.watch(readerSettingsProvider);
+        final isPaginated = ref.watch(
+          readerSettingsProvider.select((s) => s.isPaginated),
+        );
         final activeAnchor = ref.watch(activeReadingAnchorProvider);
         final activeBookmark = findBookmarkForActivePage(
           bookmarks: bookmarksAsync.value ?? const [],
@@ -2452,7 +2564,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
               ? _currentChapterPages[_currentPageIndexInChapter]
               : null,
           activeAnchor: activeAnchor,
-          isPaginated: settings.isPaginated,
+          isPaginated: isPaginated,
           isEpub: _isReflowable,
         );
         final isBookmarked = activeBookmark != null;
@@ -2474,6 +2586,3 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     );
   }
 }
-
-/// Alias for [ReaderScreen] to support both naming conventions.
-typedef DocumentViewerScreen = ReaderScreen;

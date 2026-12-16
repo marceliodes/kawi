@@ -162,7 +162,11 @@ class VoiceManagerScreen extends ConsumerWidget {
                         ),
 
                       // Section: Kokoro Neural Engine
-                      _buildSectionHeader('Neural Engine (Kokoro)', theme),
+                      _buildSectionHeader(
+                        'Neural Engine (Kokoro)',
+                        theme,
+                        subtitle: TtsEngineType.kokoro.resourceHint,
+                      ),
                       const SizedBox(height: Spacing.xs),
                       _buildKokoroEngineCard(
                         context: context,
@@ -177,6 +181,7 @@ class VoiceManagerScreen extends ConsumerWidget {
                       _buildSectionHeader(
                         'Piper Models (${voiceState.piperVoices.length})',
                         theme,
+                        subtitle: TtsEngineType.piper.resourceHint,
                       ),
                       const SizedBox(height: Spacing.xs),
                       ...voiceState.piperVoices.map(
@@ -200,16 +205,35 @@ class VoiceManagerScreen extends ConsumerWidget {
     );
   }
 
-  Widget _buildSectionHeader(String title, ReaderThemeData theme) {
+  Widget _buildSectionHeader(
+    String title,
+    ReaderThemeData theme, {
+    String? subtitle,
+  }) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: Spacing.xs, vertical: 4),
-      child: Text(
-        title.toUpperCase(),
-        style: AppTypography.micro.copyWith(
-          color: theme.textMuted,
-          letterSpacing: 0.8,
-          fontWeight: FontWeight.w600,
-        ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title.toUpperCase(),
+            style: AppTypography.micro.copyWith(
+              color: theme.textMuted,
+              letterSpacing: 0.8,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          if (subtitle != null) ...[
+            const SizedBox(height: 2),
+            Text(
+              subtitle,
+              style: AppTypography.micro.copyWith(
+                color: theme.textMuted,
+                fontSize: 12,
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }

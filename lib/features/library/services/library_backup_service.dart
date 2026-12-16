@@ -24,8 +24,11 @@ class LibraryBackupService {
     return 'kawi-backup-$year-$month-$day.json';
   }
 
+  static const Set<String> deprecatedSettingKeys = {'reader_pdf_view_mode'};
+
   static bool isPortableSettingKey(String key) =>
-      key.startsWith('reader_') || key.startsWith('library_');
+      !deprecatedSettingKeys.contains(key) &&
+      (key.startsWith('reader_') || key.startsWith('library_'));
 
   static String _metadataSignature({
     required String title,
@@ -102,6 +105,8 @@ class LibraryBackupService {
           lastPage: prog?.lastReadPageIndex ?? 0,
           lastSentenceIndex: prog?.lastReadSentenceIndex ?? 0,
           lastScrollOffset: prog?.lastReadScrollOffset ?? 0.0,
+          anchorParagraphIndex: prog?.anchorParagraphIndex,
+          anchorCharOffset: prog?.anchorCharOffset,
           currentChapter: prog?.currentChapter,
           progress: _computeProgress(doc, prog),
           isCompleted: doc.isCompleted,
@@ -141,6 +146,7 @@ class LibraryBackupService {
             highlightedText: h.highlightedText,
             colorHex: h.colorHex,
             note: h.note,
+            rectsJson: h.rectsJson,
             createdAt: h.createdAt,
           ),
         )
@@ -388,6 +394,8 @@ class LibraryBackupService {
               lastReadPageIndex: Value(prog.lastPage),
               lastReadSentenceIndex: Value(prog.lastSentenceIndex),
               lastReadScrollOffset: Value(prog.lastScrollOffset),
+              anchorParagraphIndex: Value(prog.anchorParagraphIndex),
+              anchorCharOffset: Value(prog.anchorCharOffset),
               currentChapter: Value(prog.currentChapter),
               updatedAt: Value(prog.updatedAt),
             ),
@@ -528,6 +536,7 @@ class LibraryBackupService {
             highlightedText: hl.highlightedText,
             colorHex: hl.colorHex,
             note: Value(hl.note),
+            rectsJson: Value(hl.rectsJson),
             createdAt: hl.createdAt,
           ),
         );
@@ -694,6 +703,14 @@ class LibraryBackupService {
             'readingProgress.lastScrollOffset',
           ) ??
           0.0,
+      anchorParagraphIndex: _optionalInt(
+        map['anchorParagraphIndex'],
+        'readingProgress.anchorParagraphIndex',
+      ),
+      anchorCharOffset: _optionalInt(
+        map['anchorCharOffset'],
+        'readingProgress.anchorCharOffset',
+      ),
       currentChapter: _optionalString(
         map['currentChapter'],
         'readingProgress.currentChapter',
@@ -768,6 +785,7 @@ class LibraryBackupService {
       ),
       colorHex: _requireNonEmptyString(map['colorHex'], 'highlights.colorHex'),
       note: _optionalString(map['note'], 'highlights.note'),
+      rectsJson: _optionalString(map['rectsJson'], 'highlights.rectsJson'),
       createdAt: _requireDateTime(map['createdAt'], 'highlights.createdAt'),
     );
   }

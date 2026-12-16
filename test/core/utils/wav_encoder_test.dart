@@ -42,13 +42,70 @@ void main() {
       expect(byteData.getInt16(52, Endian.little), inInclusiveRange(-16385, -16380));
     });
 
-    test('clamps out-of-range float values safely', () {
-      final samples = [2.5, -3.0];
+    test('clamps out-of-range float values and NaN safely', () {
+      final samples = [2.5, -3.0, double.nan];
       final wav = encodeWav(samples: samples, sampleRate: 24000);
 
       final byteData = ByteData.sublistView(wav);
       expect(byteData.getInt16(44, Endian.little), equals(32767));
       expect(byteData.getInt16(46, Endian.little), equals(-32768));
+      expect(byteData.getInt16(48, Endian.little), equals(0));
+    });
+
+    test('produces byte-exact RIFF/WAVE output matching reference ByteData encoder', () {
+      final samples = Float32List.fromList([
+        0.0,
+        1.0,
+        -1.0,
+        0.12345,
+        -0.6789,
+        0.99999,
+        -0.99999,
+        1.75,
+        -2.25,
+      ]);
+      final wav = encodeWav(
+        samples: samples,
+        sampleRate: 24000,
+        numChannels: 2,
+      );
+
+      final subchunk2Size = samples.length * 2;
+      final expected = ByteData(44 + subchunk2Size)
+        ..setUint8(0, 0x52)
+        ..setUint8(1, 0x49)
+        ..setUint8(2, 0x46)
+        ..setUint8(3, 0x46)
+        ..setUint32(4, 36 + subchunk2Size, Endian.little)
+        ..setUint8(8, 0x57)
+        ..setUint8(9, 0x41)
+        ..setUint8(10, 0x56)
+        ..setUint8(11, 0x45)
+        ..setUint8(12, 0x66)
+        ..setUint8(13, 0x6D)
+        ..setUint8(14, 0x74)
+        ..setUint8(15, 0x20)
+        ..setUint32(16, 16, Endian.little)
+        ..setUint16(20, 1, Endian.little)
+        ..setUint16(22, 2, Endian.little)
+        ..setUint32(24, 24000, Endian.little)
+        ..setUint32(28, 24000 * 2 * 2, Endian.little)
+        ..setUint16(32, 4, Endian.little)
+        ..setUint16(34, 16, Endian.little)
+        ..setUint8(36, 0x64)
+        ..setUint8(37, 0x61)
+        ..setUint8(38, 0x74)
+        ..setUint8(39, 0x61)
+        ..setUint32(40, subchunk2Size, Endian.little);
+      for (var i = 0; i < samples.length; i++) {
+        final s = samples[i].clamp(-1.0, 1.0);
+        final pcm16 = s < 0
+            ? (s * 32768.0).round().clamp(-32768, 32767)
+            : (s * 32767.0).round().clamp(-32768, 32767);
+        expected.setInt16(44 + i * 2, pcm16, Endian.little);
+      }
+
+      expect(wav, equals(expected.buffer.asUint8List()));
     });
   });
 }
