@@ -9,203 +9,223 @@
 
   <p>
     <a href="https://kawi.marcelio.web.id">Website</a> •
-    <a href="#features">Features</a> •
-    <a href="#platform-support">Platform Support</a> •
-    <a href="#building-from-source">Build from Source</a> •
+    <a href="#install-kawi">Install</a> •
+    <a href="#build-from-source">Build from Source</a> •
+    <a href="docs/ARCHITECTURE.md">Architecture</a> •
+    <a href="CONTRIBUTING.md">Contributing</a> •
     <a href="LICENSE">GNU AGPLv3</a>
   </p>
 </div>
 
 ---
 
-Kawi is a distraction-free, cross-platform document reader designed for quiet focus. Everything runs locally on your machine—zero cloud accounts, zero telemetry, and decoupled reading and audio playback so you can browse, highlight, or turn pages without interrupting speech.
+Kawi is a distraction-free, cross-platform document reader built for quiet focus. Everything runs locally on your device—no cloud accounts, no background telemetry, and decoupled reading and audio playback so you can browse, highlight, or turn pages without interrupting speech.
 
-## Features
+Visit [kawi.marcelio.web.id](https://kawi.marcelio.web.id) for release downloads, FAQs, and project updates.
 
-- **Clean, Distraction-Free Reading:** Crisp typography and smooth paginated or continuous-scroll layouts for both EPUB and PDF books, keeping your exact reading place when you resize the window or adjust layout settings.
-- **Offline Neural Text-to-Speech:** Natural-sounding voices (Piper & Kokoro) that read aloud completely offline with live sentence highlighting, adjustable speed and pitch, *"Play from here"* text selection, and an auto-collapsing control bar.
-- **Personal Library & Reading Tracking:** Organize books into custom shelves, import via drag-and-drop or file picker, track reading progress across sessions, and search text and metadata in seconds.
-- **Highlights, Notes & Bookmarks:** Mark passages in multiple colors, attach notes, save bookmarks, and export annotations directly to Markdown (ready for Obsidian, Logseq, and Notion).
-- **Reading Customization:** Adjust curated themes (Paper, Cupertino Light/Dark, Gruvbox Light/Dark, OLED Black), bundled fonts (Literata, Inter, Atkinson Hyperlegible), line spacing, and margins to fit your eyes.
+## Key features
 
-## Platform Support
+- **EPUB and PDF reading:** Read EPUB books in paginated or continuous-scroll layouts with sub-chapter reading position persistence, and read PDFs in Original Layout with smooth zoom, panning, text selection, and highlighting.
+- **Offline neural Text-to-Speech (TTS):** Listen to your books completely offline with Kokoro and Piper neural voices, live sentence highlighting, adjustable speech rate and pitch, *Play from here* selection, and an auto-collapsing control bar.
+- **Personal library and annotations:** Organize books into custom collections, import via drag-and-drop or file picker, highlight passages with notes, add bookmarks, export annotations to Markdown, and back up or restore your library as JSON.
+- **Desktop keyboard shortcuts:** Navigate pages, search, control TTS, and zoom PDFs from the keyboard. Press `?` anywhere in the desktop app—or open **Settings → About → Keyboard Shortcuts**—to view the full cheat sheet.
+- **Offline-first privacy:** Kawi never phones home in the background. You can check for new releases manually on demand from **Settings → About → Check for Updates**.
+- **Customizable reading environment:** Choose from six themes (Paper, Cupertino Light/Dark, Gruvbox Light/Dark, OLED Black), three bundled typefaces (Literata, Inter, Atkinson Hyperlegible), and fine-grained typography controls.
 
-| Platform | Status | Notes |
-|---|---|---|
-| **Linux (x64)** | Active (Primary) | CI-built `libmupdf.so` (or built locally via `bash tools/build_mupdf.sh`), vendored `piper_tts`, and shared ONNX Runtime `1.18.1`. Distributed as `.tar.gz` and `.AppImage`. |
-| **Android (ARM64)** | Active | `arm64-v8a` release `.apk` with CI-built `libmupdf.so`, `MediaSessionCompat` foreground audio service, and lock-screen controls. |
-| **Windows (x64)** | Active | CI-built `mupdf.dll` and portable `.zip` release; Inno Setup `.exe` installer deferred. |
-| **macOS (Universal)** | Deferred | Runner, `flutter_onnxruntime`, and FFI loader scaffolding present; CI builds and `.dmg` packaging deferred post-v0.9.0. |
+## Install Kawi
 
-## Installation
+Download the latest release files from [GitHub Releases](https://github.com/marceliodes/kawi/releases) or [kawi.marcelio.web.id](https://kawi.marcelio.web.id).
+
+### Linux (AppImage)
+
+1. Download `kawi-1.0.0-linux-x64.AppImage`.
+2. Make the AppImage executable and launch it:
+
+   ```bash
+   chmod +x kawi-1.0.0-linux-x64.AppImage
+   ./kawi-1.0.0-linux-x64.AppImage
+   ```
 
 ### Linux (`.tar.gz`)
 
-Extract the release archive and run the bundled installer script to install Kawi into `/opt/kawi`, symlink `/usr/local/bin/kawi`, and register the desktop entry and icon:
+1. Download `kawi-1.0.0-linux-x64.tar.gz`.
+2. Extract the archive and run the bundled installer script to install Kawi to `/opt/kawi`, symlink `/usr/local/bin/kawi`, and register the desktop entry and icon:
 
-```bash
-tar -xzf kawi-<version>-linux-x64.tar.gz
-cd kawi-<version>-linux-x64
-./install.sh
-```
+   ```bash
+   tar -xzf kawi-1.0.0-linux-x64.tar.gz
+   cd kawi-1.0.0-linux-x64
+   ./install.sh
+   ```
 
-To uninstall later:
+3. To uninstall Kawi later, run:
 
-```bash
-/opt/kawi/install.sh --uninstall
-```
+   ```bash
+   /opt/kawi/install.sh --uninstall
+   ```
 
-If you prefer a portable extract into a custom directory without the top-level `kawi-<version>-linux-x64/` folder:
+If you prefer a portable installation in your home directory instead of `/opt/kawi`:
 
 ```bash
 mkdir -p ~/.local/opt/kawi
-tar -xzf kawi-<version>-linux-x64.tar.gz --strip-components=1 -C ~/.local/opt/kawi
+tar -xzf kawi-1.0.0-linux-x64.tar.gz --strip-components=1 -C ~/.local/opt/kawi
 ~/.local/opt/kawi/kawi
 ```
 
-## Building from Source
+### Windows (x64)
 
-### Linux
-
-#### 1. System Dependencies
-
-Install the Flutter SDK (Dart `^3.13.4`; tested with Flutter `3.50.1`), C/C++ build tools, GTK/audio dependencies, `espeak-ng`, and `xdg-utils`:
-
-**Debian / Ubuntu:**
-```bash
-sudo apt-get update
-sudo apt-get install -y \
-  clang cmake ninja-build pkg-config \
-  libgtk-3-dev liblzma-dev libsqlite3-dev \
-  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
-  espeak-ng xdg-utils autoconf automake libtool
-```
-
-**Arch Linux:**
-```bash
-sudo pacman -S --needed \
-  gcc cmake ninja pkgconf \
-  gtk3 sqlite gst-plugins-base gstreamer \
-  espeak-ng xdg-utils autoconf automake libtool
-```
-
-#### 2. Shared ONNX Runtime (1.18.1)
-
-Both `plugins/flutter_onnxruntime` and `plugins/piper_tts` share **ONNX Runtime 1.18.1** (`libonnxruntime.so.1.18.1`). Because the vendored binary directory is gitignored, download and extract Microsoft's Linux x64 release into `plugins/flutter_onnxruntime/linux/onnxruntime/`:
-
-```bash
-mkdir -p plugins/flutter_onnxruntime/linux/onnxruntime
-curl -fsSL -o /tmp/onnxruntime-linux-x64-1.18.1.tgz \
-  https://github.com/microsoft/onnxruntime/releases/download/v1.18.1/onnxruntime-linux-x64-1.18.1.tgz
-tar -xzf /tmp/onnxruntime-linux-x64-1.18.1.tgz --strip-components=1 \
-  -C plugins/flutter_onnxruntime/linux/onnxruntime
-rm /tmp/onnxruntime-linux-x64-1.18.1.tgz
-```
-
-> **Note:** `plugins/piper_tts` will also fall back to a system-installed `onnxruntime` package if present, though using the vendored `1.18.1` archive above ensures version parity with Kokoro and Piper.
-
-#### 3. Build Native MuPDF Library
-
-Run the Linux MuPDF build script once after cloning to compile `native/prebuilt/linux/x64/libmupdf.so` (and update headers under `native/include/`):
-
-```bash
-bash tools/build_mupdf.sh
-```
-
-#### 4. Build, Test & Run
-
-```bash
-# Install Dart/Flutter dependencies
-flutter pub get
-
-# Static analysis & test suite
-flutter analyze
-flutter test
-
-# Run in debug/profile mode
-flutter run -d linux
-
-# Build standalone release bundle
-flutter build linux --release
-```
-
-The standalone release bundle is output to `build/linux/x64/release/bundle/`.
-
-#### 5. Optional: Desktop Entry & Icons (Linux)
-
-Desktop integration assets live in `linux/packaging/`:
-
-```bash
-install -Dm644 linux/packaging/id.web.marcelio.kawi.desktop \
-  ~/.local/share/applications/id.web.marcelio.kawi.desktop
-for size in 64 128 256 512; do
-  install -Dm644 "linux/packaging/icons/id.web.marcelio.kawi-${size}.png" \
-    ~/.local/share/icons/hicolor/${size}x${size}/apps/id.web.marcelio.kawi.png
-done
-install -Dm644 linux/packaging/icons/kawi-icon.svg \
-  ~/.local/share/icons/hicolor/scalable/apps/id.web.marcelio.kawi.svg
-```
-
-*(Ensure `kawi` from `build/linux/x64/release/bundle/kawi` is on your `PATH`, or update `Exec=` in the installed `.desktop` file to point to the bundle executable.)*
-
-### Windows
-
-#### 1. Prerequisites
-
-- **Visual Studio 2022 or 2026** with the **Desktop development with C++** workload (MSVC x64 toolset)
-- **Git** and **CMake** (included with Visual Studio or installed separately)
-- **Flutter SDK** (`stable` channel, Dart `^3.13.4`; tested with Flutter `3.50.1`)
-
-#### 2. Prebuilt MuPDF Library
-
-From an **x64 Native Tools Command Prompt** (or a PowerShell session initialized with MSVC x64 tools), run the Windows MuPDF build script to compile `native/prebuilt/windows/x64/mupdf.dll`:
-
-```powershell
-./scripts/build_mupdf_windows.ps1
-```
-
-*(Alternatively, place your prebuilt `mupdf.dll` in `native/prebuilt/windows/x64/mupdf.dll` and matching headers under `native/include/mupdf/`.)*
-
-#### 3. Build the Executable
-
-```powershell
-flutter pub get
-flutter build windows --release
-```
-
-#### 4. Running & Portable Packaging
-
-The release executable is output to:
-
-```text
-build\windows\x64\runner\Release\kawi.exe
-```
-
-For portable use or distribution, ensure the required runtime DLLs (`mupdf.dll`, `onnxruntime.dll`, `piper.dll`, `espeak-ng.dll`, plus the MSVC runtime DLLs if targeting machines without Visual Studio) and the `share\espeak-ng-data` directory are located in the same folder as `kawi.exe`.
+1. Download `kawi-1.0.0-windows-x64.zip`.
+2. Extract the archive to a folder of your choice (for example, `C:\Users\<you>\Apps\Kawi`).
+3. Keep all bundled `.dll` files and the `share\espeak-ng-data` directory in the same folder as `kawi.exe`.
+4. Double-click `kawi.exe` to launch Kawi.
 
 ### Android (ARM64)
 
-#### 1. Prerequisites
+1. Download `kawi-1.0.0-android-arm64.apk` on your Android device.
+2. Open the APK file and allow installation from your browser or file manager if prompted.
+3. Tap **Install**, then open Kawi.
 
-- **Java 17**, **Android SDK**, and **Android NDK** (e.g., `ndk;27.0.12077973` with `ANDROID_NDK_HOME` exported)
-- **Flutter SDK** (`stable` channel)
+> **Upgrading from Android `v0.9.x`?** Kawi `v1.0.0` switches from debug signing to a dedicated release keystore, so Android cannot install `v1.0.0` directly over `v0.9.x`. Before upgrading, export a JSON backup (**Settings → Data → Export Backup**), uninstall `v0.9.x`, install `v1.0.0`, and import your backup (**Settings → Data → Import Backup**).
 
-#### 2. Build Native MuPDF & Release APK
+## Build from source
+
+Kawi is tested with **Flutter `3.50.1`** (`stable` channel, Dart `^3.13.4`).
+
+### Linux (x64)
+
+#### Prerequisites
+
+- **Flutter SDK** (`stable`, Dart `^3.13.4`)
+- **C/C++ toolchains & build tools:** `gcc`, `g++`, `clang`, `cmake` (≥ 3.13), `ninja-build`, `pkg-config`, `autoconf`, `automake`, `libtool`, `curl`, `unzip`
+- **GTK, SQLite, GStreamer & TTS runtime dev libraries:** `libgtk-3-dev`, `liblzma-dev`, `libsqlite3-dev`, `libgstreamer1.0-dev`, `libgstreamer-plugins-base1.0-dev`, `espeak-ng`, `xdg-utils`
+
+Install system packages on **Debian / Ubuntu**:
 
 ```bash
-# Cross-compile libmupdf.so for arm64-v8a
-./scripts/build_mupdf_android.sh
-
-# Build the release APK
-flutter pub get
-flutter build apk --release --target-platform android-arm64
+sudo apt-get update
+sudo apt-get install -y \
+  gcc g++ clang cmake ninja-build pkg-config \
+  libgtk-3-dev liblzma-dev libsqlite3-dev \
+  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+  espeak-ng xdg-utils autoconf automake libtool curl unzip
 ```
 
-The compiled APK is output to `build/app/outputs/flutter-apk/app-release.apk`.
+Install system packages on **Arch Linux**:
 
-## License & Credits
+```bash
+sudo pacman -S --needed \
+  gcc clang cmake ninja pkgconf \
+  gtk3 sqlite gst-plugins-base gstreamer \
+  espeak-ng xdg-utils autoconf automake libtool curl unzip
+```
 
-- **License:** [GNU Affero General Public License v3.0 (GNU AGPLv3)](LICENSE)
-- **Credits:** [Third-Party Attributions](CREDITS.md)
-- **Website:** [https://kawi.marcelio.web.id](https://kawi.marcelio.web.id)
-- **Author:** Marcelio D. Adivio
+#### Build steps
+
+1. Clone the repository and enter the project directory:
+
+   ```bash
+   git clone https://github.com/marceliodes/kawi.git
+   cd kawi
+   ```
+
+2. Download and extract **ONNX Runtime 1.18.1** (shared by `flutter_onnxruntime` and `piper_tts`):
+
+   ```bash
+   mkdir -p plugins/flutter_onnxruntime/linux/onnxruntime
+   curl -fsSL -o /tmp/onnxruntime-linux-x64-1.18.1.tgz \
+     https://github.com/microsoft/onnxruntime/releases/download/v1.18.1/onnxruntime-linux-x64-1.18.1.tgz
+   tar -xzf /tmp/onnxruntime-linux-x64-1.18.1.tgz --strip-components=1 \
+     -C plugins/flutter_onnxruntime/linux/onnxruntime
+   rm /tmp/onnxruntime-linux-x64-1.18.1.tgz
+   ```
+
+3. Compile the native MuPDF shared library (`native/prebuilt/linux/x64/libmupdf.so`):
+
+   ```bash
+   bash tools/build_mupdf.sh
+   ```
+
+4. Fetch Dart dependencies, run tests, and build the Linux release bundle:
+
+   ```bash
+   flutter pub get
+   flutter analyze --no-pub --no-fatal-infos
+   flutter test
+   flutter build linux --release
+   ```
+
+The standalone bundle is written to `build/linux/x64/release/bundle/`.
+
+### Windows (x64)
+
+#### Prerequisites
+
+- **Flutter SDK** (`stable`, Dart `^3.13.4`)
+- **Visual Studio 2022 or 2026** with the **Desktop development with C++** workload (MSVC x64 toolset)
+- **Git** and **CMake** (≥ 3.14; included with Visual Studio or installed separately)
+
+#### Build steps
+
+1. Open an **x64 Native Tools Command Prompt** (or a PowerShell session initialized with MSVC x64 tools) and clone the repository:
+
+   ```powershell
+   git clone https://github.com/marceliodes/kawi.git
+   cd kawi
+   ```
+
+2. Build the native MuPDF DLL (`native\prebuilt\windows\x64\mupdf.dll`):
+
+   ```powershell
+   ./scripts/build_mupdf_windows.ps1
+   ```
+
+3. Fetch Dart dependencies and build the Windows release executable:
+
+   ```powershell
+   flutter pub get
+   flutter build windows --release
+   ```
+
+The release bundle is written to `build\windows\x64\runner\Release\kawi.exe`. For portable distribution, keep `mupdf.dll`, `onnxruntime.dll`, `piper.dll`, `espeak-ng.dll`, the MSVC runtime DLLs, and `share\espeak-ng-data` alongside `kawi.exe`.
+
+### Android (ARM64)
+
+#### Prerequisites
+
+- **Flutter SDK** (`stable`, Dart `^3.13.4`)
+- **Java 17** (Eclipse Temurin recommended)
+- **Android SDK** and **Android NDK** (`ndk;27.0.12077973`) with `ANDROID_HOME` and `ANDROID_NDK_HOME` exported
+
+#### Build steps
+
+1. Clone the repository and enter the project directory:
+
+   ```bash
+   git clone https://github.com/marceliodes/kawi.git
+   cd kawi
+   ```
+
+2. Cross-compile `libmupdf.so` for `arm64-v8a`:
+
+   ```bash
+   ./scripts/build_mupdf_android.sh
+   ```
+
+3. Fetch Dart dependencies and build the ARM64 release APK:
+
+   ```bash
+   flutter pub get
+   flutter build apk --release --target-platform android-arm64
+   ```
+
+The compiled APK is written to `build/app/outputs/flutter-apk/app-release.apk`.
+
+## Contributing and documentation
+
+- **Contributing guide:** See [CONTRIBUTING.md](CONTRIBUTING.md) for the branch workflow, code checks, and pull request guidelines.
+- **Architecture overview:** See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for a one-page map of the codebase and native integrations.
+- **Release history:** See [CHANGELOG.md](CHANGELOG.md).
+- **Third-party attributions:** See [CREDITS.md](CREDITS.md).
+
+## License
+
+Kawi is free software licensed under the [GNU Affero General Public License v3.0 (GNU AGPLv3)](LICENSE).

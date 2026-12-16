@@ -53,7 +53,6 @@ own_docs/
 # Test documents
 test_assets/
 
-docs
 *_plan.md
 
 # Vendored ONNX Runtime binaries
