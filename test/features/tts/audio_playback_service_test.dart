@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -67,6 +68,9 @@ class FakeAudioPlayer extends Fake implements AudioPlayer {
   bool isPlaying = false;
   bool isPaused = false;
   int playCount = 0;
+  int stopCount = 0;
+  int releaseCount = 0;
+  Completer<void>? playGate;
   final StreamController<void> _completeController =
       StreamController<void>.broadcast();
   final StreamController<Duration> _positionController =
@@ -94,6 +98,10 @@ class FakeAudioPlayer extends Fake implements AudioPlayer {
     if (source is DeviceFileSource) {
       playedDeviceFileSource = source;
     }
+    final gate = playGate;
+    if (gate != null) {
+      await gate.future;
+    }
     isPlaying = true;
     isPaused = false;
     playCount++;
@@ -113,6 +121,14 @@ class FakeAudioPlayer extends Fake implements AudioPlayer {
 
   @override
   Future<void> stop() async {
+    stopCount++;
+    isPlaying = false;
+    isPaused = false;
+  }
+
+  @override
+  Future<void> release() async {
+    releaseCount++;
     isPlaying = false;
     isPaused = false;
   }
@@ -683,6 +699,202 @@ void main() {
     test('createPlatformMediaSessionBridge returns NoopMediaSessionBridge in tests', () {
       final bridge = createPlatformMediaSessionBridge();
       expect(bridge, isA<NoopMediaSessionBridge>());
+    });
+
+    test('encodeWav and appendSilenceToWav pad silence and scan subchunks dynamically', () {
+      final base = encodeWav(samples: [0.5, -0.5, 0.25, -0.25], sampleRate: 24000);
+      final encodedWithSilence = encodeWav(
+        samples: [0.5, -0.5, 0.25, -0.25],
+        sampleRate: 24000,
+        trailingSilenceMs: 150,
+      );
+      final expectedSilenceBytes = 3600 * 2; // 24000 * 0.15s * 2 bytes/sample
+      expect(encodedWithSilence.length, equals(base.length + expectedSilenceBytes));
+
+      final encodedView = ByteData.sublistView(encodedWithSilence);
+      expect(encodedView.getUint32(4, Endian.little), equals(encodedWithSilence.length - 8));
+      expect(encodedView.getUint32(40, Endian.little), equals(8 + expectedSilenceBytes));
+      for (var i = base.length; i < encodedWithSilence.length; i++) {
+        expect(encodedWithSilence[i], equals(0));
+      }
+
+      // Construct a WAV with a JUNK chunk before 'data' and a trailing 'NOTE' chunk after 'data'.
+      final junkChunk = Uint8List.fromList([
+        0x4A, 0x55, 0x4E, 0x4B, // 'JUNK'
+        0x04, 0x00, 0x00, 0x00, // size = 4
+        0xAA, 0xBB, 0xCC, 0xDD,
+      ]);
+      final trailingChunk = Uint8List.fromList([
+        0x4E, 0x4F, 0x54, 0x45, // 'NOTE'
+        0x02, 0x00, 0x00, 0x00, // size = 2
+        0x55, 0x66,
+      ]);
+      final customWav = BytesBuilder(copy: false)
+        ..add(base.sublist(0, 36)) // RIFF + WAVE + fmt
+        ..add(junkChunk)
+        ..add(base.sublist(36)) // data chunk
+        ..add(trailingChunk);
+      final customBytes = customWav.toBytes();
+      ByteData.sublistView(customBytes)
+          .setUint32(4, customBytes.length - 8, Endian.little);
+
+      final paddedCustom = appendSilenceToWav(
+        customBytes,
+        trailingSilenceMs: 150,
+      );
+      expect(paddedCustom.length, equals(customBytes.length + expectedSilenceBytes));
+      final customView = ByteData.sublistView(paddedCustom);
+      expect(customView.getUint32(4, Endian.little), equals(paddedCustom.length - 8));
+      // 'data' chunk size sits at 36 + junkChunk.length + 4 = 52
+      expect(customView.getUint32(52, Endian.little), equals(8 + expectedSilenceBytes));
+      // Trailing 'NOTE' chunk preserved intact at the end
+      expect(
+        paddedCustom.sublist(paddedCustom.length - trailingChunk.length),
+        equals(trailingChunk),
+      );
+      // Silence bytes immediately before trailing chunk are all zero
+      final silenceStart = paddedCustom.length - trailingChunk.length - expectedSilenceBytes;
+      for (var i = silenceStart; i < silenceStart + expectedSilenceBytes; i++) {
+        expect(paddedCustom[i], equals(0));
+      }
+
+      expect(estimateWavDurationMs(paddedCustom), equals(150));
+    });
+
+    test('uses unique per-sentence temp filenames beyond 4 slots', () async {
+      final wav = encodeWav(samples: [0.0, 0.1, -0.1], sampleRate: 24000);
+      final seenPaths = <String>[];
+
+      for (var i = 0; i <= 5; i++) {
+        await service.playWavBytes(
+          wav,
+          sentenceIndex: i,
+          durationMs: 200,
+          sentenceText: 'Sentence $i.',
+        );
+        final path = fakePlayer.playedDeviceFileSource?.path;
+        expect(path, isNotNull);
+        expect(path, contains('kawi_tts_temp_$i.wav'));
+        seenPaths.add(path!);
+      }
+
+      expect(seenPaths.toSet().length, equals(6));
+    });
+
+    test('duplicate or pre-ready onPlayerComplete cannot double-advance', () async {
+      const mockVoice = TtsVoiceModel(
+        id: 'test-mock-voice',
+        name: 'Mock Test Voice',
+        engineType: TtsEngineType.mock,
+        isInstalled: true,
+      );
+      service.setActiveVoice(mockVoice);
+      service.loadText('One. Two. Three.');
+      await waitForState(service, (s) => s.totalSentences == 3);
+
+      service.play();
+      await waitUntil(
+        () =>
+            service.currentState.currentSentenceIndex == 0 &&
+            fakePlayer.isPlaying &&
+            service.hasPrebufferedAudio,
+      );
+
+      // Gate sentence 1's play() so it stays in-flight when a stale completion arrives.
+      final gate = Completer<void>();
+      fakePlayer.playGate = gate;
+
+      // Double-fire completion for sentence 0.
+      fakePlayer.triggerComplete();
+      fakePlayer.triggerComplete();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      // Release sentence 1's play() gate and verify we land on sentence 1, NOT sentence 2.
+      gate.complete();
+      fakePlayer.playGate = null;
+      await waitUntil(
+        () =>
+            service.currentState.currentSentenceIndex == 1 &&
+            fakePlayer.isPlaying,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(service.currentState.currentSentenceIndex, equals(1));
+    });
+
+    test('completion watchdog resets audio handle and advances when onPlayerComplete never fires', () async {
+      final watchdogPlayer = FakeAudioPlayer();
+      final watchdogService = AudioPlaybackService(
+        audioPlayer: watchdogPlayer,
+        completionWatchdogGrace: const Duration(milliseconds: 60),
+      );
+      await watchdogService.initialize();
+      addTearDown(watchdogService.dispose);
+
+      const mockVoice = TtsVoiceModel(
+        id: 'test-mock-voice',
+        name: 'Mock Test Voice',
+        engineType: TtsEngineType.mock,
+        isInstalled: true,
+      );
+      watchdogService.setActiveVoice(mockVoice);
+      watchdogService.loadText('First sentence. Second sentence.');
+      await waitForState(watchdogService, (s) => s.totalSentences == 2);
+
+      watchdogService.play();
+      await waitUntil(
+        () =>
+            watchdogService.currentState.currentSentenceIndex == 0 &&
+            watchdogPlayer.isPlaying &&
+            watchdogService.hasPrebufferedAudio,
+      );
+
+      // Do NOT call triggerComplete(); watchdog must fire, stop+release, and advance.
+      await waitUntil(
+        () =>
+            watchdogService.currentState.currentSentenceIndex == 1 &&
+            watchdogPlayer.releaseCount >= 1,
+        timeout: const Duration(seconds: 3),
+      );
+      expect(watchdogPlayer.stopCount, greaterThanOrEqualTo(1));
+      expect(watchdogPlayer.releaseCount, greaterThanOrEqualTo(1));
+    });
+
+    test('completion watchdog pauses while paused and does not advance', () async {
+      final watchdogPlayer = FakeAudioPlayer();
+      final watchdogService = AudioPlaybackService(
+        audioPlayer: watchdogPlayer,
+        completionWatchdogGrace: const Duration(milliseconds: 80),
+      );
+      await watchdogService.initialize();
+      addTearDown(watchdogService.dispose);
+
+      const mockVoice = TtsVoiceModel(
+        id: 'test-mock-voice',
+        name: 'Mock Test Voice',
+        engineType: TtsEngineType.mock,
+        isInstalled: true,
+      );
+      watchdogService.setActiveVoice(mockVoice);
+      watchdogService.loadText('First sentence. Second sentence.');
+      await waitForState(watchdogService, (s) => s.totalSentences == 2);
+
+      watchdogService.play();
+      await waitUntil(
+        () =>
+            watchdogService.currentState.currentSentenceIndex == 0 &&
+            watchdogPlayer.isPlaying,
+      );
+
+      watchdogService.pause();
+      await waitForState(watchdogService, (s) => s.isPaused);
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+
+      expect(watchdogService.currentState.currentSentenceIndex, equals(0));
+      expect(watchdogService.currentState.isPaused, isTrue);
+
+      // Calling setActiveVoice with the identical voice must NOT bump generation or drop prebuffer.
+      watchdogService.setActiveVoice(mockVoice);
+      expect(watchdogService.hasPrebufferedAudio, isTrue);
     });
   });
 }
