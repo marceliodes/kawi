@@ -173,9 +173,14 @@ class TtsTextNormalizer {
     return result;
   }
 
-  /// Checks if a string contains any alphanumeric character ([a-zA-Z0-9]).
+  static final RegExp _unicodeAlphanumericRegex = RegExp(
+    r'[\p{L}\p{N}]',
+    unicode: true,
+  );
+
+  /// Checks if a string contains any Unicode letter or number character.
   static bool hasAlphanumeric(String text) {
-    return RegExp(r'[a-zA-Z0-9]').hasMatch(text);
+    return _unicodeAlphanumericRegex.hasMatch(text);
   }
 
   /// Normalizes whitespace in an individual sentence or chunk:
@@ -246,7 +251,7 @@ class TtsTextNormalizer {
     return text
         .split(sentenceRegex)
         .map((s) => s.replaceFirst(RegExp(r'''^[”’»\)\]]+\s*'''), '').trim())
-        .where((s) => s.isNotEmpty && RegExp(r'[a-zA-Z0-9]').hasMatch(s))
+        .where((s) => s.isNotEmpty && hasAlphanumeric(s))
         .toList();
   }
 

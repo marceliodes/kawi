@@ -10,6 +10,7 @@ import '../../../core/utils/logger.dart';
 import '../../reader/models/document_models.dart';
 import '../../reader/providers/document_content_provider.dart';
 import '../../reader/services/document_extractor.dart';
+import '../../reader/services/pdf_text_sanitizer.dart';
 import '../../reader/services/reading_progress_calculator.dart';
 import '../models/tts_models.dart';
 import '../services/audio_playback_service.dart';
@@ -305,15 +306,19 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
     }
   }
 
+  static const int maxConsecutiveUnreadableUnits = 15;
+
   Future<void> _advanceFromChapter(int completedChapter, int generation) async {
     final doc = state.activeDocument;
     if (doc == null || generation != _sessionGeneration) return;
 
     _isAdvancingChapter = true;
+    var consecutiveSkipped = 0;
     try {
       var candidate = completedChapter + 1;
       while (candidate < state.totalChapters &&
-          generation == _sessionGeneration) {
+          generation == _sessionGeneration &&
+          ref.mounted) {
         final started = await _extractAndSpeakChapter(
           document: doc,
           chapterIndex: candidate,
@@ -322,10 +327,17 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
         if (started) {
           return;
         }
+        consecutiveSkipped++;
+        if (consecutiveSkipped >= maxConsecutiveUnreadableUnits) {
+          AppLogger.w(
+            '[TtsSessionNotifier] Stopped after $consecutiveSkipped consecutive unreadable/empty pages/chapters starting after $completedChapter.',
+          );
+          break;
+        }
         candidate++;
       }
 
-      if (generation == _sessionGeneration) {
+      if (generation == _sessionGeneration && ref.mounted) {
         await stopSession();
       }
     } finally {
@@ -419,6 +431,20 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
       );
       textToRead = textToRead.replaceAll(RegExp(r'<[^>]*>'), '');
       textToRead = textToRead.replaceAll(RegExp(r'\[\s*\]'), '').trim();
+
+      final sanitization = PdfTextSanitizer.sanitizeForTts(textToRead);
+      if (sanitization.isEntirelyUnreadable) {
+        AppLogger.w(
+          '[TtsSessionNotifier] Skipping corrupted/unreadable PDF page $chapterIndex.',
+        );
+        return false;
+      }
+      if (sanitization.hadGarbledContent) {
+        AppLogger.w(
+          '[TtsSessionNotifier] Skipped ${sanitization.skippedSegmentCount} corrupted segment(s) on PDF page $chapterIndex.',
+        );
+      }
+      textToRead = sanitization.sanitizedText;
 
       if (fromSentence != null && fromSentence.trim().isNotEmpty) {
         final needle = fromSentence.replaceAll(RegExp(r'\s+'), ' ').trim();

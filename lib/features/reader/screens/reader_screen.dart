@@ -29,6 +29,7 @@ import '../services/document_extractor.dart';
 import '../services/mupdf_document_service.dart';
 import '../services/pdf_page_raster_cache.dart';
 import '../services/pdf_page_word_cache.dart';
+import '../services/pdf_text_sanitizer.dart';
 import '../services/reading_progress_calculator.dart';
 import '../../../shared/widgets/keyboard_shortcuts_dialog.dart';
 import '../../../shared/widgets/settings_modal.dart';
@@ -1671,6 +1672,21 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       textToRead = textToRead.replaceAll(RegExp(r'\[\s*\]'), '');
       textToRead = textToRead.trim();
 
+      final sanitization = PdfTextSanitizer.sanitizeForTts(textToRead);
+      if (sanitization.isEntirelyUnreadable) {
+        AppLogger.w(
+          '[ReaderScreen] PDF page $_currentPageIndex text layer is corrupted/unreadable; skipping TTS.',
+        );
+        _showUnreadablePdfTtsNotice();
+        return;
+      }
+      if (sanitization.hadGarbledContent) {
+        AppLogger.w(
+          '[ReaderScreen] Skipped ${sanitization.skippedSegmentCount} corrupted segment(s) on PDF page $_currentPageIndex.',
+        );
+      }
+      textToRead = sanitization.sanitizedText;
+
       if (textToRead.isEmpty || !TtsTextNormalizer.hasAlphanumeric(textToRead)) {
         _showNoExtractableTtsTextNotice();
         return;
@@ -1702,6 +1718,20 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         );
       }
     }
+  }
+
+  void _showUnreadablePdfTtsNotice() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text(
+            'This PDF page has an unreadable or corrupted text encoding and cannot be read aloud.',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
   }
 
   void _showNoExtractableTtsTextNotice() {
