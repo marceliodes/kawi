@@ -106,6 +106,7 @@ class AudioPlaybackService {
   bool _pausedAtSentenceBoundary = false;
   int? _activePlayingIndex;
   int _awaitingSentenceIndex = 0;
+  bool _awaitingIndexPinned = false;
   int _activePlayToken = 0;
   int? _armedPlayToken;
   static final Future<void> _completedFuture = Future<void>.value();
@@ -380,6 +381,7 @@ class AudioPlaybackService {
         stateNotifier.value = stateNotifier.value.copyWith(
           errorMessage: message.errorMessage,
           playbackState: TtsPlaybackState.stopped,
+          isLoadingAudio: false,
         );
       }
     });
@@ -405,11 +407,12 @@ class AudioPlaybackService {
         activeVoice: workerState.activeVoice,
         clearActiveVoice: workerState.activeVoice == null,
         hasInstalledModels: workerState.hasInstalledModels,
+        isLoadingAudio: _isWaitingForAudio,
         errorMessage: workerState.errorMessage,
       );
       return;
     }
-    stateNotifier.value = workerState;
+    stateNotifier.value = workerState.copyWith(isLoadingAudio: false);
   }
 
   Future<Directory> _getTempRootDir() {
@@ -605,6 +608,7 @@ class AudioPlaybackService {
     _isAudioPlaying = false;
     _isWaitingForAudio = false;
     _activePlayingIndex = null;
+    _awaitingIndexPinned = false;
     _ensuredGeneration = null;
     _ensuredGenerationDirFuture = null;
     _prebufferedQueue.clear();
@@ -712,6 +716,7 @@ class AudioPlaybackService {
     _isWaitingForAudio = false;
     _activePlayingIndex = chunk.sentenceIndex;
     _awaitingSentenceIndex = chunk.sentenceIndex + 1;
+    _awaitingIndexPinned = false;
 
     // Synchronously update TtsState to match this exact sentence chunk
     final s = currentState;
@@ -748,6 +753,9 @@ class AudioPlaybackService {
 
       _isAudioPlaying = true;
       _armedPlayToken = token;
+      if (currentState.isLoadingAudio) {
+        stateNotifier.value = currentState.copyWith(isLoadingAudio: false);
+      }
       _armCompletionWatchdog(token, gen, effectiveDurationMs);
     } catch (e, st) {
       AppLogger.e('[AudioPlaybackService] AudioPlayer.play: $e', e, st);
@@ -759,6 +767,7 @@ class AudioPlaybackService {
         stateNotifier.value = stateNotifier.value.copyWith(
           errorMessage: 'Audio playback failed: $e',
           playbackState: TtsPlaybackState.stopped,
+          isLoadingAudio: false,
         );
         stop();
       }
@@ -846,6 +855,7 @@ class AudioPlaybackService {
       _isWaitingForAudio = false;
       stateNotifier.value = currentState.copyWith(
         playbackState: TtsPlaybackState.completed,
+        isLoadingAudio: false,
       );
       _sendCommand(
         UtteranceCompletedCommand(
@@ -884,6 +894,9 @@ class AudioPlaybackService {
       _activePlayingIndex = null;
       _isWaitingForAudio = true;
       _awaitingSentenceIndex = nextIndex;
+      if (!currentState.isLoadingAudio) {
+        stateNotifier.value = currentState.copyWith(isLoadingAudio: true);
+      }
       _sendCommand(
         UtteranceCompletedCommand(
           nextIndex: nextIndex,
@@ -911,6 +924,7 @@ class AudioPlaybackService {
     final s = currentState;
     stateNotifier.value = s.copyWith(
       playbackState: TtsPlaybackState.paused,
+      isLoadingAudio: false,
       currentSentenceIndex: clampedIndex,
       currentSentenceText:
           (cachedNext != null && cachedNext.sentenceText.isNotEmpty)
@@ -943,11 +957,19 @@ class AudioPlaybackService {
     AppLogger.d(
       '>>> [Kawi TTS] setActiveVoice called (voice: ${voice?.name}, engine: ${voice?.engineType}, installed: ${voice?.isInstalled}, initImmediately: $initializeImmediately) <<<',
     );
+    final wasPlaying = currentState.isPlaying || _isAudioPlaying;
     _activeVoice = voice;
     _bumpGenerationAndCleanupTempFiles();
+    final waitForVoiceSwitch = wasPlaying && voice != null;
+    if (waitForVoiceSwitch) {
+      _isWaitingForAudio = true;
+      _awaitingSentenceIndex = currentState.currentSentenceIndex;
+      _enqueuePlayerOpSafe(() => _audioPlayer.stop());
+    }
     stateNotifier.value = stateNotifier.value.copyWith(
       activeVoice: voice,
       hasInstalledModels: voice != null,
+      isLoadingAudio: waitForVoiceSwitch,
     );
 
     _sendCommand(
@@ -966,6 +988,7 @@ class AudioPlaybackService {
     _pausedAtSentenceBoundary = false;
     _bumpGenerationAndCleanupTempFiles();
     _awaitingSentenceIndex = startSentenceIndex;
+    _awaitingIndexPinned = true;
     final normalized = TtsTextNormalizer.normalizeParagraphWhitespace(text);
     AppLogger.d(
       '[Kawi TTS] loadText called with ${normalized.length} chars (startSentenceIndex: $startSentenceIndex)',
@@ -985,6 +1008,7 @@ class AudioPlaybackService {
     _pausedAtSentenceBoundary = false;
     _bumpGenerationAndCleanupTempFiles();
     _awaitingSentenceIndex = startSentenceIndex;
+    _awaitingIndexPinned = true;
     AppLogger.d(
       '[Kawi TTS] loadChunks called with ${chunks.length} chunks (startSentenceIndex: $startSentenceIndex)',
     );
@@ -1022,6 +1046,7 @@ class AudioPlaybackService {
       stateNotifier.value = stateNotifier.value.copyWith(
         errorMessage: 'No TTS engine downloaded.',
         playbackState: TtsPlaybackState.stopped,
+        isLoadingAudio: false,
       );
       return;
     }
@@ -1037,6 +1062,7 @@ class AudioPlaybackService {
         _awaitingSentenceIndex = currentState.currentSentenceIndex;
         stateNotifier.value = currentState.copyWith(
           playbackState: TtsPlaybackState.playing,
+          isLoadingAudio: true,
         );
       } else {
         _isAudioPlaying = true;
@@ -1044,6 +1070,7 @@ class AudioPlaybackService {
         _armedPlayToken = resumeToken;
         stateNotifier.value = currentState.copyWith(
           playbackState: TtsPlaybackState.playing,
+          isLoadingAudio: false,
         );
         _armCompletionWatchdog(
           resumeToken,
@@ -1055,7 +1082,12 @@ class AudioPlaybackService {
     } else if (!_isAudioPlaying) {
       _pausedAtSentenceBoundary = false;
       _isWaitingForAudio = true;
-      _awaitingSentenceIndex = currentState.currentSentenceIndex;
+      if (!_awaitingIndexPinned) {
+        _awaitingSentenceIndex = currentState.currentSentenceIndex;
+      }
+      if (!currentState.isLoadingAudio) {
+        stateNotifier.value = currentState.copyWith(isLoadingAudio: true);
+      }
     }
 
     _sendCommand(PlayCommand(generation: _playbackGeneration));
@@ -1070,6 +1102,9 @@ class AudioPlaybackService {
     _isAudioPlaying = false;
     _isWaitingForAudio = false;
     _armedPlayToken = null;
+    if (currentState.isLoadingAudio) {
+      stateNotifier.value = currentState.copyWith(isLoadingAudio: false);
+    }
     _enqueuePlayerOpSafe(() => _audioPlayer.pause());
     _sendCommand(PauseCommand(generation: _playbackGeneration));
   }
@@ -1082,6 +1117,9 @@ class AudioPlaybackService {
     unawaited(_mediaSessionBridge.releaseAudioSession());
     _bumpGenerationAndCleanupTempFiles();
     _awaitingSentenceIndex = 0;
+    if (currentState.isLoadingAudio) {
+      stateNotifier.value = currentState.copyWith(isLoadingAudio: false);
+    }
     _enqueuePlayerOpSafe(() => _audioPlayer.stop());
     _sendCommand(StopCommand(generation: _playbackGeneration));
   }
@@ -1098,6 +1136,9 @@ class AudioPlaybackService {
     _awaitingSentenceIndex = target;
     if (currentState.isPlaying) {
       _isWaitingForAudio = true;
+      if (!currentState.isLoadingAudio) {
+        stateNotifier.value = currentState.copyWith(isLoadingAudio: true);
+      }
     }
     _enqueuePlayerOpSafe(() => _audioPlayer.stop());
     _sendCommand(NextSentenceCommand(generation: _playbackGeneration));
@@ -1115,6 +1156,9 @@ class AudioPlaybackService {
     _awaitingSentenceIndex = target;
     if (currentState.isPlaying) {
       _isWaitingForAudio = true;
+      if (!currentState.isLoadingAudio) {
+        stateNotifier.value = currentState.copyWith(isLoadingAudio: true);
+      }
     }
     _enqueuePlayerOpSafe(() => _audioPlayer.stop());
     _sendCommand(PreviousSentenceCommand(generation: _playbackGeneration));
@@ -1128,6 +1172,9 @@ class AudioPlaybackService {
     _awaitingSentenceIndex = sentenceIndex;
     if (currentState.isPlaying) {
       _isWaitingForAudio = true;
+      if (!currentState.isLoadingAudio) {
+        stateNotifier.value = currentState.copyWith(isLoadingAudio: true);
+      }
     }
     _enqueuePlayerOpSafe(() => _audioPlayer.stop());
     _sendCommand(

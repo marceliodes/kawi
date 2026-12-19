@@ -11,6 +11,7 @@ import 'package:kawi/features/tts/models/tts_models.dart';
 import 'package:kawi/features/tts/providers/tts_provider.dart';
 import 'package:kawi/features/tts/providers/tts_sleep_timer_provider.dart';
 import 'package:kawi/features/tts/providers/voice_manager_provider.dart';
+import 'package:kawi/shared/widgets/orbiting_border_spinner.dart';
 
 class MockTtsNotifier extends TtsStateNotifier {
   MockTtsNotifier(this._initial);
@@ -58,6 +59,10 @@ class MockTtsNotifier extends TtsStateNotifier {
   void setRate(double rate) {
     rateSet = rate;
     state = state.copyWith(speechRate: rate);
+  }
+
+  void setLoadingAudio(bool value) {
+    state = state.copyWith(isLoadingAudio: value);
   }
 }
 
@@ -683,6 +688,180 @@ void main() {
           expect(find.text('End of Ch.'), findsOneWidget);
           expect(tester.takeException(), isNull);
         }
+      },
+    );
+
+    testWidgets(
+      'OrbitingBorderSpinner hides fast loads (<150ms), fades in on slow loads, and disposes cleanly',
+      (tester) async {
+        final mockNotifier = MockTtsNotifier(
+          const TtsState(
+            playbackState: TtsPlaybackState.stopped,
+            totalSentences: 5,
+            isLoadingAudio: false,
+          ),
+        );
+        var closed = false;
+
+        double readSpinnerOpacity() {
+          final paint = tester.widget<CustomPaint>(
+            find.byKey(const ValueKey('orbiting_border_spinner_paint')),
+          );
+          final painter = paint.painter! as OrbitingBorderPainter;
+          return painter.opacity.value;
+        }
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              ttsStateProvider.overrideWith(() => mockNotifier),
+              hasInstalledTtsModelsProvider.overrideWithValue(true),
+            ],
+            child: ReaderTheme(
+              data: ReaderThemeTokens.fromPreset(ReaderThemePreset.paper),
+              child: MaterialApp(
+                home: Scaffold(
+                  body: Center(
+                    child: TtsControlBar(onClose: () => closed = true),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        expect(readSpinnerOpacity(), equals(0.0));
+
+        // Fast load (<150ms): spinner must NEVER become visible.
+        mockNotifier.setLoadingAudio(true);
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(readSpinnerOpacity(), equals(0.0));
+        mockNotifier.setLoadingAudio(false);
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(readSpinnerOpacity(), equals(0.0));
+
+        // Slow load (>150ms): fades in smoothly and keeps Stop & Close clickable.
+        mockNotifier.setLoadingAudio(true);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 150));
+        await tester.pump(const Duration(milliseconds: 160));
+        expect(readSpinnerOpacity(), closeTo(1.0, 0.01));
+
+        // Stop button stays enabled while loading even when playbackState == stopped.
+        await tester.tap(find.byTooltip('Stop'));
+        await tester.pump();
+        expect(mockNotifier.stopCalled, isTrue);
+
+        // Close button stays clickable while loading.
+        await tester.tap(find.byTooltip('Close TTS Bar'));
+        await tester.pump();
+        expect(closed, isTrue);
+
+        // Clearing isLoadingAudio fades back out cleanly over 200ms.
+        mockNotifier.setLoadingAudio(false);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 220));
+        expect(readSpinnerOpacity(), equals(0.0));
+      },
+    );
+
+    testWidgets(
+      'OrbitingBorderSpinner arms delay timer in initState when mounted already loading and adapts to collapse',
+      (tester) async {
+        final collapseTrigger = ValueNotifier<int>(0);
+        addTearDown(collapseTrigger.dispose);
+
+        final mockNotifier = MockTtsNotifier(
+          const TtsState(
+            playbackState: TtsPlaybackState.playing,
+            currentSentenceIndex: 0,
+            totalSentences: 5,
+            isLoadingAudio: true,
+          ),
+        );
+
+        double readSpinnerOpacity() {
+          final paint = tester.widget<CustomPaint>(
+            find.byKey(const ValueKey('orbiting_border_spinner_paint')),
+          );
+          final painter = paint.painter! as OrbitingBorderPainter;
+          return painter.opacity.value;
+        }
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              ttsStateProvider.overrideWith(() => mockNotifier),
+              hasInstalledTtsModelsProvider.overrideWithValue(true),
+            ],
+            child: ReaderTheme(
+              data: ReaderThemeTokens.fromPreset(ReaderThemePreset.paper),
+              child: MaterialApp(
+                home: Scaffold(
+                  body: Center(
+                    child: TtsControlBar(
+                      onClose: () {},
+                      collapseTrigger: collapseTrigger,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        // Hidden immediately at t=0 during the 150ms grace delay.
+        expect(readSpinnerOpacity(), equals(0.0));
+
+        // Appears after 150ms delay + 150ms fade-in.
+        await tester.pump(const Duration(milliseconds: 160));
+        await tester.pump(const Duration(milliseconds: 160));
+        expect(readSpinnerOpacity(), closeTo(1.0, 0.01));
+
+        // Verify OrbitingBorderSpinner hugs the AnimatedContainer directly.
+        final spinnerSize = tester.getSize(find.byType(OrbitingBorderSpinner));
+        final pillSize = tester.getSize(find.byType(AnimatedContainer));
+        expect(spinnerSize, equals(pillSize));
+
+        // Collapse to mini capsule while loading — spinner adapts seamlessly.
+        collapseTrigger.value++;
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pump(const Duration(milliseconds: 50));
+        final collapsedSpinnerSize = tester.getSize(
+          find.byType(OrbitingBorderSpinner),
+        );
+        final collapsedPillSize = tester.getSize(find.byType(AnimatedContainer));
+        expect(collapsedSpinnerSize, equals(collapsedPillSize));
+        expect(collapsedPillSize.height, equals(36.0));
+        expect(tester.takeException(), isNull);
+
+        // Unmount while actively animating — must dispose with no timer/ticker leaks.
+        await tester.pumpWidget(const SizedBox.shrink());
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'OrbitingBorderSpinner unmounting during 150ms grace timer cancels timer cleanly',
+      (tester) async {
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: OrbitingBorderSpinner(
+                isLoading: true,
+                borderRadius: 24,
+                color: Colors.blue,
+                child: SizedBox(width: 200, height: 48),
+              ),
+            ),
+          ),
+        );
+
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(tester.takeException(), isNull);
       },
     );
   });

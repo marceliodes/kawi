@@ -264,7 +264,11 @@ class TtsIsolateWorker {
     _emitState();
 
     if (initializeImmediately || _state.isPlaying) {
+      final configGen = _playbackGeneration;
       await _initializeEngineBridge(voice);
+      if (_state.isPlaying && _playbackGeneration == configGen) {
+        await _play();
+      }
     }
   }
 

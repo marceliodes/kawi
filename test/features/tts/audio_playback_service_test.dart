@@ -71,6 +71,7 @@ class FakeAudioPlayer extends Fake implements AudioPlayer {
   int stopCount = 0;
   int releaseCount = 0;
   Completer<void>? playGate;
+  Object? playError;
   final StreamController<void> _completeController =
       StreamController<void>.broadcast();
   final StreamController<Duration> _positionController =
@@ -101,6 +102,11 @@ class FakeAudioPlayer extends Fake implements AudioPlayer {
     final gate = playGate;
     if (gate != null) {
       await gate.future;
+    }
+    final err = playError;
+    if (err != null) {
+      playError = null;
+      throw err;
     }
     isPlaying = true;
     isPaused = false;
@@ -895,6 +901,105 @@ void main() {
       // Calling setActiveVoice with the identical voice must NOT bump generation or drop prebuffer.
       watchdogService.setActiveVoice(mockVoice);
       expect(watchdogService.hasPrebufferedAudio, isTrue);
+    });
+
+    test('isLoadingAudio toggles on unbuffered playback, clears on play/stop/pause/error, and skips prebuffered transitions', () async {
+      final lockFile = _slowBridgeLockFile();
+      final enteredFile = _slowBridgeEnteredFile();
+      if (enteredFile.existsSync()) enteredFile.deleteSync();
+      lockFile.writeAsStringSync('locked');
+      addTearDown(() {
+        if (lockFile.existsSync()) lockFile.deleteSync();
+        if (enteredFile.existsSync()) enteredFile.deleteSync();
+      });
+
+      final loadingPlayer = FakeAudioPlayer();
+      final loadingService = AudioPlaybackService(
+        audioPlayer: loadingPlayer,
+        workerEntryPoint: _slowWorkerEntryPoint,
+      );
+      await loadingService.initialize();
+      addTearDown(loadingService.dispose);
+
+      final loadingTransitions = <bool>[];
+      void trackLoading() {
+        final v = loadingService.currentState.isLoadingAudio;
+        if (loadingTransitions.isEmpty || loadingTransitions.last != v) {
+          loadingTransitions.add(v);
+        }
+      }
+
+      loadingService.stateNotifier.addListener(trackLoading);
+      addTearDown(() => loadingService.stateNotifier.removeListener(trackLoading));
+
+      const mockVoice = TtsVoiceModel(
+        id: 'test-loading-mock',
+        name: 'Loading Mock Voice',
+        engineType: TtsEngineType.mock,
+        isInstalled: true,
+      );
+      loadingService.setActiveVoice(mockVoice);
+      expect(loadingService.currentState.isLoadingAudio, isFalse);
+
+      // Starting playback on unbuffered Sentence 0 sets isLoadingAudio = true immediately.
+      loadingService.speak('Sentence 0. Sentence 1. Sentence 2.');
+      expect(loadingService.currentState.isLoadingAudio, isTrue);
+
+      // Once Sentence 0 begins playing, isLoadingAudio clears to false.
+      await waitUntil(
+        () =>
+            loadingPlayer.isPlaying &&
+            loadingPlayer.playCount >= 1 &&
+            enteredFile.existsSync(),
+      );
+      expect(loadingService.currentState.isLoadingAudio, isFalse);
+
+      // Completing Sentence 0 while Sentence 1 is gated (underrun) sets isLoadingAudio = true.
+      loadingPlayer.triggerComplete();
+      await waitUntil(() => loadingService.currentState.isLoadingAudio);
+      expect(loadingPlayer.isPlaying, isFalse);
+
+      // Release Sentence 1 gate; once playback starts, isLoadingAudio clears back to false.
+      if (lockFile.existsSync()) lockFile.deleteSync();
+      await waitUntil(
+        () =>
+            loadingService.currentState.currentSentenceIndex == 1 &&
+            loadingPlayer.isPlaying &&
+            loadingService.hasPrebufferedAudio,
+      );
+      expect(loadingService.currentState.isLoadingAudio, isFalse);
+
+      // Advancing to prebuffered Sentence 2 must NOT set isLoadingAudio = true.
+      loadingTransitions.clear();
+      loadingPlayer.triggerComplete();
+      await waitUntil(
+        () =>
+            loadingService.currentState.currentSentenceIndex == 2 &&
+            loadingPlayer.isPlaying,
+      );
+      expect(loadingTransitions, isNot(contains(true)));
+      expect(loadingService.currentState.isLoadingAudio, isFalse);
+
+      // Pause clears loading state if set.
+      loadingService.nextSentence();
+      loadingService.pause();
+      expect(loadingService.currentState.isLoadingAudio, isFalse);
+
+      // Stop clears loading state immediately.
+      loadingService.speak('Sentence 0.');
+      expect(loadingService.currentState.isLoadingAudio, isTrue);
+      loadingService.stop();
+      expect(loadingService.currentState.isLoadingAudio, isFalse);
+
+      // AudioPlayer.play error clears isLoadingAudio.
+      loadingPlayer.playError = Exception('Simulated audio device failure');
+      loadingService.speak('Sentence 0.');
+      expect(loadingService.currentState.isLoadingAudio, isTrue);
+      await waitForState(
+        loadingService,
+        (s) => s.errorMessage?.contains('Simulated audio device failure') == true,
+      );
+      expect(loadingService.currentState.isLoadingAudio, isFalse);
     });
   });
 }

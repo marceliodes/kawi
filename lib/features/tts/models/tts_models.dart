@@ -184,6 +184,7 @@ class TtsState {
     this.pitch = 1.0,
     this.activeVoice,
     this.hasInstalledModels = false,
+    this.isLoadingAudio = false,
     this.errorMessage,
   });
 
@@ -197,6 +198,7 @@ class TtsState {
   final double pitch;
   final TtsVoiceModel? activeVoice;
   final bool hasInstalledModels;
+  final bool isLoadingAudio;
   final String? errorMessage;
 
   bool get isPlaying => playbackState == TtsPlaybackState.playing;
@@ -217,6 +219,7 @@ class TtsState {
     TtsVoiceModel? activeVoice,
     bool clearActiveVoice = false,
     bool? hasInstalledModels,
+    bool? isLoadingAudio,
     String? errorMessage,
   }) {
     return TtsState(
@@ -234,6 +237,7 @@ class TtsState {
       pitch: pitch ?? this.pitch,
       activeVoice: clearActiveVoice ? null : (activeVoice ?? this.activeVoice),
       hasInstalledModels: hasInstalledModels ?? this.hasInstalledModels,
+      isLoadingAudio: isLoadingAudio ?? this.isLoadingAudio,
       errorMessage: errorMessage ?? this.errorMessage,
     );
   }

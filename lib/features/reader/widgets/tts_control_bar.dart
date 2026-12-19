@@ -9,6 +9,7 @@ import '../../../core/theme/reader_theme.dart';
 import '../../../core/theme/spacing.dart';
 import '../../../core/theme/typography.dart';
 import '../../../core/utils/logger.dart';
+import '../../../shared/widgets/orbiting_border_spinner.dart';
 import '../../tts/models/tts_models.dart';
 import '../../tts/models/tts_sleep_timer_state.dart';
 import '../../tts/providers/tts_provider.dart';
@@ -149,6 +150,7 @@ class _TtsControlBarState extends ConsumerState<TtsControlBar> {
           currentSentenceIndex: s.currentSentenceIndex,
           totalSentences: s.totalSentences,
           speechRate: s.speechRate,
+          isLoadingAudio: s.isLoadingAudio,
         ),
       ),
     );
@@ -157,6 +159,7 @@ class _TtsControlBarState extends ConsumerState<TtsControlBar> {
       currentSentenceIndex: ttsView.currentSentenceIndex,
       totalSentences: ttsView.totalSentences,
       speechRate: ttsView.speechRate,
+      isLoadingAudio: ttsView.isLoadingAudio,
     );
     final ttsNotifier = ref.read(ttsStateProvider.notifier);
     final hasInstalledModels = ref.watch(hasInstalledTtsModelsProvider);
@@ -184,61 +187,69 @@ class _TtsControlBarState extends ConsumerState<TtsControlBar> {
             child: AnimatedSize(
               duration: const Duration(milliseconds: 250),
               curve: Curves.easeInOutCubic,
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 250),
-                curve: Curves.easeInOutCubic,
-                height: _isCollapsed ? 36.0 : (isCompact ? 56.0 : 52.0),
-                padding: _isCollapsed
-                    ? const EdgeInsets.symmetric(
-                        horizontal: Spacing.sm,
-                        vertical: 2.0,
-                      )
-                    : EdgeInsets.symmetric(
-                        horizontal: isCompact ? 6.0 : Spacing.md,
-                        vertical: Spacing.xs,
-                      ),
-              decoration: BoxDecoration(
-                color: theme.bgCard.withValues(alpha: 0.96),
-                borderRadius: BorderRadius.circular(_isCollapsed ? 18.0 : 32.0),
-                border: Border.all(color: theme.borderSubtle, width: 1.2),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.12),
-                    blurRadius: 16,
-                    offset: const Offset(0, 4),
-                  ),
-                ],
-              ),
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 250),
-                switchInCurve: Curves.easeInOutCubic,
-                switchOutCurve: Curves.easeInOutCubic,
-                child: _isCollapsed
-                    ? SizedBox(
-                        width: isSleepTimerActive ? 176.0 : 130.0,
-                        child: _buildMiniCapsule(
-                          theme: theme,
-                          ttsState: ttsState,
-                          ttsNotifier: ttsNotifier,
-                          isPlaying: isPlaying,
-                          hasSentences: hasSentences,
-                          isSleepTimerActive: isSleepTimerActive,
+              child: OrbitingBorderSpinner(
+                isLoading: ttsState.isLoadingAudio,
+                borderRadius: _isCollapsed ? 18.0 : 32.0,
+                color: theme.accent,
+                strokeWidth: 2.0,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 250),
+                  curve: Curves.easeInOutCubic,
+                  height: _isCollapsed ? 36.0 : (isCompact ? 56.0 : 52.0),
+                  padding: _isCollapsed
+                      ? const EdgeInsets.symmetric(
+                          horizontal: Spacing.sm,
+                          vertical: 2.0,
+                        )
+                      : EdgeInsets.symmetric(
+                          horizontal: isCompact ? 6.0 : Spacing.md,
+                          vertical: Spacing.xs,
                         ),
-                      )
-                    : _buildExpandedPill(
-                        theme: theme,
-                        ttsState: ttsState,
-                        ttsNotifier: ttsNotifier,
-                        hasInstalledModels: hasInstalledModels,
-                        isPlaying: isPlaying,
-                        hasSentences: hasSentences,
-                        currentSpeed: currentSpeed,
-                        isCompact: isCompact,
-                        isSleepTimerActive: isSleepTimerActive,
+                  decoration: BoxDecoration(
+                    color: theme.bgCard.withValues(alpha: 0.96),
+                    borderRadius: BorderRadius.circular(
+                      _isCollapsed ? 18.0 : 32.0,
+                    ),
+                    border: Border.all(color: theme.borderSubtle, width: 1.2),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.12),
+                        blurRadius: 16,
+                        offset: const Offset(0, 4),
                       ),
+                    ],
+                  ),
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 250),
+                    switchInCurve: Curves.easeInOutCubic,
+                    switchOutCurve: Curves.easeInOutCubic,
+                    child: _isCollapsed
+                        ? SizedBox(
+                            width: isSleepTimerActive ? 176.0 : 130.0,
+                            child: _buildMiniCapsule(
+                              theme: theme,
+                              ttsState: ttsState,
+                              ttsNotifier: ttsNotifier,
+                              isPlaying: isPlaying,
+                              hasSentences: hasSentences,
+                              isSleepTimerActive: isSleepTimerActive,
+                            ),
+                          )
+                        : _buildExpandedPill(
+                            theme: theme,
+                            ttsState: ttsState,
+                            ttsNotifier: ttsNotifier,
+                            hasInstalledModels: hasInstalledModels,
+                            isPlaying: isPlaying,
+                            hasSentences: hasSentences,
+                            currentSpeed: currentSpeed,
+                            isCompact: isCompact,
+                            isSleepTimerActive: isSleepTimerActive,
+                          ),
+                  ),
+                ),
               ),
             ),
-          ),
         ),
         ),
       ),
@@ -471,11 +482,13 @@ class _TtsControlBarState extends ConsumerState<TtsControlBar> {
           constraints: BoxConstraints(minWidth: btnWidth, minHeight: btnHeight),
           icon: PhosphorIcon(
             PhosphorIconsLight.stop,
-            color: ttsState.isStopped
+            color: ttsState.isStopped && !ttsState.isLoadingAudio
                 ? theme.textMuted.withValues(alpha: 0.4)
                 : theme.textPrimary,
           ),
-          onPressed: ttsState.isStopped ? null : ttsNotifier.stop,
+          onPressed: ttsState.isStopped && !ttsState.isLoadingAudio
+              ? null
+              : ttsNotifier.stop,
         ),
 
         if (showSentenceCounter) ...[
