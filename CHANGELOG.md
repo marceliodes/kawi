@@ -2,6 +2,16 @@
 
 All notable changes to Kawi are documented in this file.
 
+## [1.0.1] - 2026-12-20
+
+### Fixed
+- **Windows TTS Playback Stability:** Fixed Windows TTS playback EOF loop and jumpy sentence transitions (150ms silence tail, serialized player ops, unique temp WAV filenames, completion watchdog).
+
+### Added
+- **PDF Text Sanitization for TTS:** Added Unicode-safe PDF text sanitization and corrupted font-encoding detection for TTS.
+- **Character-Weighted Reading Progress:** Added character-weighted reading progress tracking for reflowable books (EPUB, FB2, Markdown, TXT) across paginated and continuous scroll modes.
+- **TTS Loading Indicator:** Added an orbiting border loading spinner to the floating TTS control bar with a 150ms anti-flicker delay.
+
 ## [1.0.0] - 2026-12-16
 
 ### Added
