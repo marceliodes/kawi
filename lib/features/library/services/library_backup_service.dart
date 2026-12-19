@@ -43,7 +43,11 @@ class LibraryBackupService {
 
   static double _computeProgress(DocumentEntry doc, ReadingProgress? prog) {
     if (doc.isCompleted) return 1.0;
-    if (prog == null || doc.pageCount <= 0) return 0.0;
+    if (prog == null) return 0.0;
+    if (prog.progressFraction != null) {
+      return prog.progressFraction!.clamp(0.0, 1.0);
+    }
+    if (doc.pageCount <= 0) return 0.0;
     return ((prog.lastReadPageIndex + 1) / doc.pageCount).clamp(0.0, 1.0);
   }
 
@@ -396,6 +400,9 @@ class LibraryBackupService {
               lastReadScrollOffset: Value(prog.lastScrollOffset),
               anchorParagraphIndex: Value(prog.anchorParagraphIndex),
               anchorCharOffset: Value(prog.anchorCharOffset),
+              progressFraction: Value(
+                prog.progress > 0 ? prog.progress.clamp(0.0, 1.0) : null,
+              ),
               currentChapter: Value(prog.currentChapter),
               updatedAt: Value(prog.updatedAt),
             ),

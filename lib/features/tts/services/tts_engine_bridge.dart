@@ -24,6 +24,11 @@ import 'kokoro_model_storage.dart';
 import 'onnx_thread_profiler.dart';
 import 'tts_text_normalizer.dart';
 
+/// Trailing zero-PCM silence appended to every synthesized sentence WAV so
+/// Windows Media Foundation / WASAPI drains pure silence at EOF instead of
+/// stalling or looping the final speech buffer.
+const int kTtsTrailingSilenceMs = 150;
+
 typedef UtteranceDoneCallback = void Function();
 typedef AudioBytesCallback = void Function(
   Uint8List wavBytes,
@@ -379,8 +384,13 @@ class KokoroEngineBridge implements TtsEngineBridge {
     if (!_isSpeaking || isCancelled?.call() == true) return;
 
     if (pcm.isNotEmpty) {
-      final wavBytes = encodeWav(samples: pcm, sampleRate: _sampleRate);
-      final durationMs = (pcm.length / _sampleRate * 1000).round();
+      final wavBytes = encodeWav(
+        samples: pcm,
+        sampleRate: _sampleRate,
+        trailingSilenceMs: kTtsTrailingSilenceMs,
+      );
+      final durationMs =
+          (pcm.length / _sampleRate * 1000).round() + kTtsTrailingSilenceMs;
       onAudioBytes?.call(wavBytes, durationMs);
     } else {
       _isSpeaking = false;
@@ -998,10 +1008,13 @@ class PiperEngineBridge implements TtsEngineBridge {
         );
         try {
           if (file.existsSync() && _isSpeaking) {
-            final bytes = await file.readAsBytes();
-            if (bytes.length > 44) {
-              final pcmByteLength = bytes.length - 44;
-              final durationMs = ((pcmByteLength / (22050 * 2)) * 1000).round();
+            final rawBytes = await file.readAsBytes();
+            if (rawBytes.length > 44) {
+              final bytes = appendSilenceToWav(
+                rawBytes,
+                trailingSilenceMs: kTtsTrailingSilenceMs,
+              );
+              final durationMs = estimateWavDurationMs(bytes);
               AppLogger.d(
                 '>>> [PIPER BRIDGE] Piper finished synthesis: ${bytes.length} bytes (${durationMs}ms) for sentence: "$text" <<<',
               );

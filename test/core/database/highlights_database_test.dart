@@ -27,8 +27,8 @@ void main() {
   });
 
   group('Highlights Drift Database Operations', () {
-    test('database schemaVersion is 6', () {
-      expect(db.schemaVersion, 6);
+    test('database schemaVersion is 7', () {
+      expect(db.schemaVersion, 7);
     });
 
     test('can insert and watch highlights for a document', () async {

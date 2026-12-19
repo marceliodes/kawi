@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../../../core/utils/logger.dart';
+import '../../../core/utils/wav_encoder.dart';
 import '../../reader/models/reading_anchor.dart';
 import '../models/tts_models.dart';
 import 'kokoro_model_storage.dart';
@@ -45,10 +46,12 @@ class AudioPlaybackService {
     AudioPlayer? audioPlayer,
     MediaSessionBridge? mediaSessionBridge,
     @visibleForTesting void Function(SendPort)? workerEntryPoint,
+    @visibleForTesting Duration? completionWatchdogGrace,
   }) : _audioPlayer = audioPlayer ?? AudioPlayer(),
        _mediaSessionBridge =
            mediaSessionBridge ?? createPlatformMediaSessionBridge(),
-       _workerEntryPoint = workerEntryPoint ?? TtsIsolateWorker.entryPoint {
+       _workerEntryPoint = workerEntryPoint ?? TtsIsolateWorker.entryPoint,
+       _completionWatchdogGrace = completionWatchdogGrace {
     stateNotifier.addListener(_syncMediaSessionState);
     _mediaSessionBridge.bindCallbacks(
       MediaSessionCallbacks(
@@ -89,6 +92,7 @@ class AudioPlaybackService {
   final AudioPlayer _audioPlayer;
   final MediaSessionBridge _mediaSessionBridge;
   final void Function(SendPort) _workerEntryPoint;
+  final Duration? _completionWatchdogGrace;
   VoidCallback? _onExternalPlay;
   VoidCallback? _onExternalStop;
   VoidCallback? _onExternalNext;
@@ -102,7 +106,15 @@ class AudioPlaybackService {
   bool _pausedAtSentenceBoundary = false;
   int? _activePlayingIndex;
   int _awaitingSentenceIndex = 0;
+  bool _awaitingIndexPinned = false;
   int _activePlayToken = 0;
+  int? _armedPlayToken;
+  static final Future<void> _completedFuture = Future<void>.value();
+  Future<void> _playerOpQueue = _completedFuture;
+  Timer? _completionWatchdog;
+  int _activeChunkDurationMs = 0;
+  int _accumulatedPlayedMs = 0;
+  Stopwatch? _playbackStopwatch;
 
   final Map<int, _ReadyAudioChunk> _prebufferedQueue = {};
   int _playbackGeneration = 1;
@@ -228,9 +240,26 @@ class AudioPlaybackService {
       unawaited(KokoroModelStorage().ensureEspeakData());
     }
 
-    _playerCompleteSubscription = _audioPlayer.onPlayerComplete.listen((_) {
-      _onAudioPlaybackComplete();
-    });
+    _playerCompleteSubscription = _audioPlayer.onPlayerComplete.listen(
+      (_) {
+        unawaited(_onAudioPlaybackComplete(expectedToken: _armedPlayToken));
+      },
+      onError: (Object error, StackTrace st) {
+        AppLogger.w(
+          '[AudioPlaybackService] AudioPlayer completion stream error: $error',
+          error,
+          st,
+        );
+        if (_isAudioPlaying && _armedPlayToken != null) {
+          unawaited(
+            _onAudioPlaybackComplete(
+              expectedToken: _armedPlayToken,
+              fromWatchdog: true,
+            ),
+          );
+        }
+      },
+    );
 
     final completer = Completer<void>();
 
@@ -324,9 +353,11 @@ class AudioPlaybackService {
             message.generation != _playbackGeneration) {
           return;
         }
-        try {
-          _audioPlayer.pause();
-        } catch (_) {}
+        if (_isAudioPlaying || currentState.isPlaying) {
+          return;
+        }
+        _cancelCompletionWatchdog(recordElapsed: true);
+        _enqueuePlayerOpSafe(() => _audioPlayer.pause());
       } else if (message is StopAudioEvent) {
         if (message.generation != 0 &&
             message.generation != _playbackGeneration) {
@@ -335,11 +366,11 @@ class AudioPlaybackService {
         _isAudioPlaying = false;
         _isWaitingForAudio = false;
         _activePlayingIndex = null;
+        _armedPlayToken = null;
+        _cancelCompletionWatchdog();
         _activePlayToken++;
         _prebufferedQueue.clear();
-        try {
-          _audioPlayer.stop();
-        } catch (_) {}
+        _enqueuePlayerOpSafe(() => _audioPlayer.stop());
       } else if (message is TtsErrorEvent) {
         debugPrint(
           '[AudioPlaybackService] TTS Isolate Error: ${message.errorMessage}',
@@ -350,6 +381,7 @@ class AudioPlaybackService {
         stateNotifier.value = stateNotifier.value.copyWith(
           errorMessage: message.errorMessage,
           playbackState: TtsPlaybackState.stopped,
+          isLoadingAudio: false,
         );
       }
     });
@@ -375,11 +407,12 @@ class AudioPlaybackService {
         activeVoice: workerState.activeVoice,
         clearActiveVoice: workerState.activeVoice == null,
         hasInstalledModels: workerState.hasInstalledModels,
+        isLoadingAudio: _isWaitingForAudio,
         errorMessage: workerState.errorMessage,
       );
       return;
     }
-    stateNotifier.value = workerState;
+    stateNotifier.value = workerState.copyWith(isLoadingAudio: false);
   }
 
   Future<Directory> _getTempRootDir() {
@@ -424,17 +457,158 @@ class AudioPlaybackService {
     return future;
   }
 
+  Future<void> _enqueuePlayerOp(Future<void> Function() op) {
+    final prev = _playerOpQueue;
+    final completer = Completer<void>();
+    late final Future<void> current;
+
+    if (prev == _completedFuture) {
+      Future<void> runNow() async {
+        try {
+          await op();
+          if (!completer.isCompleted) {
+            completer.complete();
+          }
+        } catch (e, st) {
+          if (!completer.isCompleted) {
+            completer.completeError(e, st);
+          }
+        }
+      }
+      current = runNow();
+    } else {
+      current = prev.then((_) async {
+        try {
+          await op();
+          if (!completer.isCompleted) {
+            completer.complete();
+          }
+        } catch (e, st) {
+          if (!completer.isCompleted) {
+            completer.completeError(e, st);
+          }
+        }
+      });
+    }
+
+    _playerOpQueue = current;
+    current.whenComplete(() {
+      if (identical(_playerOpQueue, current)) {
+        _playerOpQueue = _completedFuture;
+      }
+    });
+    return completer.future;
+  }
+
+  void _enqueuePlayerOpSafe(Future<void> Function() op) {
+    unawaited(
+      _enqueuePlayerOp(op).catchError((Object e, StackTrace st) {
+        AppLogger.w(
+          '[AudioPlaybackService] AudioPlayer transport error: $e',
+          e,
+          st,
+        );
+      }),
+    );
+  }
+
+  Duration _computeWatchdogGrace(int durationMs) {
+    final override = _completionWatchdogGrace;
+    if (override != null) return override;
+    final scaled = (durationMs * 0.25).round().clamp(1500, 3000);
+    return Duration(milliseconds: scaled);
+  }
+
+  void _armCompletionWatchdog(int token, int gen, int durationMs) {
+    _cancelCompletionWatchdog();
+    if (durationMs <= 0) return;
+
+    // Speech rate is baked directly into the synthesized WAV by the TTS engine
+    // bridges (and AudioPlayer.setPlaybackRate is not used), so durationMs
+    // already matches real-time playback duration.
+    final remainingMs = (durationMs - _accumulatedPlayedMs).clamp(0, durationMs);
+    final timeout =
+        Duration(milliseconds: remainingMs) + _computeWatchdogGrace(durationMs);
+
+    _playbackStopwatch = Stopwatch()..start();
+    _completionWatchdog = Timer(timeout, () {
+      _completionWatchdog = null;
+      _playbackStopwatch?.stop();
+      _playbackStopwatch = null;
+      if (!_isAudioPlaying ||
+          gen != _playbackGeneration ||
+          token != _activePlayToken ||
+          _armedPlayToken != token) {
+        return;
+      }
+      final idx = _activePlayingIndex ?? currentState.currentSentenceIndex;
+      AppLogger.w(
+        '[AudioPlaybackService] Playback completion watchdog fired for '
+        'sentence $idx after ${timeout.inMilliseconds}ms '
+        '(audioDuration: ${durationMs}ms). Resetting audio handle and advancing.',
+      );
+      unawaited(
+        _onAudioPlaybackComplete(expectedToken: token, fromWatchdog: true),
+      );
+    });
+  }
+
+  void _cancelCompletionWatchdog({bool recordElapsed = false}) {
+    _completionWatchdog?.cancel();
+    _completionWatchdog = null;
+    final sw = _playbackStopwatch;
+    if (sw != null) {
+      sw.stop();
+      if (recordElapsed) {
+        _accumulatedPlayedMs += sw.elapsedMilliseconds;
+      }
+      _playbackStopwatch = null;
+    }
+  }
+
   Future<File> _getTempWavFile(int sentenceIndex, int generation) async {
     final genDir = await _ensureGenerationDir(generation);
-    return File('${genDir.path}/kawi_tts_temp_${sentenceIndex % 4}.wav');
+    return File('${genDir.path}/kawi_tts_temp_$sentenceIndex.wav');
+  }
+
+  Future<void> _cleanupOldTempFiles(int completedIndex, int generation) async {
+    final cutoff = completedIndex - 2;
+    if (cutoff < 0) return;
+    try {
+      final tempDir = await _getTempRootDir();
+      final genDir = Directory('${tempDir.path}/kawi_tts_g$generation');
+      if (!await genDir.exists()) return;
+      await for (final entity in genDir.list(followLinks: false)) {
+        if (entity is! File) continue;
+        final name = entity.path.split(Platform.pathSeparator).last;
+        if (!name.startsWith('kawi_tts_temp_') || !name.endsWith('.wav')) {
+          continue;
+        }
+        final idxStr = name.substring(
+          'kawi_tts_temp_'.length,
+          name.length - '.wav'.length,
+        );
+        final idx = int.tryParse(idxStr);
+        if (idx != null && idx <= cutoff) {
+          try {
+            await entity.delete();
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
   }
 
   void _bumpGenerationAndCleanupTempFiles() {
     _playbackGeneration++;
     _activePlayToken++;
+    _armedPlayToken = null;
+    _cancelCompletionWatchdog();
+    _accumulatedPlayedMs = 0;
+    _activeChunkDurationMs = 0;
     _isAudioPlaying = false;
     _isWaitingForAudio = false;
     _activePlayingIndex = null;
+    _awaitingIndexPinned = false;
     _ensuredGeneration = null;
     _ensuredGenerationDirFuture = null;
     _prebufferedQueue.clear();
@@ -502,16 +676,21 @@ class AudioPlaybackService {
     // so prebuffered sentences do not hold 0.5-1.5 MB each in heap memory.
     final gen = _playbackGeneration;
     final bytesToWrite = chunk.wavBytes;
+    final effectiveDurationMs = chunk.durationMs > 0
+        ? chunk.durationMs
+        : estimateWavDurationMs(bytesToWrite);
     final fileFuture = () async {
       final tempFile = await _getTempWavFile(chunk.sentenceIndex, gen);
       await tempFile.writeAsBytes(bytesToWrite);
       return tempFile.path;
     }();
+    // Prevent unhandled async errors if disk write fails before the chunk is awaited.
+    fileFuture.catchError((Object _) => '');
 
     _prebufferedQueue[chunk.sentenceIndex] = _ReadyAudioChunk(
       sentenceIndex: chunk.sentenceIndex,
       wavBytes: Uint8List(0),
-      durationMs: chunk.durationMs,
+      durationMs: effectiveDurationMs,
       sentenceText: chunk.sentenceText,
       startAnchor: chunk.startAnchor,
       endAnchor: chunk.endAnchor,
@@ -526,10 +705,18 @@ class AudioPlaybackService {
     }
     final token = ++_activePlayToken;
     final gen = _playbackGeneration;
+    final effectiveDurationMs = chunk.durationMs > 0
+        ? chunk.durationMs
+        : estimateWavDurationMs(chunk.wavBytes);
 
+    _armedPlayToken = null;
+    _cancelCompletionWatchdog();
+    _accumulatedPlayedMs = 0;
+    _activeChunkDurationMs = effectiveDurationMs;
     _isWaitingForAudio = false;
     _activePlayingIndex = chunk.sentenceIndex;
     _awaitingSentenceIndex = chunk.sentenceIndex + 1;
+    _awaitingIndexPinned = false;
 
     // Synchronously update TtsState to match this exact sentence chunk
     final s = currentState;
@@ -558,16 +745,29 @@ class AudioPlaybackService {
         return;
       }
 
+      await _enqueuePlayerOp(() => _audioPlayer.play(DeviceFileSource(filePath)));
+
+      if (gen != _playbackGeneration || token != _activePlayToken) {
+        return;
+      }
+
       _isAudioPlaying = true;
-      await _audioPlayer.play(DeviceFileSource(filePath));
+      _armedPlayToken = token;
+      if (currentState.isLoadingAudio) {
+        stateNotifier.value = currentState.copyWith(isLoadingAudio: false);
+      }
+      _armCompletionWatchdog(token, gen, effectiveDurationMs);
     } catch (e, st) {
       AppLogger.e('[AudioPlaybackService] AudioPlayer.play: $e', e, st);
       if (gen == _playbackGeneration && token == _activePlayToken) {
         _isAudioPlaying = false;
         _isWaitingForAudio = false;
+        _armedPlayToken = null;
+        _cancelCompletionWatchdog();
         stateNotifier.value = stateNotifier.value.copyWith(
           errorMessage: 'Audio playback failed: $e',
           playbackState: TtsPlaybackState.stopped,
+          isLoadingAudio: false,
         );
         stop();
       }
@@ -608,13 +808,45 @@ class AudioPlaybackService {
     );
   }
 
-  Future<void> _onAudioPlaybackComplete() async {
-    if (!_isAudioPlaying) return;
+  Future<void> _onAudioPlaybackComplete({
+    int? expectedToken,
+    bool fromWatchdog = false,
+  }) async {
+    if (!_isAudioPlaying || _armedPlayToken == null) return;
+    if (expectedToken != null && expectedToken != _armedPlayToken) return;
+
+    final completionGen = _playbackGeneration;
     _isAudioPlaying = false;
+    _armedPlayToken = null;
+    _cancelCompletionWatchdog();
 
     final completedIndex =
         _activePlayingIndex ?? currentState.currentSentenceIndex;
     final nextIndex = completedIndex + 1;
+
+    unawaited(_cleanupOldTempFiles(completedIndex, completionGen));
+
+    if (fromWatchdog) {
+      try {
+        await _enqueuePlayerOp(() async {
+          await _audioPlayer.stop();
+          try {
+            await _audioPlayer.release();
+          } catch (_) {}
+        });
+      } catch (_) {}
+      if (completionGen != _playbackGeneration) return;
+    } else if (!kIsWeb &&
+        Platform.isWindows &&
+        !Platform.environment.containsKey('FLUTTER_TEST')) {
+      // Allow audioplayers_windows's OnPlaybackEnded() teardown to complete
+      // before starting the next detached SetSourceUrl thread.
+      try {
+        await _enqueuePlayerOp(() => _audioPlayer.stop());
+      } catch (_) {}
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+      if (completionGen != _playbackGeneration) return;
+    }
 
     if (currentState.totalSentences > 0 &&
         nextIndex >= currentState.totalSentences) {
@@ -623,6 +855,7 @@ class AudioPlaybackService {
       _isWaitingForAudio = false;
       stateNotifier.value = currentState.copyWith(
         playbackState: TtsPlaybackState.completed,
+        isLoadingAudio: false,
       );
       _sendCommand(
         UtteranceCompletedCommand(
@@ -661,6 +894,9 @@ class AudioPlaybackService {
       _activePlayingIndex = null;
       _isWaitingForAudio = true;
       _awaitingSentenceIndex = nextIndex;
+      if (!currentState.isLoadingAudio) {
+        stateNotifier.value = currentState.copyWith(isLoadingAudio: true);
+      }
       _sendCommand(
         UtteranceCompletedCommand(
           nextIndex: nextIndex,
@@ -683,13 +919,12 @@ class AudioPlaybackService {
     unawaited(_mediaSessionBridge.releaseAudioSession());
     _bumpGenerationAndCleanupTempFiles();
     _awaitingSentenceIndex = clampedIndex;
-    try {
-      _audioPlayer.stop();
-    } catch (_) {}
+    _enqueuePlayerOpSafe(() => _audioPlayer.stop());
 
     final s = currentState;
     stateNotifier.value = s.copyWith(
       playbackState: TtsPlaybackState.paused,
+      isLoadingAudio: false,
       currentSentenceIndex: clampedIndex,
       currentSentenceText:
           (cachedNext != null && cachedNext.sentenceText.isNotEmpty)
@@ -712,14 +947,29 @@ class AudioPlaybackService {
     TtsVoiceModel? voice, {
     bool initializeImmediately = false,
   }) {
+    if (!initializeImmediately &&
+        _activeVoice?.id == voice?.id &&
+        _activeVoice?.engineType == voice?.engineType &&
+        _activeVoice?.voiceStyle == voice?.voiceStyle &&
+        _activeVoice?.localPath == voice?.localPath) {
+      return;
+    }
     AppLogger.d(
       '>>> [Kawi TTS] setActiveVoice called (voice: ${voice?.name}, engine: ${voice?.engineType}, installed: ${voice?.isInstalled}, initImmediately: $initializeImmediately) <<<',
     );
+    final wasPlaying = currentState.isPlaying || _isAudioPlaying;
     _activeVoice = voice;
     _bumpGenerationAndCleanupTempFiles();
+    final waitForVoiceSwitch = wasPlaying && voice != null;
+    if (waitForVoiceSwitch) {
+      _isWaitingForAudio = true;
+      _awaitingSentenceIndex = currentState.currentSentenceIndex;
+      _enqueuePlayerOpSafe(() => _audioPlayer.stop());
+    }
     stateNotifier.value = stateNotifier.value.copyWith(
       activeVoice: voice,
       hasInstalledModels: voice != null,
+      isLoadingAudio: waitForVoiceSwitch,
     );
 
     _sendCommand(
@@ -738,6 +988,7 @@ class AudioPlaybackService {
     _pausedAtSentenceBoundary = false;
     _bumpGenerationAndCleanupTempFiles();
     _awaitingSentenceIndex = startSentenceIndex;
+    _awaitingIndexPinned = true;
     final normalized = TtsTextNormalizer.normalizeParagraphWhitespace(text);
     AppLogger.d(
       '[Kawi TTS] loadText called with ${normalized.length} chars (startSentenceIndex: $startSentenceIndex)',
@@ -757,6 +1008,7 @@ class AudioPlaybackService {
     _pausedAtSentenceBoundary = false;
     _bumpGenerationAndCleanupTempFiles();
     _awaitingSentenceIndex = startSentenceIndex;
+    _awaitingIndexPinned = true;
     AppLogger.d(
       '[Kawi TTS] loadChunks called with ${chunks.length} chunks (startSentenceIndex: $startSentenceIndex)',
     );
@@ -794,6 +1046,7 @@ class AudioPlaybackService {
       stateNotifier.value = stateNotifier.value.copyWith(
         errorMessage: 'No TTS engine downloaded.',
         playbackState: TtsPlaybackState.stopped,
+        isLoadingAudio: false,
       );
       return;
     }
@@ -809,20 +1062,32 @@ class AudioPlaybackService {
         _awaitingSentenceIndex = currentState.currentSentenceIndex;
         stateNotifier.value = currentState.copyWith(
           playbackState: TtsPlaybackState.playing,
+          isLoadingAudio: true,
         );
       } else {
         _isAudioPlaying = true;
+        final resumeToken = _activePlayToken;
+        _armedPlayToken = resumeToken;
         stateNotifier.value = currentState.copyWith(
           playbackState: TtsPlaybackState.playing,
+          isLoadingAudio: false,
         );
-        try {
-          _audioPlayer.resume();
-        } catch (_) {}
+        _armCompletionWatchdog(
+          resumeToken,
+          _playbackGeneration,
+          _activeChunkDurationMs,
+        );
+        _enqueuePlayerOpSafe(() => _audioPlayer.resume());
       }
     } else if (!_isAudioPlaying) {
       _pausedAtSentenceBoundary = false;
       _isWaitingForAudio = true;
-      _awaitingSentenceIndex = currentState.currentSentenceIndex;
+      if (!_awaitingIndexPinned) {
+        _awaitingSentenceIndex = currentState.currentSentenceIndex;
+      }
+      if (!currentState.isLoadingAudio) {
+        stateNotifier.value = currentState.copyWith(isLoadingAudio: true);
+      }
     }
 
     _sendCommand(PlayCommand(generation: _playbackGeneration));
@@ -833,11 +1098,14 @@ class AudioPlaybackService {
     _pauseAfterCurrentSentence = false;
     _pausedAtSentenceBoundary = false;
     _mediaSessionBridge.clearTransientInterruption();
+    _cancelCompletionWatchdog(recordElapsed: true);
     _isAudioPlaying = false;
     _isWaitingForAudio = false;
-    try {
-      _audioPlayer.pause();
-    } catch (_) {}
+    _armedPlayToken = null;
+    if (currentState.isLoadingAudio) {
+      stateNotifier.value = currentState.copyWith(isLoadingAudio: false);
+    }
+    _enqueuePlayerOpSafe(() => _audioPlayer.pause());
     _sendCommand(PauseCommand(generation: _playbackGeneration));
   }
 
@@ -849,9 +1117,10 @@ class AudioPlaybackService {
     unawaited(_mediaSessionBridge.releaseAudioSession());
     _bumpGenerationAndCleanupTempFiles();
     _awaitingSentenceIndex = 0;
-    try {
-      _audioPlayer.stop();
-    } catch (_) {}
+    if (currentState.isLoadingAudio) {
+      stateNotifier.value = currentState.copyWith(isLoadingAudio: false);
+    }
+    _enqueuePlayerOpSafe(() => _audioPlayer.stop());
     _sendCommand(StopCommand(generation: _playbackGeneration));
   }
 
@@ -867,10 +1136,11 @@ class AudioPlaybackService {
     _awaitingSentenceIndex = target;
     if (currentState.isPlaying) {
       _isWaitingForAudio = true;
+      if (!currentState.isLoadingAudio) {
+        stateNotifier.value = currentState.copyWith(isLoadingAudio: true);
+      }
     }
-    try {
-      _audioPlayer.stop();
-    } catch (_) {}
+    _enqueuePlayerOpSafe(() => _audioPlayer.stop());
     _sendCommand(NextSentenceCommand(generation: _playbackGeneration));
   }
 
@@ -886,10 +1156,11 @@ class AudioPlaybackService {
     _awaitingSentenceIndex = target;
     if (currentState.isPlaying) {
       _isWaitingForAudio = true;
+      if (!currentState.isLoadingAudio) {
+        stateNotifier.value = currentState.copyWith(isLoadingAudio: true);
+      }
     }
-    try {
-      _audioPlayer.stop();
-    } catch (_) {}
+    _enqueuePlayerOpSafe(() => _audioPlayer.stop());
     _sendCommand(PreviousSentenceCommand(generation: _playbackGeneration));
   }
 
@@ -901,10 +1172,11 @@ class AudioPlaybackService {
     _awaitingSentenceIndex = sentenceIndex;
     if (currentState.isPlaying) {
       _isWaitingForAudio = true;
+      if (!currentState.isLoadingAudio) {
+        stateNotifier.value = currentState.copyWith(isLoadingAudio: true);
+      }
     }
-    try {
-      _audioPlayer.stop();
-    } catch (_) {}
+    _enqueuePlayerOpSafe(() => _audioPlayer.stop());
     _sendCommand(
       SeekSentenceCommand(sentenceIndex, generation: _playbackGeneration),
     );
@@ -943,6 +1215,8 @@ class AudioPlaybackService {
     _isAudioPlaying = false;
     _isWaitingForAudio = false;
     _activePlayingIndex = null;
+    _armedPlayToken = null;
+    _cancelCompletionWatchdog();
     _tempRootDirFuture = null;
     _ensuredGeneration = null;
     _ensuredGenerationDirFuture = null;

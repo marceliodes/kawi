@@ -236,6 +236,26 @@ abstract final class DocumentExtractor {
     }
   }
 
+  /// Extracts ordered per-chapter weights (character lengths for EPUB, raw
+  /// byte/text sizes for other reflowable formats) used for weighted book
+  /// reading progress. Returns an empty list for fixed-layout documents.
+  static Future<List<int>> extractChapterWeights(String filePath) async {
+    final normalized = DocumentFormat.normalize(filePath);
+    if (normalized == 'epub') {
+      return EpubService.instance.extractChapterWeights(filePath);
+    }
+    if (normalized == 'fb2' || normalized == 'md' || normalized == 'txt') {
+      final meta = await extractMetadata(filePath, includeCover: false);
+      final count = meta.chapterCount ?? meta.pageCount;
+      if (count <= 0) return const <int>[];
+      return List<int>.generate(count, (i) {
+        final size = getCachedChapterByteSize(filePath, i);
+        return (size != null && size > 0) ? size : 1;
+      }, growable: false);
+    }
+    return const <int>[];
+  }
+
   /// Extracts document metadata, page/chapter count, and cover raster (if present).
   static Future<DocumentMetadata> extractMetadata(
     String filePath, {
