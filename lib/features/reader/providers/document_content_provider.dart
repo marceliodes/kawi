@@ -66,6 +66,20 @@ final epubChapterCountProvider = FutureProvider.family<int?, String>((
   }
 });
 
+/// Returns ordered per-chapter character/byte weights for a reflowable file,
+/// or an empty list if unavailable or fixed-layout.
+final epubChapterWeightsProvider = FutureProvider.family<List<int>, String>((
+  ref,
+  filePath,
+) async {
+  if (!DocumentFormat.isReflowable(filePath)) return const <int>[];
+  try {
+    return await DocumentExtractor.extractChapterWeights(filePath);
+  } catch (_) {
+    return const <int>[];
+  }
+});
+
 /// Resolves the chapter title for a specific chapter index from the TOC.
 final documentChapterTitleProvider =
     FutureProvider.family<String?, ({String filePath, int chapterIndex})>((

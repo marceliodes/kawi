@@ -12,6 +12,7 @@ class ReadingProgresses extends Table {
       real().withDefault(const Constant(0.0))();
   IntColumn get anchorParagraphIndex => integer().nullable()();
   IntColumn get anchorCharOffset => integer().nullable()();
+  RealColumn get progressFraction => real().nullable()();
   TextColumn get currentChapter => text().nullable()();
   DateTimeColumn get updatedAt => dateTime()();
 

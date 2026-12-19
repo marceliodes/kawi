@@ -26,6 +26,7 @@ import '../providers/reader_settings_provider.dart';
 import '../providers/search_provider.dart';
 import '../services/chapter_paginator.dart';
 import '../services/highlight_span_builder.dart';
+import '../services/reading_progress_calculator.dart';
 import 'highlight_note_dialog.dart';
 import 'chapter_skeleton_placeholder.dart';
 import 'original_layout_pdf_page.dart';
@@ -62,6 +63,7 @@ class ReaderCanvas extends ConsumerStatefulWidget {
     this.onPreviousChapter,
     this.onEpubPageChanged,
     this.onChapterChanged,
+    this.onEpubContinuousProgressChanged,
     this.isUserDesyncedFromTts = false,
     this.onUserNavigated,
     this.onSpeakingPageDiscovered,
@@ -98,6 +100,8 @@ class ReaderCanvas extends ConsumerStatefulWidget {
   final void Function(int chapterIndex, int pageIndexInChapter)?
   onEpubPageChanged;
   final ValueChanged<int>? onChapterChanged;
+  final void Function(int chapterIndex, double intraChapterFraction)?
+  onEpubContinuousProgressChanged;
 
   // Decoupled TTS & Navigation properties
   final bool isUserDesyncedFromTts;
@@ -114,6 +118,8 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
   final GlobalKey _pdfContinuousListKey = GlobalKey();
   ItemScrollController? _internalItemScrollController;
   ItemPositionsListener? _internalItemPositionsListener;
+  double _lastContinuousFraction = -1.0;
+  int _lastContinuousChapterForProgress = -1;
 
   bool get _isEpub =>
       widget.isReflowable ??
@@ -1629,14 +1635,36 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
     }
 
     final visibleChapterIndex = activePos.index;
+    final totalChapters = widget.pageCount > 0 ? widget.pageCount : 1;
+    final intraFraction =
+        ReadingProgressCalculator.computeContinuousIntraChapterFraction(
+          itemLeadingEdge: activePos.itemLeadingEdge,
+          itemTrailingEdge: activePos.itemTrailingEdge,
+          isLastChapter: visibleChapterIndex >= totalChapters - 1,
+        );
 
-    if (visibleChapterIndex != _currentChapterIndex) {
-      _currentChapterIndex = visibleChapterIndex;
-      _schedulePrewarmAdjacentChapters();
+    final chapterDidChange = visibleChapterIndex != _currentChapterIndex;
+    final progressDidChange =
+        visibleChapterIndex != _lastContinuousChapterForProgress ||
+        (intraFraction - _lastContinuousFraction).abs() >= 0.005;
+
+    if (chapterDidChange || progressDidChange) {
+      _lastContinuousChapterForProgress = visibleChapterIndex;
+      _lastContinuousFraction = intraFraction;
+      if (chapterDidChange) {
+        _currentChapterIndex = visibleChapterIndex;
+        _schedulePrewarmAdjacentChapters();
+      }
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        widget.onChapterChanged?.call(visibleChapterIndex);
-        widget.onPageChanged(visibleChapterIndex, 0.0);
+        if (chapterDidChange) {
+          widget.onChapterChanged?.call(visibleChapterIndex);
+          widget.onPageChanged(visibleChapterIndex, 0.0);
+        }
+        widget.onEpubContinuousProgressChanged?.call(
+          visibleChapterIndex,
+          intraFraction,
+        );
       });
     }
   }

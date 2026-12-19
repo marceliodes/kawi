@@ -18,6 +18,7 @@ class CachedEpub {
   final Map<int, List<DocumentNode>> chapterNodes = {};
   final Map<int, Map<String, int>> chapterAnchors = {};
   final Map<int, int> chapterByteSizes = {};
+  final Map<int, int> chapterCharLengths = {};
 }
 
 class _InitialEpubData {
@@ -27,6 +28,7 @@ class _InitialEpubData {
     required this.chapterNodes,
     required this.chapterAnchors,
     required this.chapterByteSizes,
+    required this.chapterCharLengths,
   });
 
   final DocumentMetadata metadata;
@@ -34,6 +36,7 @@ class _InitialEpubData {
   final Map<int, List<DocumentNode>> chapterNodes;
   final Map<int, Map<String, int>> chapterAnchors;
   final Map<int, int> chapterByteSizes;
+  final Map<int, int> chapterCharLengths;
 }
 
 class _BatchEpubData {
@@ -216,6 +219,7 @@ class EpubService implements DocumentService {
       book.chapterNodes.addAll(initialData.chapterNodes);
       book.chapterAnchors.addAll(initialData.chapterAnchors);
       book.chapterByteSizes.addAll(initialData.chapterByteSizes);
+      book.chapterCharLengths.addAll(initialData.chapterCharLengths);
       _bookCache.put(filePath, book);
 
       sw.stop();
@@ -249,6 +253,10 @@ class EpubService implements DocumentService {
 
     final spineEntries = await EpubParser.resolveSpineEntries(bookRef);
     final byteSizes = _extractSpineByteSizes(spineEntries);
+    final charLengths = await _extractSpineCharLengths(
+      spineEntries,
+      byteSizes,
+    );
     final initialIndices = <int>[initialChapterIndex];
     if (initialChapterIndex > 0) {
       final prevSize = byteSizes[initialChapterIndex - 1] ?? 0;
@@ -281,6 +289,7 @@ class EpubService implements DocumentService {
       chapterNodes: parsedBatch.chapterNodes,
       chapterAnchors: parsedBatch.chapterAnchors,
       chapterByteSizes: byteSizes,
+      chapterCharLengths: charLengths,
     );
   }
 
@@ -413,6 +422,82 @@ class EpubService implements DocumentService {
       chapterAnchors: parsedBatch.chapterAnchors,
       chapterByteSizes: byteSizes,
     );
+  }
+
+  /// Returns ordered character-length weights (each `>= 1`) for every spine
+  /// chapter in [filePath], falling back to raw XHTML byte sizes when needed.
+  Future<List<int>> extractChapterWeights(String filePath) async {
+    final cached = _bookCache.get(filePath);
+    if (cached != null &&
+        cached.metadata != null &&
+        cached.chapterCharLengths.isNotEmpty) {
+      return _buildOrderedWeights(cached);
+    }
+
+    final book = await openEpub(filePath, includeCover: false);
+    if (book.chapterCharLengths.isNotEmpty || book.chapterByteSizes.isNotEmpty) {
+      return _buildOrderedWeights(book);
+    }
+    return const <int>[];
+  }
+
+  static List<int> _buildOrderedWeights(CachedEpub book) {
+    final count = book.metadata?.chapterCount ??
+        book.metadata?.pageCount ??
+        book.chapterCharLengths.length;
+    if (count <= 0) return const <int>[];
+    return List<int>.generate(count, (i) {
+      final charLen = book.chapterCharLengths[i];
+      if (charLen != null && charLen > 0) return charLen;
+      final byteLen = book.chapterByteSizes[i];
+      if (byteLen != null && byteLen > 0) return byteLen;
+      return 1;
+    }, growable: false);
+  }
+
+  static const int _maxSpineTextBudgetBytes = 8 * 1024 * 1024;
+  static final RegExp _styleScriptRegex = RegExp(
+    r'<(style|script)\b[^>]*>[\s\S]*?</\1>',
+    caseSensitive: false,
+  );
+  static final RegExp _htmlTagRegex = RegExp(r'<[^>]*>');
+  static final RegExp _whitespaceRegex = RegExp(r'\s+');
+
+  static Future<Map<int, int>> _extractSpineCharLengths(
+    List<EpubSpineEntry> spineEntries,
+    Map<int, int> byteSizes,
+  ) async {
+    var totalBytes = 0;
+    for (final entry in spineEntries) {
+      totalBytes += byteSizes[entry.chapterIndex] ?? 0;
+    }
+
+    final useByteFallback = totalBytes > _maxSpineTextBudgetBytes;
+    final lengths = <int, int>{};
+
+    for (final entry in spineEntries) {
+      final idx = entry.chapterIndex;
+      if (useByteFallback) {
+        final bytes = byteSizes[idx] ?? 0;
+        lengths[idx] = bytes > 0 ? bytes : 1;
+        continue;
+      }
+
+      try {
+        final html = await entry.fileRef.readContentAsText();
+        final text = html
+            .replaceAll(_styleScriptRegex, ' ')
+            .replaceAll(_htmlTagRegex, ' ')
+            .replaceAll(_whitespaceRegex, ' ')
+            .trim();
+        lengths[idx] = text.isNotEmpty ? text.length : 1;
+      } catch (_) {
+        final bytes = byteSizes[idx] ?? 0;
+        lengths[idx] = bytes > 0 ? bytes : 1;
+      }
+    }
+
+    return lengths;
   }
 
   static Map<int, int> _extractSpineByteSizes(

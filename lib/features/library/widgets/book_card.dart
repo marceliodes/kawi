@@ -16,6 +16,7 @@ import '../../../core/utils/app_data_directory.dart';
 import '../../reader/models/document_models.dart';
 import '../../reader/providers/document_content_provider.dart';
 import '../../reader/services/document_extractor.dart';
+import '../../reader/services/reading_progress_calculator.dart';
 import '../providers/library_provider.dart';
 import '../services/document_ingestion_service.dart';
 import 'typeset_book_jacket.dart';
@@ -403,20 +404,61 @@ class _BookCardState extends ConsumerState<BookCard> {
                   }
 
                   if (progress != null) {
-                    final totalForProgress = isReflowable
-                        ? ref
+                    double? fraction;
+                    int pct = 0;
+
+                    if (isReflowable) {
+                      if (progress.progressFraction != null) {
+                        fraction = progress.progressFraction!.clamp(0.0, 1.0);
+                        pct = ReadingProgressCalculator.formatProgressPercent(
+                          fraction,
+                        );
+                      } else {
+                        // Pre-v7 fallback: try weighted chapter lengths first,
+                        // then fall back safely to chapter ratio if missing/unreadable.
+                        final weights = ref
+                            .watch(
+                              epubChapterWeightsProvider(document.filePath),
+                            )
+                            .whenOrNull(data: (w) => w);
+                        if (weights != null && weights.isNotEmpty) {
+                          fraction =
+                              ReadingProgressCalculator
+                                  .computeWeightedBookProgress(
+                                    chapterWeights: weights,
+                                    chapterIndex: progress.lastReadPageIndex,
+                                    intraChapterFraction: 0.0,
+                                  );
+                          pct = ReadingProgressCalculator.formatProgressPercent(
+                            fraction,
+                          );
+                        } else {
+                          final fallbackTotal = ref
                               .watch(
                                 epubChapterCountProvider(document.filePath),
                               )
-                              .asData
-                              ?.value
-                        : document.pageCount;
-                    if (totalForProgress != null && totalForProgress > 0) {
-                      final fraction =
-                          ((progress.lastReadPageIndex + 1) / totalForProgress)
+                              .whenOrNull(data: (c) => c) ??
+                              (document.pageCount > 0
+                                  ? document.pageCount
+                                  : null);
+                          if (fallbackTotal != null && fallbackTotal > 0) {
+                            fraction =
+                                ((progress.lastReadPageIndex + 1) /
+                                        fallbackTotal)
+                                    .clamp(0.0, 1.0);
+                            pct = (fraction * 100).toInt();
+                          }
+                        }
+                      }
+                    } else if (document.pageCount > 0) {
+                      fraction =
+                          ((progress.lastReadPageIndex + 1) /
+                                  document.pageCount)
                               .clamp(0.0, 1.0);
-                      final pct = (fraction * 100).toInt();
+                      pct = (fraction * 100).toInt();
+                    }
 
+                    if (fraction != null) {
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [

@@ -29,6 +29,7 @@ import '../services/document_extractor.dart';
 import '../services/mupdf_document_service.dart';
 import '../services/pdf_page_raster_cache.dart';
 import '../services/pdf_page_word_cache.dart';
+import '../services/reading_progress_calculator.dart';
 import '../../../shared/widgets/keyboard_shortcuts_dialog.dart';
 import '../../../shared/widgets/settings_modal.dart';
 import '../widgets/reader_canvas.dart';
@@ -150,9 +151,16 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   final ValueNotifier<String?> _chapterTitleNotifier = ValueNotifier<String?>(
     null,
   );
+  final ValueNotifier<double?> _bookProgressNotifier = ValueNotifier<double?>(
+    null,
+  );
   final ValueNotifier<int> _ttsBarCollapseTrigger = ValueNotifier<int>(0);
 
+  List<int> _chapterWeights = const [];
+  double _currentIntraChapterFraction = 0.0;
+  int _lastObservedChapterPageCount = 0;
   int _currentPageIndexInChapter = 0;
+  bool _lastKnownIsPaginated = true;
   List<PageChunk> _currentChapterPages = const [];
   double _currentScrollOffset = 0.0;
   String? _currentChapterTitle;
@@ -215,6 +223,55 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
     _loadInitialProgress();
     _reconcileDocumentMetadata();
+    if (_isReflowable) {
+      unawaited(_loadChapterWeights());
+    }
+  }
+
+  Future<void> _loadChapterWeights() async {
+    try {
+      final weights = await ref.read(
+        epubChapterWeightsProvider(widget.document.filePath).future,
+      );
+      if (!mounted || weights.isEmpty) return;
+      _chapterWeights = weights;
+      _recomputeBookProgress();
+    } catch (_) {}
+  }
+
+  double? _computeBookProgressFraction({
+    int? chapterIndex,
+    double? intraChapterFraction,
+  }) {
+    final chIdx = chapterIndex ?? _currentChapterIndex;
+    if (_isReflowable) {
+      final total = _chapterWeights.isNotEmpty
+          ? _chapterWeights.length
+          : _effectivePageCount;
+      if (total <= 0) return null;
+      return ReadingProgressCalculator.computeWeightedBookProgress(
+        chapterWeights: _chapterWeights,
+        chapterIndex: chIdx,
+        intraChapterFraction:
+            intraChapterFraction ?? _currentIntraChapterFraction,
+        totalChaptersFallback: total,
+      );
+    }
+    if (_effectivePageCount <= 0) return null;
+    return ((chIdx + 1) / _effectivePageCount).clamp(0.0, 1.0);
+  }
+
+  void _recomputeBookProgress({
+    int? chapterIndex,
+    double? intraChapterFraction,
+  }) {
+    final next = _computeBookProgressFraction(
+      chapterIndex: chapterIndex,
+      intraChapterFraction: intraChapterFraction,
+    );
+    if (_bookProgressNotifier.value != next) {
+      _bookProgressNotifier.value = next;
+    }
   }
 
   Future<void> _reconcileDocumentMetadata() async {
@@ -493,6 +550,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     _pageController.dispose();
     _activeChapterIndexNotifier.dispose();
     _chapterTitleNotifier.dispose();
+    _bookProgressNotifier.dispose();
     _ttsBarCollapseTrigger.dispose();
     _searchNotifier.clearSearch();
     PdfPageRasterCache.instance.evictForDocument(widget.document.filePath);
@@ -572,6 +630,24 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     if (chapterChanged || _currentChapterTitle == null) {
       _resolveChapterTitle(chapterIndex);
     }
+    final totalChapters = _chapterWeights.isNotEmpty
+        ? _chapterWeights.length
+        : _effectivePageCount;
+    final intraFraction = _currentChapterPages.isNotEmpty
+        ? ReadingProgressCalculator.computePaginatedIntraChapterFraction(
+            pageIndexInChapter: pageIndexInChapter >= 0
+                ? pageIndexInChapter
+                : _currentPageIndexInChapter,
+            totalPagesInChapter: _currentChapterPages.length,
+            chapterIndex: chapterIndex,
+            totalChapters: totalChapters,
+          )
+        : 0.0;
+    _currentIntraChapterFraction = intraFraction;
+    _recomputeBookProgress(
+      chapterIndex: chapterIndex,
+      intraChapterFraction: intraFraction,
+    );
     _debounceSaveProgress(
       chapterIndex,
       0.0,
@@ -580,6 +656,19 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     if (_isMobileViewport) {
       _hideChrome();
     }
+  }
+
+  void _onEpubContinuousProgressChanged(
+    int chapterIndex,
+    double intraChapterFraction,
+  ) {
+    if (_isRestoring || !_isReflowable) return;
+    _currentIntraChapterFraction = intraChapterFraction;
+    _recomputeBookProgress(
+      chapterIndex: chapterIndex,
+      intraChapterFraction: intraChapterFraction,
+    );
+    _debounceSaveProgress(chapterIndex, 0.0);
   }
 
   void _navigateToNextChapter() {
@@ -596,6 +685,12 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           _currentPageIndexInChapter = 0;
           _currentScrollOffset = 0.0;
         });
+        _currentIntraChapterFraction = 0.0;
+        _lastObservedChapterPageCount = 0;
+        _recomputeBookProgress(
+          chapterIndex: targetChapter,
+          intraChapterFraction: 0.0,
+        );
         _resolveChapterTitle(targetChapter);
         _debounceSaveProgress(targetChapter, 0.0, pageIndexInChapter: 0);
       } else {
@@ -618,7 +713,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
             -1; // Sentinel: resolve to pages.length - 1 once paginated
         _currentScrollOffset = 0.0;
       });
-
+      _lastObservedChapterPageCount = 0;
       _resolveChapterTitle(targetChapter);
       _debounceSaveProgress(targetChapter, 0.0, pageIndexInChapter: -1);
     } else {
@@ -698,6 +793,23 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                 : 0)
           : rawSentenceIndex;
       final resolvedOffset = offset ?? _currentScrollOffset;
+      final resolvedIntra =
+          (_isReflowable &&
+              _lastKnownIsPaginated &&
+              _currentChapterPages.isNotEmpty)
+          ? ReadingProgressCalculator.computePaginatedIntraChapterFraction(
+              pageIndexInChapter: resolvedSentenceIndex,
+              totalPagesInChapter: _currentChapterPages.length,
+              chapterIndex: resolvedPageIndex,
+              totalChapters: _chapterWeights.isNotEmpty
+                  ? _chapterWeights.length
+                  : _effectivePageCount,
+            )
+          : _currentIntraChapterFraction;
+      final resolvedProgressFraction = _computeBookProgressFraction(
+        chapterIndex: resolvedPageIndex,
+        intraChapterFraction: resolvedIntra,
+      );
 
       await db.updateProgress(
         ReadingProgressesCompanion.insert(
@@ -707,6 +819,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           lastReadScrollOffset: Value(resolvedOffset),
           anchorParagraphIndex: Value(effectiveAnchor?.paragraphIndex),
           anchorCharOffset: Value(effectiveAnchor?.charOffset),
+          progressFraction: Value(resolvedProgressFraction),
           currentChapter: Value(_currentChapterTitle),
           updatedAt: DateTime.now(),
         ),
@@ -747,6 +860,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       _currentScrollOffset = 0.0;
     });
     _activeChapterIndexNotifier.value = clampedPage;
+    if (isReflowable) {
+      _currentIntraChapterFraction = 0.0;
+      _lastObservedChapterPageCount = 0;
+      _recomputeBookProgress(
+        chapterIndex: clampedPage,
+        intraChapterFraction: 0.0,
+      );
+    }
 
     final settings = ref.read(readerSettingsProvider);
     if (settings.isPaginated) {
@@ -1661,6 +1782,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     final settings = ref.watch(readerSettingsProvider);
     final isTtsPlaying = ref.watch(ttsStateProvider.select((s) => s.isPlaying));
     final isReflowable = _isReflowable;
+    _lastKnownIsPaginated = settings.isPaginated;
 
     // Keep mounted reader viewport synced when the headless TTS session
     // advances chapters (including after background/lock-screen playback).
@@ -1938,6 +2060,29 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                     epubChunks = pagesAsync.asData?.value;
                     if (epubChunks != null && epubChunks.isNotEmpty) {
                       _currentChapterPages = epubChunks;
+                      if (_lastObservedChapterPageCount != epubChunks.length) {
+                        _lastObservedChapterPageCount = epubChunks.length;
+                        final totalForPostFrame = _chapterWeights.isNotEmpty
+                            ? _chapterWeights.length
+                            : _effectivePageCount;
+                        final intraForPostFrame =
+                            ReadingProgressCalculator
+                                .computePaginatedIntraChapterFraction(
+                                  pageIndexInChapter:
+                                      _currentPageIndexInChapter,
+                                  totalPagesInChapter: epubChunks.length,
+                                  chapterIndex: _currentChapterIndex,
+                                  totalChapters: totalForPostFrame,
+                                );
+                        _currentIntraChapterFraction = intraForPostFrame;
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (!mounted) return;
+                          _recomputeBookProgress(
+                            chapterIndex: _currentChapterIndex,
+                            intraChapterFraction: intraForPostFrame,
+                          );
+                        });
+                      }
                     }
                   } else {
                     _continuousInitialNodesChapter ??= _currentChapterIndex;
@@ -2027,6 +2172,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                           onNextChapter: _navigateToNextChapter,
                           onPreviousChapter: _navigateToPreviousChapter,
                           onEpubPageChanged: _onEpubPageChanged,
+                          onEpubContinuousProgressChanged:
+                              _onEpubContinuousProgressChanged,
                           onChapterChanged: (newChapterIndex) {
                             if (_currentChapterIndex != newChapterIndex) {
                               final isPaginated = ref
@@ -2314,19 +2461,44 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                     return ValueListenableBuilder<int>(
                       valueListenable: _activeChapterIndexNotifier,
                       builder: (context, activeChapterIdx, _) {
-                        return Text(
-                          (chapterTitle != null && chapterTitle.isNotEmpty)
-                              ? chapterTitle
-                              : (_isReflowable
-                                    ? 'Chapter ${activeChapterIdx + 1}'
-                                    : 'Page ${activeChapterIdx + 1}'),
-                          style: AppTypography.micro.copyWith(
-                            color: theme.textMuted,
-                            fontSize: 11,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.center,
+                        final baseTitle =
+                            (chapterTitle != null && chapterTitle.isNotEmpty)
+                            ? chapterTitle
+                            : (_isReflowable
+                                  ? 'Chapter ${activeChapterIdx + 1}'
+                                  : 'Page ${activeChapterIdx + 1}');
+                        if (!_isReflowable) {
+                          return Text(
+                            baseTitle,
+                            style: AppTypography.micro.copyWith(
+                              color: theme.textMuted,
+                              fontSize: 11,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                          );
+                        }
+                        return ValueListenableBuilder<double?>(
+                          valueListenable: _bookProgressNotifier,
+                          builder: (context, fraction, _) {
+                            final subtitle = fraction != null
+                                ? '$baseTitle · ${ReadingProgressCalculator.formatProgressPercent(fraction)}%'
+                                : baseTitle;
+                            return Text(
+                              subtitle,
+                              key: const ValueKey(
+                                'reader_top_bar_progress_subtitle',
+                              ),
+                              style: AppTypography.micro.copyWith(
+                                color: theme.textMuted,
+                                fontSize: 11,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
+                            );
+                          },
                         );
                       },
                     );
@@ -2437,19 +2609,42 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                         return ValueListenableBuilder<int>(
                           valueListenable: _activeChapterIndexNotifier,
                           builder: (context, activeChapterIdx, _) {
-                            return Text(
-                              (chapterTitle != null && chapterTitle.isNotEmpty)
-                                  ? chapterTitle
-                                  : (_isReflowable
-                                        ? 'Chapter ${activeChapterIdx + 1}'
-                                        : 'Page ${activeChapterIdx + 1}'),
-                              style: AppTypography.micro.copyWith(
-                                color: theme.textMuted,
-                                fontSize: 11,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              textAlign: TextAlign.center,
+                            final baseTitle =
+                                (chapterTitle != null &&
+                                    chapterTitle.isNotEmpty)
+                                ? chapterTitle
+                                : (_isReflowable
+                                      ? 'Chapter ${activeChapterIdx + 1}'
+                                      : 'Page ${activeChapterIdx + 1}');
+                            if (!_isReflowable) {
+                              return Text(
+                                baseTitle,
+                                style: AppTypography.micro.copyWith(
+                                  color: theme.textMuted,
+                                  fontSize: 11,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.center,
+                              );
+                            }
+                            return ValueListenableBuilder<double?>(
+                              valueListenable: _bookProgressNotifier,
+                              builder: (context, fraction, _) {
+                                final subtitle = fraction != null
+                                    ? '$baseTitle · ${ReadingProgressCalculator.formatProgressPercent(fraction)}%'
+                                    : baseTitle;
+                                return Text(
+                                  subtitle,
+                                  style: AppTypography.micro.copyWith(
+                                    color: theme.textMuted,
+                                    fontSize: 11,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  textAlign: TextAlign.center,
+                                );
+                              },
                             );
                           },
                         );

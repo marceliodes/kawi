@@ -378,5 +378,6 @@ void main() {
     expect(progress.lastReadSentenceIndex, 3);
     expect(progress.anchorParagraphIndex, isNull);
     expect(progress.anchorCharOffset, isNull);
+    expect(progress.progressFraction, isNull);
   });
 }
