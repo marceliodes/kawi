@@ -532,7 +532,7 @@ void main() {
         expect(find.textContaining('id.web.marcelio.kawi'), findsOneWidget);
         expect(find.textContaining('Downloaded Voices: 1'), findsOneWidget);
 
-        await tester.tap(find.text('Copy Debug Info'));
+        await tester.tap(find.text('Copy Debug Info + Logs'));
         await tester.pump();
         expect(copiedClipboard, isNotNull);
         expect(copiedClipboard, contains('App ID: id.web.marcelio.kawi'));
@@ -541,6 +541,7 @@ void main() {
           contains('Active TTS Engine: kokoro (Default (af))'),
         );
         expect(copiedClipboard, contains('Theme: Paper'));
+        expect(copiedClipboard, contains('<summary>Recent Logs (0 lines)</summary>'));
         expect(find.text('Copied'), findsOneWidget);
 
         // Wait out 2s copy feedback timer cleanly

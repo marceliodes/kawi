@@ -479,11 +479,11 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
       ref.read(ttsStateProvider.notifier).speak(textToRead);
       unawaited(_resolveAndSyncMetadata(document, chapterIndex, generation));
       return true;
-    } catch (e, st) {
-      AppLogger.w(
-        '[TtsSessionNotifier] Failed to extract chapter $chapterIndex: $e',
-        e,
-        st,
+    } catch (e) {
+      // Extraction errors are already logged at the DocumentExtractor boundary;
+      // avoid duplicating the same failure under a second tag.
+      AppLogger.d(
+        '[TtsSessionNotifier] Skipped chapter $chapterIndex after extraction error: $e',
       );
       return false;
     }

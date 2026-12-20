@@ -8,6 +8,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/theme/reader_theme.dart';
 import 'core/theme/reader_theme_tokens.dart';
 import 'core/theme/theme_provider.dart';
+import 'core/utils/app_info_service.dart';
+import 'core/utils/logger.dart';
+import 'core/utils/rolling_file_logger.dart';
 import 'features/library/screens/kawi_shell.dart';
 import 'features/reader/screens/reader_screen.dart';
 import 'features/tts/providers/tts_provider.dart';
@@ -20,7 +23,60 @@ final GlobalKey<NavigatorState> kawiNavigatorKey = GlobalKey<NavigatorState>();
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   _configureImageCacheForDevice();
+  _initializeErrorLogging();
   runApp(const ProviderScope(child: KawiApp()));
+}
+
+void _initializeErrorLogging() {
+  final isFlutterTest =
+      !kIsWeb && Platform.environment.containsKey('FLUTTER_TEST');
+
+  if (!kIsWeb && !isFlutterTest) {
+    // Synchronously chain the async init + session banner write as the very
+    // first task in the rolling log queue so early startup errors always queue
+    // after the banner without blocking runApp().
+    AppLogger.initializeFileLogging(
+      bannerInfoLoader: () async {
+        final info = await KawiAppInfo.load();
+        return (
+          versionWithBuild: info.versionWithBuild,
+          platformSummary: info.osSummary,
+        );
+      },
+    );
+  }
+
+  final previousFlutterError = FlutterError.onError;
+  FlutterError.onError = (FlutterErrorDetails details) {
+    if (previousFlutterError != null) {
+      previousFlutterError(details);
+    } else {
+      FlutterError.presentError(details);
+    }
+    AppLogger.logTagged(
+      level: LogLevel.error,
+      tag: details.library ?? 'FlutterError',
+      message: details.exceptionAsString(),
+      error: details.exception,
+      stackTrace: details.stack,
+      echoToConsole: false,
+    );
+  };
+
+  final previousPlatformError = PlatformDispatcher.instance.onError;
+  PlatformDispatcher.instance.onError = (Object error, StackTrace stack) {
+    AppLogger.logTagged(
+      level: LogLevel.fatal,
+      tag: 'PlatformDispatcher',
+      message: 'Uncaught platform/async error: $error',
+      error: error,
+      stackTrace: stack,
+    );
+    if (previousPlatformError != null) {
+      return previousPlatformError(error, stack);
+    }
+    return !kDebugMode;
+  };
 }
 
 void _configureImageCacheForDevice() {
@@ -47,10 +103,15 @@ class KawiApp extends ConsumerStatefulWidget {
 
 class _KawiAppState extends ConsumerState<KawiApp> {
   StreamSubscription<void>? _notificationClickSub;
+  AppLifecycleListener? _lifecycleListener;
 
   @override
   void initState() {
     super.initState();
+    _lifecycleListener = AppLifecycleListener(
+      onPause: () => unawaited(AppLogger.flush()),
+      onDetach: () => unawaited(AppLogger.flush()),
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final bridge = ref.read(ttsServiceProvider).mediaSessionBridge;
@@ -76,6 +137,7 @@ class _KawiAppState extends ConsumerState<KawiApp> {
 
   @override
   void dispose() {
+    _lifecycleListener?.dispose();
     _notificationClickSub?.cancel();
     super.dispose();
   }

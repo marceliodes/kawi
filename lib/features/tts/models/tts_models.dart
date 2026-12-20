@@ -499,3 +499,21 @@ class TtsErrorEvent extends TtsEvent {
   const TtsErrorEvent(this.errorMessage);
   final String errorMessage;
 }
+
+/// Log entry forwarded from [TtsIsolateWorker] / [TtsEngineBridge] over the
+/// existing worker `SendPort` so only the main isolate writes to `kawi.log`.
+class TtsWorkerLogEvent extends TtsEvent {
+  const TtsWorkerLogEvent({
+    required this.levelName,
+    required this.message,
+    this.tag,
+    this.error,
+    this.stackTrace,
+  });
+
+  final String levelName;
+  final String message;
+  final String? tag;
+  final String? error;
+  final String? stackTrace;
+}

@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import '../../../core/utils/logger.dart';
+import '../../../core/utils/rolling_file_logger.dart';
 import '../models/document_models.dart';
 import 'document_service.dart';
 import 'epub_service.dart';
@@ -177,14 +179,36 @@ abstract final class DocumentExtractor {
     };
   }
 
+  static Future<T> _guard<T>(
+    String operation,
+    String filePath,
+    Future<T> Function() action,
+  ) async {
+    try {
+      return await action();
+    } catch (e, st) {
+      final format = DocumentFormat.normalize(filePath);
+      AppLogger.logTagged(
+        level: LogLevel.error,
+        tag: 'DocumentExtractor',
+        message: '[$operation] Failed ($format): $e',
+        error: e,
+        stackTrace: st,
+      );
+      rethrow;
+    }
+  }
+
   /// Extracts original embedded cover image bytes for formats that carry
   /// embedded covers (`.epub`, `.fb2`).
   static Future<Uint8List?> extractCoverBytes(String filePath) {
-    return switch (DocumentFormat.normalize(filePath)) {
-      'epub' => EpubService.instance.extractEpubCoverBytes(filePath),
-      'fb2' => Fb2DocumentService.instance.extractCoverBytes(filePath),
-      _ => Future.value(),
-    };
+    return _guard('extractCoverBytes', filePath, () {
+      return switch (DocumentFormat.normalize(filePath)) {
+        'epub' => EpubService.instance.extractEpubCoverBytes(filePath),
+        'fb2' => Fb2DocumentService.instance.extractCoverBytes(filePath),
+        _ => Future.value(),
+      };
+    });
   }
 
   /// Resolves a TOC fragment identifier (`#id`) within [chapterIndex] to a
@@ -194,29 +218,31 @@ abstract final class DocumentExtractor {
     int chapterIndex,
     String fragmentId,
   ) {
-    return switch (DocumentFormat.normalize(filePath)) {
-      'epub' => EpubService.instance.resolveFragmentParagraphIndex(
-        filePath,
-        chapterIndex,
-        fragmentId,
-      ),
-      'fb2' => Fb2DocumentService.instance.resolveFragmentParagraphIndex(
-        filePath,
-        chapterIndex,
-        fragmentId,
-      ),
-      'md' => MarkdownDocumentService.instance.resolveFragmentParagraphIndex(
-        filePath,
-        chapterIndex,
-        fragmentId,
-      ),
-      'txt' => PlainTextDocumentService.instance.resolveFragmentParagraphIndex(
-        filePath,
-        chapterIndex,
-        fragmentId,
-      ),
-      _ => Future.value(),
-    };
+    return _guard('resolveFragmentParagraphIndex', filePath, () {
+      return switch (DocumentFormat.normalize(filePath)) {
+        'epub' => EpubService.instance.resolveFragmentParagraphIndex(
+          filePath,
+          chapterIndex,
+          fragmentId,
+        ),
+        'fb2' => Fb2DocumentService.instance.resolveFragmentParagraphIndex(
+          filePath,
+          chapterIndex,
+          fragmentId,
+        ),
+        'md' => MarkdownDocumentService.instance.resolveFragmentParagraphIndex(
+          filePath,
+          chapterIndex,
+          fragmentId,
+        ),
+        'txt' => PlainTextDocumentService.instance.resolveFragmentParagraphIndex(
+          filePath,
+          chapterIndex,
+          fragmentId,
+        ),
+        _ => Future.value(),
+      };
+    });
   }
 
   /// Releases heavy in-memory chapter ASTs / parsed document payloads for
@@ -239,21 +265,27 @@ abstract final class DocumentExtractor {
   /// Extracts ordered per-chapter weights (character lengths for EPUB, raw
   /// byte/text sizes for other reflowable formats) used for weighted book
   /// reading progress. Returns an empty list for fixed-layout documents.
-  static Future<List<int>> extractChapterWeights(String filePath) async {
-    final normalized = DocumentFormat.normalize(filePath);
-    if (normalized == 'epub') {
-      return EpubService.instance.extractChapterWeights(filePath);
-    }
-    if (normalized == 'fb2' || normalized == 'md' || normalized == 'txt') {
-      final meta = await extractMetadata(filePath, includeCover: false);
-      final count = meta.chapterCount ?? meta.pageCount;
-      if (count <= 0) return const <int>[];
-      return List<int>.generate(count, (i) {
-        final size = getCachedChapterByteSize(filePath, i);
-        return (size != null && size > 0) ? size : 1;
-      }, growable: false);
-    }
-    return const <int>[];
+  static Future<List<int>> extractChapterWeights(String filePath) {
+    return _guard('extractChapterWeights', filePath, () async {
+      final normalized = DocumentFormat.normalize(filePath);
+      if (normalized == 'epub') {
+        return EpubService.instance.extractChapterWeights(filePath);
+      }
+      if (normalized == 'fb2' || normalized == 'md' || normalized == 'txt') {
+        // Call the underlying service directly to avoid double-logging via extractMetadata.
+        final meta = await _serviceFor(filePath).extractMetadata(
+          filePath,
+          includeCover: false,
+        );
+        final count = meta.chapterCount ?? meta.pageCount;
+        if (count <= 0) return const <int>[];
+        return List<int>.generate(count, (i) {
+          final size = getCachedChapterByteSize(filePath, i);
+          return (size != null && size > 0) ? size : 1;
+        }, growable: false);
+      }
+      return const <int>[];
+    });
   }
 
   /// Extracts document metadata, page/chapter count, and cover raster (if present).
@@ -261,20 +293,26 @@ abstract final class DocumentExtractor {
     String filePath, {
     bool includeCover = true,
   }) {
-    return _serviceFor(filePath).extractMetadata(
-      filePath,
-      includeCover: includeCover,
-    );
+    return _guard('extractMetadata', filePath, () {
+      return _serviceFor(filePath).extractMetadata(
+        filePath,
+        includeCover: includeCover,
+      );
+    });
   }
 
   /// Extracts the hierarchical Table of Contents (Outline).
   static Future<List<TocEntry>> extractTableOfContents(String filePath) {
-    return _serviceFor(filePath).extractTableOfContents(filePath);
+    return _guard('extractTableOfContents', filePath, () {
+      return _serviceFor(filePath).extractTableOfContents(filePath);
+    });
   }
 
   /// Extracts the plain text and word-level bounding coordinates for [pageIndex].
   static Future<PageContent> extractPageText(String filePath, int pageIndex) {
-    return _serviceFor(filePath).extractPageText(filePath, pageIndex);
+    return _guard('extractPageText', filePath, () {
+      return _serviceFor(filePath).extractPageText(filePath, pageIndex);
+    });
   }
 
   /// Extracts semantic document nodes (paragraphs, headings, images) for reflowable chapters.
@@ -282,6 +320,8 @@ abstract final class DocumentExtractor {
     String filePath,
     int chapterIndex,
   ) {
-    return _serviceFor(filePath).extractChapterNodes(filePath, chapterIndex);
+    return _guard('extractChapterNodes', filePath, () {
+      return _serviceFor(filePath).extractChapterNodes(filePath, chapterIndex);
+    });
   }
 }

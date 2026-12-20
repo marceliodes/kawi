@@ -1,10 +1,10 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
+import '../../core/services/diagnostic_log_coordinator.dart';
 import '../../core/theme/reader_theme.dart';
 import '../../core/theme/spacing.dart';
 import '../../core/theme/theme_provider.dart';
@@ -30,6 +30,9 @@ class _AboutTabState extends ConsumerState<AboutTab> {
   bool _showDiagnostics = false;
   bool _copiedDiagnostics = false;
   bool _isCheckingUpdate = false;
+  bool _isExportingLogs = false;
+  bool _isClearingLogs = false;
+  int _logSizeBytes = 0;
   UpdateCheckResult? _updateResult;
   Timer? _copiedResetTimer;
 
@@ -57,9 +60,23 @@ class _AboutTabState extends ConsumerState<AboutTab> {
   ];
 
   @override
+  void initState() {
+    super.initState();
+    unawaited(_refreshLogSize());
+  }
+
+  @override
   void dispose() {
     _copiedResetTimer?.cancel();
     super.dispose();
+  }
+
+  Future<void> _refreshLogSize() async {
+    final size = await ref
+        .read(diagnosticLogCoordinatorProvider)
+        .getTotalLogSizeBytes();
+    if (!mounted) return;
+    setState(() => _logSizeBytes = size);
   }
 
   String _buildDebugInfo({
@@ -82,7 +99,9 @@ class _AboutTabState extends ConsumerState<AboutTab> {
   }
 
   Future<void> _copyDiagnostics(String debugInfo) async {
-    await Clipboard.setData(ClipboardData(text: debugInfo));
+    await ref
+        .read(diagnosticLogCoordinatorProvider)
+        .copyDebugInfoAndLogs(debugInfo: debugInfo);
     if (!mounted) return;
     _copiedResetTimer?.cancel();
     setState(() => _copiedDiagnostics = true);
@@ -91,6 +110,53 @@ class _AboutTabState extends ConsumerState<AboutTab> {
         setState(() => _copiedDiagnostics = false);
       }
     });
+    unawaited(_refreshLogSize());
+  }
+
+  Future<void> _exportLogs(BuildContext context, String debugInfo) async {
+    if (_isExportingLogs) return;
+    setState(() => _isExportingLogs = true);
+    try {
+      final result = await ref
+          .read(diagnosticLogCoordinatorProvider)
+          .exportLogFile(debugInfo: debugInfo);
+      if (!mounted) return;
+      if (result is DiagnosticLogExportSuccess && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Exported ${result.fileName}')),
+        );
+      }
+      unawaited(_refreshLogSize());
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Failed to export log file')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isExportingLogs = false);
+      }
+    }
+  }
+
+  Future<void> _clearLogs(BuildContext context) async {
+    if (_isClearingLogs) return;
+    setState(() => _isClearingLogs = true);
+    try {
+      await ref.read(diagnosticLogCoordinatorProvider).clearLogs();
+      if (!mounted) return;
+      setState(() => _logSizeBytes = 0);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Error logs cleared')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isClearingLogs = false);
+      }
+    }
   }
 
   Future<void> _checkForUpdates(KawiAppInfo appInfo) async {
@@ -140,7 +206,7 @@ class _AboutTabState extends ConsumerState<AboutTab> {
         const SizedBox(height: Spacing.md),
         _buildLinksGrid(context, theme),
         const SizedBox(height: Spacing.md),
-        _buildDiagnosticsCard(theme, debugInfo),
+        _buildDiagnosticsCard(context, theme, debugInfo),
         if (isDesktopShortcutPlatform()) ...[
           const SizedBox(height: Spacing.md),
           _buildKeyboardShortcutsRow(context, theme),
@@ -552,7 +618,14 @@ class _AboutTabState extends ConsumerState<AboutTab> {
     );
   }
 
-  Widget _buildDiagnosticsCard(ReaderThemeData theme, String debugInfo) {
+  Widget _buildDiagnosticsCard(
+    BuildContext context,
+    ReaderThemeData theme,
+    String debugInfo,
+  ) {
+    final logSizeLabel = DiagnosticLogCoordinator.formatLogSize(_logSizeBytes);
+    final hasLogs = _logSizeBytes > 0;
+
     return Container(
       padding: const EdgeInsets.all(Spacing.sm),
       decoration: BoxDecoration(
@@ -580,29 +653,21 @@ class _AboutTabState extends ConsumerState<AboutTab> {
                   ),
                 ),
               ),
-              TextButton.icon(
-                onPressed: () => _copyDiagnostics(debugInfo),
-                style: TextButton.styleFrom(
-                  foregroundColor: theme.accent,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: Spacing.xs,
-                    vertical: 4,
-                  ),
-                  minimumSize: Size.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: Spacing.xs,
+                  vertical: 2,
                 ),
-                icon: PhosphorIcon(
-                  _copiedDiagnostics
-                      ? PhosphorIconsFill.checkCircle
-                      : PhosphorIconsLight.copy,
-                  size: 15,
-                  color: theme.accent,
+                decoration: BoxDecoration(
+                  color: theme.bgCard,
+                  borderRadius: BorderRadius.circular(Radii.sm),
+                  border: Border.all(color: theme.borderSubtle),
                 ),
-                label: Text(
-                  _copiedDiagnostics ? 'Copied' : 'Copy Debug Info',
+                child: Text(
+                  'Logs: $logSizeLabel',
                   style: AppTypography.micro.copyWith(
-                    color: theme.accent,
-                    fontWeight: FontWeight.w600,
+                    color: theme.textMuted,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
               ),
@@ -620,6 +685,98 @@ class _AboutTabState extends ConsumerState<AboutTab> {
                       : PhosphorIconsLight.caretDown,
                   size: 16,
                   color: theme.textMuted,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: Spacing.xs),
+          Wrap(
+            spacing: Spacing.xs,
+            runSpacing: Spacing.xs,
+            children: [
+              TextButton.icon(
+                onPressed: () => _copyDiagnostics(debugInfo),
+                style: TextButton.styleFrom(
+                  foregroundColor: theme.accent,
+                  backgroundColor: theme.accent.withValues(alpha: 0.08),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: Spacing.sm,
+                    vertical: 6,
+                  ),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                icon: PhosphorIcon(
+                  _copiedDiagnostics
+                      ? PhosphorIconsFill.checkCircle
+                      : PhosphorIconsLight.copy,
+                  size: 14,
+                  color: theme.accent,
+                ),
+                label: Text(
+                  _copiedDiagnostics ? 'Copied' : 'Copy Debug Info + Logs',
+                  style: AppTypography.micro.copyWith(
+                    color: theme.accent,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: _isExportingLogs
+                    ? null
+                    : () => _exportLogs(context, debugInfo),
+                style: TextButton.styleFrom(
+                  foregroundColor: theme.textPrimary,
+                  backgroundColor: theme.bgCard,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: Spacing.sm,
+                    vertical: 6,
+                  ),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                icon: PhosphorIcon(
+                  PhosphorIconsLight.export,
+                  size: 14,
+                  color: theme.textMuted,
+                ),
+                label: Text(
+                  _isExportingLogs ? 'Exporting...' : 'Export Log File',
+                  style: AppTypography.micro.copyWith(
+                    color: theme.textPrimary,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: (!hasLogs || _isClearingLogs)
+                    ? null
+                    : () => _clearLogs(context),
+                style: TextButton.styleFrom(
+                  foregroundColor: theme.textMuted,
+                  backgroundColor: theme.bgCard,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: Spacing.sm,
+                    vertical: 6,
+                  ),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                icon: PhosphorIcon(
+                  PhosphorIconsLight.trash,
+                  size: 14,
+                  color: hasLogs
+                      ? theme.textMuted
+                      : theme.textMuted.withValues(alpha: 0.4),
+                ),
+                label: Text(
+                  'Clear Logs',
+                  style: AppTypography.micro.copyWith(
+                    color: hasLogs
+                        ? theme.textMuted
+                        : theme.textMuted.withValues(alpha: 0.4),
+                    fontWeight: FontWeight.w500,
+                  ),
                 ),
               ),
             ],

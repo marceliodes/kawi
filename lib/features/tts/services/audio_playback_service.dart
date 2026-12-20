@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../../../core/utils/logger.dart';
+import '../../../core/utils/rolling_file_logger.dart';
 import '../../../core/utils/wav_encoder.dart';
 import '../../reader/models/reading_anchor.dart';
 import '../models/tts_models.dart';
@@ -184,7 +185,9 @@ class AudioPlaybackService {
 
   Isolate? _isolate;
   SendPort? _toIsolatePort;
-  final ReceivePort _fromIsolatePort = ReceivePort();
+  ReceivePort? _fromIsolatePort;
+  StreamSubscription<dynamic>? _fromIsolateSub;
+  Completer<void>? _initCompleter;
   final List<TtsCommand> _pendingCommands = [];
 
   final ValueNotifier<TtsState> stateNotifier = ValueNotifier<TtsState>(
@@ -241,6 +244,7 @@ class AudioPlaybackService {
       unawaited(KokoroModelStorage().ensureEspeakData());
     }
 
+    await _playerCompleteSubscription?.cancel();
     _playerCompleteSubscription = _audioPlayer.onPlayerComplete.listen(
       (_) {
         unawaited(_onAudioPlaybackComplete(expectedToken: _armedPlayToken));
@@ -262,16 +266,23 @@ class AudioPlaybackService {
       },
     );
 
-    final completer = Completer<void>();
+    await _fromIsolateSub?.cancel();
+    _fromIsolateSub = null;
+    _fromIsolatePort?.close();
+    final fromPort = ReceivePort();
+    _fromIsolatePort = fromPort;
 
-    _fromIsolatePort.listen((message) {
+    final completer = Completer<void>();
+    _initCompleter = completer;
+
+    _fromIsolateSub = fromPort.listen((message) {
       if (message is IsolateReadyEvent) {
         _toIsolatePort = message.isolateSendPort;
 
         final rootToken = RootIsolateToken.instance;
         _toIsolatePort?.send(
           InitIsolateCommand(
-            _fromIsolatePort.sendPort,
+            fromPort.sendPort,
             rootIsolateToken: rootToken,
           ),
         );
@@ -372,6 +383,22 @@ class AudioPlaybackService {
         _activePlayToken++;
         _prebufferedQueue.clear();
         _enqueuePlayerOpSafe(() => _audioPlayer.stop());
+      } else if (message is TtsWorkerLogEvent) {
+        final level = switch (message.levelName) {
+          'fatal' => LogLevel.fatal,
+          'error' => LogLevel.error,
+          _ => LogLevel.warn,
+        };
+        AppLogger.logTagged(
+          level: level,
+          tag: message.tag ?? 'TTS Isolate',
+          message: message.message,
+          error: message.error,
+          stackTrace: message.stackTrace != null
+              ? StackTrace.fromString(message.stackTrace!)
+              : null,
+          echoToConsole: false,
+        );
       } else if (message is TtsErrorEvent) {
         debugPrint(
           '[AudioPlaybackService] TTS Isolate Error: ${message.errorMessage}',
@@ -384,16 +411,89 @@ class AudioPlaybackService {
           playbackState: TtsPlaybackState.stopped,
           isLoadingAudio: false,
         );
+      } else if (message is List && message.length == 2) {
+        // Uncaught isolate crash forwarded via `Isolate.spawn(..., onError: ...)`.
+        _handleWorkerIsolateCrash(message[0], message[1]);
       }
     });
 
-    _isolate = await Isolate.spawn(
-      _workerEntryPoint,
-      _fromIsolatePort.sendPort,
+    try {
+      _isolate = await Isolate.spawn(
+        _workerEntryPoint,
+        fromPort.sendPort,
+        onError: fromPort.sendPort,
+      );
+
+      await completer.future;
+      if (!_isDisposed && identical(_fromIsolatePort, fromPort)) {
+        _isInitialized = true;
+      }
+    } catch (e) {
+      if (identical(_fromIsolatePort, fromPort)) {
+        _cleanupDeadWorkerRefs(error: e);
+      }
+      rethrow;
+    } finally {
+      if (identical(_initCompleter, completer)) {
+        _initCompleter = null;
+      }
+    }
+  }
+
+  void _handleWorkerIsolateCrash(Object? rawError, Object? rawStack) {
+    final stackTrace = rawStack != null && '$rawStack'.trim().isNotEmpty
+        ? StackTrace.fromString('$rawStack')
+        : null;
+    AppLogger.logTagged(
+      level: LogLevel.fatal,
+      tag: 'TTS Isolate',
+      message: 'Uncaught TTS worker isolate error: $rawError',
+      error: rawError,
+      stackTrace: stackTrace,
     );
 
-    await completer.future;
-    _isInitialized = true;
+    _cleanupDeadWorkerRefs(
+      error: StateError('TTS worker isolate crashed: $rawError'),
+    );
+
+    _playbackGeneration++;
+    _activePlayToken++;
+    _isAudioPlaying = false;
+    _isWaitingForAudio = false;
+    _activePlayingIndex = null;
+    _armedPlayToken = null;
+    _cancelCompletionWatchdog();
+    _prebufferedQueue.clear();
+    _enqueuePlayerOpSafe(() => _audioPlayer.stop());
+
+    if (!_isDisposed) {
+      stateNotifier.value = stateNotifier.value.copyWith(
+        playbackState: TtsPlaybackState.stopped,
+        isLoadingAudio: false,
+        errorMessage: 'TTS engine encountered an unexpected error.',
+      );
+    }
+  }
+
+  void _cleanupDeadWorkerRefs({Object? error}) {
+    _isInitialized = false;
+    _initFuture = null;
+    _toIsolatePort = null;
+    final pendingInit = _initCompleter;
+    _initCompleter = null;
+    if (pendingInit != null && !pendingInit.isCompleted) {
+      if (error != null) {
+        pendingInit.completeError(error);
+      } else {
+        pendingInit.complete();
+      }
+    }
+    unawaited(_fromIsolateSub?.cancel());
+    _fromIsolateSub = null;
+    _fromIsolatePort?.close();
+    _fromIsolatePort = null;
+    _isolate?.kill(priority: Isolate.immediate);
+    _isolate = null;
   }
 
   void _handleWorkerStateUpdate(TtsState workerState) {
@@ -1237,7 +1337,16 @@ class AudioPlaybackService {
     } catch (_) {}
     unawaited(_cleanupTempFiles());
     _sendCommand(const DisposeCommand());
-    _fromIsolatePort.close();
+    final pendingInit = _initCompleter;
+    _initCompleter = null;
+    if (pendingInit != null && !pendingInit.isCompleted) {
+      pendingInit.complete();
+    }
+    unawaited(_fromIsolateSub?.cancel());
+    _fromIsolateSub = null;
+    _fromIsolatePort?.close();
+    _fromIsolatePort = null;
+    _toIsolatePort = null;
     _isolate?.kill(priority: Isolate.immediate);
     _isolate = null;
     stateNotifier.removeListener(_syncMediaSessionState);

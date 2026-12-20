@@ -78,6 +78,17 @@ class TtsIsolateWorker {
   }
 
   void _init() {
+    AppLogger.setIsolateForwarder((level, message, error, stackTrace, tag) {
+      _toMainPort.send(
+        TtsWorkerLogEvent(
+          levelName: level.name,
+          message: message,
+          tag: tag,
+          error: error?.toString(),
+          stackTrace: stackTrace?.toString(),
+        ),
+      );
+    });
     _toMainPort.send(IsolateReadyEvent(_fromMainPort.sendPort));
 
     _fromMainPort.listen((message) {
@@ -210,6 +221,7 @@ class TtsIsolateWorker {
         );
 
       case DisposeCommand():
+        AppLogger.setIsolateForwarder(null);
         _cancelIdleUnloadTimer();
         _invalidateLookahead();
         _activeVoiceId = null;
@@ -509,6 +521,7 @@ class TtsIsolateWorker {
             _synthesizingIndex = null;
           }
           _state = _state.copyWith(playbackState: TtsPlaybackState.stopped);
+          AppLogger.w('[TTS Worker] TTS synthesis produced no audio.');
           _toMainPort.send(
             const TtsErrorEvent('TTS synthesis produced no audio.'),
           );

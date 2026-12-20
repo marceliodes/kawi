@@ -953,7 +953,7 @@ class PiperEngineBridge implements TtsEngineBridge {
       _initialized = true;
     } catch (e, st) {
       AppLogger.e(
-        '>>> [PIPER BRIDGE] Native initialization error: $e\n$st <<<',
+        '>>> [PIPER BRIDGE] Native initialization error: $e <<<',
         e,
         st,
       );
@@ -1035,7 +1035,7 @@ class PiperEngineBridge implements TtsEngineBridge {
       } catch (e, st) {
         _isSpeaking = false;
         AppLogger.e(
-          '>>> [PIPER BRIDGE] ERROR in Piper synthesis: $e\n$st <<<',
+          '>>> [PIPER BRIDGE] ERROR in Piper synthesis: $e <<<',
           e,
           st,
         );
