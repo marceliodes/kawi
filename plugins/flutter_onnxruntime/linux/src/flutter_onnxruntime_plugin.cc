@@ -13,31 +13,205 @@
 #include "session_manager.h"
 #include "tensor_manager.h"
 #include "value_conversion.h"
+#include <condition_variable>
 #include <cstring>
-#include <map>
+#include <deque>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <onnxruntime_cxx_api.h>
 #include <string>
+#include <thread>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #define FLUTTER_ONNXRUNTIME_PLUGIN(obj)                                                                                \
   (G_TYPE_CHECK_INSTANCE_CAST((obj), flutter_onnxruntime_plugin_get_type(), FlutterOnnxruntimePlugin))
 
+namespace {
+
+class PluginState;
+
+struct CompletedResponse {
+  FlMethodCall *method_call;
+  FlMethodResponse *response;
+};
+
+struct CompletedResponseQueue {
+  std::mutex mutex;
+  std::deque<CompletedResponse> items;
+  bool idle_scheduled = false;
+};
+
+static FlMethodResponse *execute_method_call(PluginState *state, FlMethodCall *method_call);
+
+static void flush_completed_responses_on_main_thread(CompletedResponseQueue &queue) {
+  std::deque<CompletedResponse> local_items;
+  {
+    std::lock_guard<std::mutex> lock(queue.mutex);
+    local_items.swap(queue.items);
+    queue.idle_scheduled = false;
+  }
+
+  for (CompletedResponse &item : local_items) {
+    g_autoptr(GError) error = nullptr;
+    if (!fl_method_call_respond(item.method_call, item.response, &error)) {
+      g_warning("flutter_onnxruntime: Failed to send method response: %s",
+                error != nullptr ? error->message : "unknown error");
+    }
+    g_object_unref(item.response);
+    g_object_unref(item.method_call);
+  }
+}
+
+static gboolean flush_completed_responses_cb(gpointer user_data) {
+  auto *queue_ptr = static_cast<std::shared_ptr<CompletedResponseQueue> *>(user_data);
+  if (queue_ptr != nullptr && *queue_ptr != nullptr) {
+    try {
+      flush_completed_responses_on_main_thread(**queue_ptr);
+    } catch (const std::exception &e) {
+      g_warning("flutter_onnxruntime: Error flushing completed responses: %s", e.what());
+    } catch (...) {
+      g_warning("flutter_onnxruntime: Unknown error flushing completed responses");
+    }
+  }
+  return G_SOURCE_REMOVE;
+}
+
+static void destroy_completed_queue_ref(gpointer user_data) {
+  delete static_cast<std::shared_ptr<CompletedResponseQueue> *>(user_data);
+}
+
+class PluginState {
+public:
+  PluginState()
+      : session_manager_(std::make_unique<SessionManager>()),
+        tensor_manager_(std::make_unique<TensorManager>()),
+        completed_queue_(std::make_shared<CompletedResponseQueue>()),
+        stopping_(false) {
+    // Start the dedicated worker thread only after all other members are initialized.
+    worker_thread_ = std::thread(&PluginState::WorkerLoop, this);
+  }
+
+  ~PluginState() { ShutdownOnMainThread(); }
+
+  PluginState(const PluginState &) = delete;
+  PluginState &operator=(const PluginState &) = delete;
+
+  SessionManager *session_manager() const { return session_manager_.get(); }
+  TensorManager *tensor_manager() const { return tensor_manager_.get(); }
+
+  bool Enqueue(FlMethodCall *method_call) {
+    {
+      std::lock_guard<std::mutex> lock(queue_mutex_);
+      if (stopping_) {
+        return false;
+      }
+      task_queue_.push_back(nullptr);
+      task_queue_.back() = FL_METHOD_CALL(g_object_ref(method_call));
+    }
+    queue_cv_.notify_one();
+    return true;
+  }
+
+  void ShutdownOnMainThread() {
+    std::deque<FlMethodCall *> cancelled_calls;
+    {
+      std::lock_guard<std::mutex> lock(queue_mutex_);
+      stopping_ = true;
+      cancelled_calls.swap(task_queue_);
+    }
+    queue_cv_.notify_all();
+
+    if (worker_thread_.joinable()) {
+      worker_thread_.join();
+    }
+
+    if (completed_queue_ != nullptr) {
+      flush_completed_responses_on_main_thread(*completed_queue_);
+    }
+
+    for (FlMethodCall *call : cancelled_calls) {
+      g_autoptr(FlMethodResponse) response = FL_METHOD_RESPONSE(
+          fl_method_error_response_new("PLUGIN_DISPOSED", "Plugin disposed before method call executed", nullptr));
+      g_autoptr(GError) error = nullptr;
+      if (!fl_method_call_respond(call, response, &error)) {
+        g_warning("flutter_onnxruntime: Failed to send dispose response: %s",
+                  error != nullptr ? error->message : "unknown error");
+      }
+      g_object_unref(call);
+    }
+
+    // Destroy tensors before sessions/env because Ort::Value objects may reference ORT allocators.
+    tensor_manager_.reset();
+    session_manager_.reset();
+  }
+
+private:
+  void WorkerLoop() {
+    while (true) {
+      FlMethodCall *call = nullptr;
+      {
+        std::unique_lock<std::mutex> lock(queue_mutex_);
+        queue_cv_.wait(lock, [this]() { return stopping_ || !task_queue_.empty(); });
+        if (stopping_) {
+          break;
+        }
+        call = task_queue_.front();
+        task_queue_.pop_front();
+      }
+
+      FlMethodResponse *response = nullptr;
+      try {
+        response = execute_method_call(this, call);
+      } catch (const std::exception &e) {
+        response = FL_METHOD_RESPONSE(fl_method_error_response_new("INTERNAL_ERROR", e.what(), nullptr));
+      } catch (...) {
+        response =
+            FL_METHOD_RESPONSE(fl_method_error_response_new("INTERNAL_ERROR", "Unknown error occurred", nullptr));
+      }
+
+      if (response == nullptr) {
+        response =
+            FL_METHOD_RESPONSE(fl_method_error_response_new("INTERNAL_ERROR", "Failed to process method call", nullptr));
+      }
+
+      bool should_schedule_idle = false;
+      {
+        std::lock_guard<std::mutex> lock(completed_queue_->mutex);
+        completed_queue_->items.push_back(CompletedResponse{call, response});
+        if (!completed_queue_->idle_scheduled) {
+          completed_queue_->idle_scheduled = true;
+          should_schedule_idle = true;
+        }
+      }
+
+      if (should_schedule_idle) {
+        auto *queue_ref = new std::shared_ptr<CompletedResponseQueue>(completed_queue_);
+        g_idle_add_full(G_PRIORITY_DEFAULT, flush_completed_responses_cb, queue_ref, destroy_completed_queue_ref);
+      }
+    }
+  }
+
+  // Member declaration order ensures reverse teardown: worker_thread_ -> tensor_manager_ -> session_manager_.
+  std::unique_ptr<SessionManager> session_manager_;
+  std::unique_ptr<TensorManager> tensor_manager_;
+  std::shared_ptr<CompletedResponseQueue> completed_queue_;
+  std::mutex queue_mutex_;
+  std::condition_variable queue_cv_;
+  std::deque<FlMethodCall *> task_queue_;
+  bool stopping_;
+  std::thread worker_thread_;
+};
+
+} // namespace
+
 struct _FlutterOnnxruntimePlugin {
   GObject parent_instance;
 
-  // SessionManager for handling ONNX Runtime sessions
-  SessionManager *session_manager;
-
-  // TensorManager for handling OrtValue objects
-  TensorManager *tensor_manager;
-
-  // Maps to store value data
-  std::map<std::string, void *> values;
-
-  // Mutex for thread safety
-  std::mutex mutex;
+  // Heap-allocated C++ state so _FlutterOnnxruntimePlugin stays a POD GObject struct.
+  PluginState *state;
 };
 
 G_DEFINE_TYPE(FlutterOnnxruntimePlugin, flutter_onnxruntime_plugin, g_object_get_type())
@@ -51,19 +225,19 @@ static void method_call_handler(FlMethodChannel *channel, FlMethodCall *method_c
 static FlMethodResponse *get_platform_version();
 
 // Session management
-static FlMethodResponse *create_session(FlutterOnnxruntimePlugin *self, FlValue *args);
-static FlMethodResponse *get_available_providers(FlutterOnnxruntimePlugin *self, FlValue *args);
-static FlMethodResponse *run_inference(FlutterOnnxruntimePlugin *self, FlValue *args);
-static FlMethodResponse *close_session(FlutterOnnxruntimePlugin *self, FlValue *args);
-static FlMethodResponse *get_metadata(FlutterOnnxruntimePlugin *self, FlValue *args);
-static FlMethodResponse *get_input_info(FlutterOnnxruntimePlugin *self, FlValue *args);
-static FlMethodResponse *get_output_info(FlutterOnnxruntimePlugin *self, FlValue *args);
+static FlMethodResponse *create_session(PluginState *state, FlValue *args);
+static FlMethodResponse *get_available_providers(PluginState *state, FlValue *args);
+static FlMethodResponse *run_inference(PluginState *state, FlValue *args);
+static FlMethodResponse *close_session(PluginState *state, FlValue *args);
+static FlMethodResponse *get_metadata(PluginState *state, FlValue *args);
+static FlMethodResponse *get_input_info(PluginState *state, FlValue *args);
+static FlMethodResponse *get_output_info(PluginState *state, FlValue *args);
 
 // OrtValue operations
-static FlMethodResponse *create_ort_value(FlutterOnnxruntimePlugin *self, FlValue *args);
-static FlMethodResponse *convert_ort_value(FlutterOnnxruntimePlugin *self, FlValue *args);
-static FlMethodResponse *get_ort_value_data(FlutterOnnxruntimePlugin *self, FlValue *args);
-static FlMethodResponse *release_ort_value(FlutterOnnxruntimePlugin *self, FlValue *args);
+static FlMethodResponse *create_ort_value(PluginState *state, FlValue *args);
+static FlMethodResponse *convert_ort_value(PluginState *state, FlValue *args);
+static FlMethodResponse *get_ort_value_data(PluginState *state, FlValue *args);
+static FlMethodResponse *release_ort_value(PluginState *state, FlValue *args);
 
 // Helper function to map C++ API provider names to OrtProvider enum names
 static std::string mapProviderNameToEnumName(const std::string &providerName) {
@@ -100,19 +274,32 @@ static void flutter_onnxruntime_plugin_class_init(FlutterOnnxruntimePluginClass 
 }
 
 static void flutter_onnxruntime_plugin_init(FlutterOnnxruntimePlugin *self) {
-  self->session_manager = new SessionManager();
-  self->tensor_manager = new TensorManager();
+  self->state = nullptr;
+  try {
+    self->state = new PluginState();
+  } catch (const std::exception &e) {
+    g_warning("flutter_onnxruntime: Failed to initialize plugin state: %s", e.what());
+    self->state = nullptr;
+  } catch (...) {
+    g_warning("flutter_onnxruntime: Failed to initialize plugin state: unknown error");
+    self->state = nullptr;
+  }
 }
 
 static void flutter_onnxruntime_plugin_dispose(GObject *object) {
   FlutterOnnxruntimePlugin *self = FLUTTER_ONNXRUNTIME_PLUGIN(object);
 
-  // Clean up session manager, tensor manager and values
-  delete self->session_manager;
-  delete self->tensor_manager;
-
-  std::lock_guard<std::mutex> lock(self->mutex);
-  self->values.clear();
+  if (self->state != nullptr) {
+    try {
+      self->state->ShutdownOnMainThread();
+      delete self->state;
+    } catch (const std::exception &e) {
+      g_warning("flutter_onnxruntime: Error disposing plugin state: %s", e.what());
+    } catch (...) {
+      g_warning("flutter_onnxruntime: Unknown error disposing plugin state");
+    }
+    self->state = nullptr;
+  }
 
   G_OBJECT_CLASS(flutter_onnxruntime_plugin_parent_class)->dispose(object);
 }
@@ -138,48 +325,72 @@ static void method_call_handler(FlMethodChannel *channel, FlMethodCall *method_c
   flutter_onnxruntime_plugin_handle_method_call(self, method_call);
 }
 
-// Handler for method calls from Dart
-static void flutter_onnxruntime_plugin_handle_method_call(FlutterOnnxruntimePlugin *self, FlMethodCall *method_call) {
-  g_autoptr(FlMethodResponse) response = nullptr;
+namespace {
+
+// Executes a method call on the dedicated worker thread and returns a newly owned FlMethodResponse.
+static FlMethodResponse *execute_method_call(PluginState *state, FlMethodCall *method_call) {
   const gchar *method = fl_method_call_get_name(method_call);
   FlValue *args = fl_method_call_get_args(method_call);
 
-  // Dispatch the call to the appropriate handler function.
-  // Each handler function now directly returns an FlMethodResponse.
-  if (strcmp(method, "getPlatformVersion") == 0) {
-    response = get_platform_version();
-  } else if (strcmp(method, "createSession") == 0) {
-    response = create_session(self, args);
+  if (strcmp(method, "createSession") == 0) {
+    return create_session(state, args);
   } else if (strcmp(method, "getAvailableProviders") == 0) {
-    response = get_available_providers(self, args);
+    return get_available_providers(state, args);
   } else if (strcmp(method, "runInference") == 0) {
-    response = run_inference(self, args);
+    return run_inference(state, args);
   } else if (strcmp(method, "closeSession") == 0) {
-    response = close_session(self, args);
+    return close_session(state, args);
   } else if (strcmp(method, "getMetadata") == 0) {
-    response = get_metadata(self, args);
+    return get_metadata(state, args);
   } else if (strcmp(method, "getInputInfo") == 0) {
-    response = get_input_info(self, args);
+    return get_input_info(state, args);
   } else if (strcmp(method, "getOutputInfo") == 0) {
-    response = get_output_info(self, args);
+    return get_output_info(state, args);
   } else if (strcmp(method, "createOrtValue") == 0) {
-    response = create_ort_value(self, args);
+    return create_ort_value(state, args);
   } else if (strcmp(method, "convertOrtValue") == 0) {
-    response = convert_ort_value(self, args);
+    return convert_ort_value(state, args);
   } else if (strcmp(method, "getOrtValueData") == 0) {
-    response = get_ort_value_data(self, args);
+    return get_ort_value_data(state, args);
   } else if (strcmp(method, "releaseOrtValue") == 0) {
-    response = release_ort_value(self, args);
-  } else {
-    response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
+    return release_ort_value(state, args);
   }
 
-  if (response != nullptr) {
+  return FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
+}
+
+} // namespace
+
+// Handler for method calls from Dart (runs on the GTK main thread)
+static void flutter_onnxruntime_plugin_handle_method_call(FlutterOnnxruntimePlugin *self, FlMethodCall *method_call) {
+  const gchar *method = fl_method_call_get_name(method_call);
+
+  if (strcmp(method, "getPlatformVersion") == 0) {
+    g_autoptr(FlMethodResponse) response = get_platform_version();
     fl_method_call_respond(method_call, response, nullptr);
-  } else {
-    // Fallback if no response was created (should ideally not happen)
-    response =
-        FL_METHOD_RESPONSE(fl_method_error_response_new("INTERNAL_ERROR", "Failed to process method call", nullptr));
+    return;
+  }
+
+  if (self->state == nullptr) {
+    g_autoptr(FlMethodResponse) response = FL_METHOD_RESPONSE(
+        fl_method_error_response_new("PLUGIN_DISPOSED", "Plugin is not initialized or has been disposed", nullptr));
+    fl_method_call_respond(method_call, response, nullptr);
+    return;
+  }
+
+  try {
+    if (!self->state->Enqueue(method_call)) {
+      g_autoptr(FlMethodResponse) response =
+          FL_METHOD_RESPONSE(fl_method_error_response_new("PLUGIN_DISPOSED", "Plugin is shutting down", nullptr));
+      fl_method_call_respond(method_call, response, nullptr);
+    }
+  } catch (const std::exception &e) {
+    g_autoptr(FlMethodResponse) response =
+        FL_METHOD_RESPONSE(fl_method_error_response_new("INTERNAL_ERROR", e.what(), nullptr));
+    fl_method_call_respond(method_call, response, nullptr);
+  } catch (...) {
+    g_autoptr(FlMethodResponse) response =
+        FL_METHOD_RESPONSE(fl_method_error_response_new("INTERNAL_ERROR", "Failed to enqueue method call", nullptr));
     fl_method_call_respond(method_call, response, nullptr);
   }
 }
@@ -188,10 +399,11 @@ static void flutter_onnxruntime_plugin_handle_method_call(FlutterOnnxruntimePlug
 static FlMethodResponse *get_platform_version() {
   struct utsname uname_data = {};
   uname(&uname_data);
-  return FL_METHOD_RESPONSE(fl_method_success_response_new(fl_value_new_string(uname_data.version)));
+  g_autoptr(FlValue) version = fl_value_new_string(uname_data.version);
+  return FL_METHOD_RESPONSE(fl_method_success_response_new(version));
 }
 
-static FlMethodResponse *create_session(FlutterOnnxruntimePlugin *self, FlValue *args) {
+static FlMethodResponse *create_session(PluginState *state, FlValue *args) {
   FlValue *model_path_value = fl_value_lookup_string(args, "modelPath");
 
   if (model_path_value == nullptr || fl_value_get_type(model_path_value) != FL_VALUE_TYPE_STRING) {
@@ -211,19 +423,29 @@ static FlMethodResponse *create_session(FlutterOnnxruntimePlugin *self, FlValue 
     // Set threading options
     auto intra_threads_val = options_map.find("intraOpNumThreads");
     if (intra_threads_val != options_map.end() && fl_value_get_type(intra_threads_val->second) == FL_VALUE_TYPE_INT) {
-      session_options.SetIntraOpNumThreads(fl_value_get_int(intra_threads_val->second));
+      session_options.SetIntraOpNumThreads(static_cast<int>(fl_value_get_int(intra_threads_val->second)));
     }
 
     auto inter_threads_val = options_map.find("interOpNumThreads");
     if (inter_threads_val != options_map.end() && fl_value_get_type(inter_threads_val->second) == FL_VALUE_TYPE_INT) {
-      session_options.SetInterOpNumThreads(fl_value_get_int(inter_threads_val->second));
+      session_options.SetInterOpNumThreads(static_cast<int>(fl_value_get_int(inter_threads_val->second)));
+    }
+
+    // Configure CPU memory arena allocator if explicitly provided (default ORT behavior is enabled)
+    auto use_arena_val = options_map.find("useArena");
+    if (use_arena_val != options_map.end() && fl_value_get_type(use_arena_val->second) == FL_VALUE_TYPE_BOOL) {
+      if (fl_value_get_bool(use_arena_val->second)) {
+        session_options.EnableCpuMemArena();
+      } else {
+        session_options.DisableCpuMemArena();
+      }
     }
 
     // get the device id, if not provided, set to 0
     int device_id = 0;
     auto device_id_val = options_map.find("deviceId");
     if (device_id_val != options_map.end() && fl_value_get_type(device_id_val->second) == FL_VALUE_TYPE_INT) {
-      device_id = fl_value_get_int(device_id_val->second);
+      device_id = static_cast<int>(fl_value_get_int(device_id_val->second));
     }
 
     // Convert device_id to string for use with provider options
@@ -327,10 +549,10 @@ static FlMethodResponse *create_session(FlutterOnnxruntimePlugin *self, FlValue 
   }
 
   try {
-    std::string session_id = self->session_manager->createSession(model_path, session_options);
+    std::string session_id = state->session_manager()->createSession(model_path, session_options);
 
-    std::vector<std::string> input_names = self->session_manager->getInputNames(session_id);
-    std::vector<std::string> output_names = self->session_manager->getOutputNames(session_id);
+    std::vector<std::string> input_names = state->session_manager()->getInputNames(session_id);
+    std::vector<std::string> output_names = state->session_manager()->getOutputNames(session_id);
 
     g_autoptr(FlValue) result = fl_value_new_map();
     fl_value_set_string_take(result, "sessionId", fl_value_new_string(session_id.c_str()));
@@ -346,7 +568,9 @@ static FlMethodResponse *create_session(FlutterOnnxruntimePlugin *self, FlValue 
   }
 }
 
-static FlMethodResponse *get_available_providers(FlutterOnnxruntimePlugin *self, FlValue *args) {
+static FlMethodResponse *get_available_providers(PluginState *state, FlValue *args) {
+  (void)state;
+  (void)args;
   std::vector<std::string> providers = Ort::GetAvailableProviders();
 
   g_autoptr(FlValue) result = fl_value_new_list();
@@ -358,7 +582,7 @@ static FlMethodResponse *get_available_providers(FlutterOnnxruntimePlugin *self,
   return FL_METHOD_RESPONSE(fl_method_success_response_new(result));
 }
 
-static FlMethodResponse *run_inference(FlutterOnnxruntimePlugin *self, FlValue *args) {
+static FlMethodResponse *run_inference(PluginState *state, FlValue *args) {
   FlValue *session_id_value = fl_value_lookup_string(args, "sessionId");
   if (session_id_value == nullptr || fl_value_get_type(session_id_value) != FL_VALUE_TYPE_STRING) {
     return FL_METHOD_RESPONSE(
@@ -374,13 +598,13 @@ static FlMethodResponse *run_inference(FlutterOnnxruntimePlugin *self, FlValue *
   FlValue *run_options_value = fl_value_lookup_string(args, "runOptions");
 
   // Check if session exists
-  if (!self->session_manager->hasSession(session_id)) {
+  if (!state->session_manager()->hasSession(session_id)) {
     return FL_METHOD_RESPONSE(fl_method_error_response_new("INVALID_SESSION", "Session not found", nullptr));
   }
 
   try {
     // Get expected input names from the session
-    std::vector<std::string> output_names = self->session_manager->getOutputNames(session_id);
+    std::vector<std::string> output_names = state->session_manager()->getOutputNames(session_id);
 
     // Prepare input tensors and input names
     // Use ClonedTensor to keep backing buffers alive during inference
@@ -409,11 +633,11 @@ static FlMethodResponse *run_inference(FlutterOnnxruntimePlugin *self, FlValue *
       std::string tensor_id = fl_value_get_string(tensor_id_map);
 
       // Get the tensor value
-      Ort::Value *tensor_ptr = self->tensor_manager->getTensor(tensor_id);
+      Ort::Value *tensor_ptr = state->tensor_manager()->getTensor(tensor_id);
       if (tensor_ptr != nullptr) {
         try {
           // Clone the tensor — ClonedTensor owns both the Ort::Value and its backing buffer
-          ClonedTensor cloned = self->tensor_manager->cloneTensor(tensor_id);
+          ClonedTensor cloned = state->tensor_manager()->cloneTensor(tensor_id);
           cloned_inputs.push_back(std::move(cloned));
           input_names.push_back(input_name);
         } catch (const std::exception &e) {
@@ -438,13 +662,13 @@ static FlMethodResponse *run_inference(FlutterOnnxruntimePlugin *self, FlValue *
       // Extract log severity level if provided
       FlValue *log_severity_level_value = fl_value_lookup_string(run_options_value, "logSeverityLevel");
       if (log_severity_level_value != nullptr && fl_value_get_type(log_severity_level_value) == FL_VALUE_TYPE_INT) {
-        run_options.SetRunLogSeverityLevel(fl_value_get_int(log_severity_level_value));
+        run_options.SetRunLogSeverityLevel(static_cast<int>(fl_value_get_int(log_severity_level_value)));
       }
 
       // Extract log verbosity level if provided
       FlValue *log_verbosity_level_value = fl_value_lookup_string(run_options_value, "logVerbosityLevel");
       if (log_verbosity_level_value != nullptr && fl_value_get_type(log_verbosity_level_value) == FL_VALUE_TYPE_INT) {
-        run_options.SetRunLogVerbosityLevel(fl_value_get_int(log_verbosity_level_value));
+        run_options.SetRunLogVerbosityLevel(static_cast<int>(fl_value_get_int(log_verbosity_level_value)));
       }
 
       // Extract terminate option if provided
@@ -460,7 +684,7 @@ static FlMethodResponse *run_inference(FlutterOnnxruntimePlugin *self, FlValue *
     // Note: cloned_inputs (with backing buffers) stays alive through this scope
     std::vector<Ort::Value> output_tensors;
     if (!input_tensors.empty()) {
-      output_tensors = self->session_manager->runInference(session_id, input_tensors, input_names, &run_options);
+      output_tensors = state->session_manager()->runInference(session_id, input_tensors, input_names, &run_options);
     }
 
     // Process outputs
@@ -469,15 +693,15 @@ static FlMethodResponse *run_inference(FlutterOnnxruntimePlugin *self, FlValue *
     // For each output tensor, directly store it using TensorManager's storeTensor
     for (size_t i = 0; i < output_tensors.size(); i++) {
       // Create a tensor ID
-      std::string value_id = self->tensor_manager->generateTensorId();
+      std::string value_id = state->tensor_manager()->generateTensorId();
 
       // Store the tensor directly using storeTensor - this transfers ownership
-      self->tensor_manager->storeTensor(value_id, std::move(output_tensors[i]));
+      state->tensor_manager()->storeTensor(value_id, std::move(output_tensors[i]));
 
       // get the tensor type and shape from tensor manager
       // Note: only do this after storeTensor get the tensor registered in tensor manager
-      std::string tensor_type = self->tensor_manager->getTensorType(value_id);
-      std::vector<int64_t> shape = self->tensor_manager->getTensorShape(value_id);
+      std::string tensor_type = state->tensor_manager()->getTensorType(value_id);
+      std::vector<int64_t> shape = state->tensor_manager()->getTensorShape(value_id);
 
       // Add the value ID to the outputs map
       FlValue *shape_list = fl_value_new_list();
@@ -501,7 +725,7 @@ static FlMethodResponse *run_inference(FlutterOnnxruntimePlugin *self, FlValue *
   }
 }
 
-static FlMethodResponse *close_session(FlutterOnnxruntimePlugin *self, FlValue *args) {
+static FlMethodResponse *close_session(PluginState *state, FlValue *args) {
   // Get session ID
   FlValue *session_id_value = fl_value_lookup_string(args, "sessionId");
 
@@ -514,12 +738,13 @@ static FlMethodResponse *close_session(FlutterOnnxruntimePlugin *self, FlValue *
 
   const char *session_id = fl_value_get_string(session_id_value);
 
-  self->session_manager->closeSession(session_id);
+  state->session_manager()->closeSession(session_id);
 
-  return FL_METHOD_RESPONSE(fl_method_success_response_new(fl_value_new_null()));
+  g_autoptr(FlValue) null_value = fl_value_new_null();
+  return FL_METHOD_RESPONSE(fl_method_success_response_new(null_value));
 }
 
-static FlMethodResponse *get_metadata(FlutterOnnxruntimePlugin *self, FlValue *args) {
+static FlMethodResponse *get_metadata(PluginState *state, FlValue *args) {
   FlValue *session_id_value = fl_value_lookup_string(args, "sessionId");
 
   if (session_id_value == nullptr || fl_value_get_type(session_id_value) != FL_VALUE_TYPE_STRING) {
@@ -528,13 +753,13 @@ static FlMethodResponse *get_metadata(FlutterOnnxruntimePlugin *self, FlValue *a
 
   const char *session_id = fl_value_get_string(session_id_value);
 
-  if (!self->session_manager->hasSession(session_id)) {
+  if (!state->session_manager()->hasSession(session_id)) {
     return FL_METHOD_RESPONSE(fl_method_error_response_new("INVALID_SESSION", "Session not found", nullptr));
   }
 
   try {
     // Get metadata using the SessionManager
-    ModelMetadata metadata = self->session_manager->getModelMetadata(session_id);
+    ModelMetadata metadata = state->session_manager()->getModelMetadata(session_id);
 
     // Create empty custom metadata map
     FlValue *custom_metadata_map = fl_value_new_map();
@@ -553,7 +778,7 @@ static FlMethodResponse *get_metadata(FlutterOnnxruntimePlugin *self, FlValue *a
   }
 }
 
-static FlMethodResponse *get_input_info(FlutterOnnxruntimePlugin *self, FlValue *args) {
+static FlMethodResponse *get_input_info(PluginState *state, FlValue *args) {
   FlValue *session_id_value = fl_value_lookup_string(args, "sessionId");
 
   if (session_id_value == nullptr || fl_value_get_type(session_id_value) != FL_VALUE_TYPE_STRING) {
@@ -562,13 +787,13 @@ static FlMethodResponse *get_input_info(FlutterOnnxruntimePlugin *self, FlValue 
 
   const char *session_id = fl_value_get_string(session_id_value);
 
-  if (!self->session_manager->hasSession(session_id)) {
+  if (!state->session_manager()->hasSession(session_id)) {
     return FL_METHOD_RESPONSE(fl_method_error_response_new("INVALID_SESSION", "Session not found", nullptr));
   }
 
   try {
     // Get input info from SessionManager
-    std::vector<TensorInfo> input_info = self->session_manager->getInputInfo(session_id);
+    std::vector<TensorInfo> input_info = state->session_manager()->getInputInfo(session_id);
     g_autoptr(FlValue) result = fl_value_new_list();
 
     for (const auto &info : input_info) {
@@ -595,7 +820,7 @@ static FlMethodResponse *get_input_info(FlutterOnnxruntimePlugin *self, FlValue 
   }
 }
 
-static FlMethodResponse *get_output_info(FlutterOnnxruntimePlugin *self, FlValue *args) {
+static FlMethodResponse *get_output_info(PluginState *state, FlValue *args) {
   FlValue *session_id_value = fl_value_lookup_string(args, "sessionId");
 
   if (session_id_value == nullptr || fl_value_get_type(session_id_value) != FL_VALUE_TYPE_STRING) {
@@ -604,13 +829,13 @@ static FlMethodResponse *get_output_info(FlutterOnnxruntimePlugin *self, FlValue
 
   const char *session_id = fl_value_get_string(session_id_value);
 
-  if (!self->session_manager->hasSession(session_id)) {
+  if (!state->session_manager()->hasSession(session_id)) {
     return FL_METHOD_RESPONSE(fl_method_error_response_new("INVALID_SESSION", "Session not found", nullptr));
   }
 
   try {
     // Get output info from SessionManager
-    std::vector<TensorInfo> output_info = self->session_manager->getOutputInfo(session_id);
+    std::vector<TensorInfo> output_info = state->session_manager()->getOutputInfo(session_id);
     g_autoptr(FlValue) result = fl_value_new_list();
 
     for (const auto &info : output_info) {
@@ -637,7 +862,7 @@ static FlMethodResponse *get_output_info(FlutterOnnxruntimePlugin *self, FlValue
   }
 }
 
-static FlMethodResponse *create_ort_value(FlutterOnnxruntimePlugin *self, FlValue *args) {
+static FlMethodResponse *create_ort_value(PluginState *state, FlValue *args) {
   FlValue *source_type_value = fl_value_lookup_string(args, "sourceType");
   FlValue *data_value = fl_value_lookup_string(args, "data");
   FlValue *shape_value = fl_value_lookup_string(args, "shape");
@@ -690,7 +915,7 @@ static FlMethodResponse *create_ort_value(FlutterOnnxruntimePlugin *self, FlValu
         return FL_METHOD_RESPONSE(
             fl_method_error_response_new("INVALID_DATA", "Data must be a list of numbers for float32 type", nullptr));
       }
-      valueId = self->tensor_manager->createFloat32Tensor(data_vec, shape);
+      valueId = state->tensor_manager()->createFloat32Tensor(data_vec, shape);
     } else if (strcmp(source_type, "int32") == 0) {
       std::vector<int32_t> data_vec;
       if (fl_value_get_type(data_value) == FL_VALUE_TYPE_INT32_LIST) {
@@ -712,7 +937,7 @@ static FlMethodResponse *create_ort_value(FlutterOnnxruntimePlugin *self, FlValu
         return FL_METHOD_RESPONSE(
             fl_method_error_response_new("INVALID_DATA", "Data must be a list of numbers for int32 type", nullptr));
       }
-      valueId = self->tensor_manager->createInt32Tensor(data_vec, shape);
+      valueId = state->tensor_manager()->createInt32Tensor(data_vec, shape);
     } else if (strcmp(source_type, "int64") == 0) {
       std::vector<int64_t> data_vec;
       if (fl_value_get_type(data_value) == FL_VALUE_TYPE_INT64_LIST) {
@@ -734,7 +959,7 @@ static FlMethodResponse *create_ort_value(FlutterOnnxruntimePlugin *self, FlValu
         return FL_METHOD_RESPONSE(
             fl_method_error_response_new("INVALID_DATA", "Data must be a list of numbers for int64 type", nullptr));
       }
-      valueId = self->tensor_manager->createInt64Tensor(data_vec, shape);
+      valueId = state->tensor_manager()->createInt64Tensor(data_vec, shape);
     } else if (strcmp(source_type, "uint8") == 0) {
       std::vector<uint8_t> data_vec;
       if (fl_value_get_type(data_value) == FL_VALUE_TYPE_UINT8_LIST) {
@@ -756,7 +981,7 @@ static FlMethodResponse *create_ort_value(FlutterOnnxruntimePlugin *self, FlValu
         return FL_METHOD_RESPONSE(
             fl_method_error_response_new("INVALID_DATA", "Data must be a list of numbers for int8 type", nullptr));
       }
-      valueId = self->tensor_manager->createUint8Tensor(data_vec, shape);
+      valueId = state->tensor_manager()->createUint8Tensor(data_vec, shape);
     } else if (strcmp(source_type, "bool") == 0) {
       std::vector<bool> data_vec;
       if (fl_value_get_type(data_value) == FL_VALUE_TYPE_LIST) {
@@ -774,7 +999,7 @@ static FlMethodResponse *create_ort_value(FlutterOnnxruntimePlugin *self, FlValu
         return FL_METHOD_RESPONSE(
             fl_method_error_response_new("INVALID_DATA", "Data must be a list of booleans for bool type", nullptr));
       }
-      valueId = self->tensor_manager->createBoolTensor(data_vec, shape);
+      valueId = state->tensor_manager()->createBoolTensor(data_vec, shape);
     } else if (strcmp(source_type, "string") == 0) {
       std::vector<std::string> data_vec;
       if (fl_value_get_type(data_value) == FL_VALUE_TYPE_LIST) {
@@ -792,7 +1017,7 @@ static FlMethodResponse *create_ort_value(FlutterOnnxruntimePlugin *self, FlValu
         return FL_METHOD_RESPONSE(
             fl_method_error_response_new("INVALID_DATA", "Data must be a list of strings for string type", nullptr));
       }
-      valueId = self->tensor_manager->createStringTensor(data_vec, shape);
+      valueId = state->tensor_manager()->createStringTensor(data_vec, shape);
     } else {
       std::string error_message = "Unsupported source data type: ";
       error_message += source_type;
@@ -815,7 +1040,7 @@ static FlMethodResponse *create_ort_value(FlutterOnnxruntimePlugin *self, FlValu
   return FL_METHOD_RESPONSE(fl_method_success_response_new(result));
 }
 
-static FlMethodResponse *convert_ort_value(FlutterOnnxruntimePlugin *self, FlValue *args) {
+static FlMethodResponse *convert_ort_value(PluginState *state, FlValue *args) {
   FlValue *value_id_value = fl_value_lookup_string(args, "valueId");
   FlValue *target_type_value = fl_value_lookup_string(args, "targetType");
 
@@ -832,14 +1057,12 @@ static FlMethodResponse *convert_ort_value(FlutterOnnxruntimePlugin *self, FlVal
 
   std::string new_tensor_id;
   try {
-    std::lock_guard<std::mutex> lock(self->mutex);
-
-    new_tensor_id = self->tensor_manager->convertTensor(value_id, target_type);
+    new_tensor_id = state->tensor_manager()->convertTensor(value_id, target_type);
   } catch (const std::exception &e) {
     return FL_METHOD_RESPONSE(fl_method_error_response_new("CONVERSION_ERROR", e.what(), nullptr));
   }
 
-  std::vector<int64_t> shape = self->tensor_manager->getTensorShape(new_tensor_id);
+  std::vector<int64_t> shape = state->tensor_manager()->getTensorShape(new_tensor_id);
 
   g_autoptr(FlValue) result = fl_value_new_map();
   fl_value_set_string_take(result, "valueId", fl_value_new_string(new_tensor_id.c_str()));
@@ -855,7 +1078,7 @@ static FlMethodResponse *convert_ort_value(FlutterOnnxruntimePlugin *self, FlVal
   return FL_METHOD_RESPONSE(fl_method_success_response_new(result));
 }
 
-static FlMethodResponse *get_ort_value_data(FlutterOnnxruntimePlugin *self, FlValue *args) {
+static FlMethodResponse *get_ort_value_data(PluginState *state, FlValue *args) {
   FlValue *value_id_value = fl_value_lookup_string(args, "valueId");
 
   if (value_id_value == nullptr || fl_value_get_type(value_id_value) != FL_VALUE_TYPE_STRING) {
@@ -864,28 +1087,21 @@ static FlMethodResponse *get_ort_value_data(FlutterOnnxruntimePlugin *self, FlVa
 
   const char *value_id = fl_value_get_string(value_id_value);
 
-  FlValue *tensor_data = nullptr;
   try {
-    tensor_data = self->tensor_manager->getTensorData(value_id);
+    g_autoptr(FlValue) tensor_data = state->tensor_manager()->getTensorData(value_id);
 
     // If tensor_data is null, it means tensor wasn't found or is invalid
     if (tensor_data == nullptr || fl_value_get_type(tensor_data) == FL_VALUE_TYPE_NULL) {
-      if (tensor_data != nullptr) {
-        fl_value_unref(tensor_data);
-      }
       return FL_METHOD_RESPONSE(
           fl_method_error_response_new("INVALID_VALUE", "Tensor not found or already being disposed", nullptr));
     }
-    return FL_METHOD_RESPONSE(fl_method_success_response_new(tensor_data)); // tensor_data ownership transferred
+    return FL_METHOD_RESPONSE(fl_method_success_response_new(tensor_data));
   } catch (const std::exception &e) {
-    if (tensor_data != nullptr) {
-      fl_value_unref(tensor_data);
-    }
     return FL_METHOD_RESPONSE(fl_method_error_response_new("DATA_EXTRACTION_ERROR", e.what(), nullptr));
   }
 }
 
-static FlMethodResponse *release_ort_value(FlutterOnnxruntimePlugin *self, FlValue *args) {
+static FlMethodResponse *release_ort_value(PluginState *state, FlValue *args) {
   FlValue *value_id_value = fl_value_lookup_string(args, "valueId");
 
   if (value_id_value == nullptr || fl_value_get_type(value_id_value) != FL_VALUE_TYPE_STRING) {
@@ -894,7 +1110,8 @@ static FlMethodResponse *release_ort_value(FlutterOnnxruntimePlugin *self, FlVal
 
   const char *value_id = fl_value_get_string(value_id_value);
 
-  self->tensor_manager->releaseTensor(value_id);
+  state->tensor_manager()->releaseTensor(value_id);
 
-  return FL_METHOD_RESPONSE(fl_method_success_response_new(fl_value_new_null()));
+  g_autoptr(FlValue) null_value = fl_value_new_null();
+  return FL_METHOD_RESPONSE(fl_method_success_response_new(null_value));
 }

@@ -13,6 +13,8 @@
 #endif
 
 #include <algorithm>
+#include <condition_variable>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -22,6 +24,7 @@
 #include <sstream> // For std::stringstream
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <utility> // For std::pair
 #include <vector>
