@@ -55,6 +55,7 @@ final epubChapterCountProvider = FutureProvider.family<int?, String>((
   filePath,
 ) async {
   if (!DocumentFormat.isReflowable(filePath)) return null;
+  if (!File(filePath).existsSync()) return null;
   try {
     final meta = await DocumentExtractor.extractMetadata(
       filePath,
@@ -73,6 +74,7 @@ final epubChapterWeightsProvider = FutureProvider.family<List<int>, String>((
   filePath,
 ) async {
   if (!DocumentFormat.isReflowable(filePath)) return const <int>[];
+  if (!File(filePath).existsSync()) return const <int>[];
   try {
     return await DocumentExtractor.extractChapterWeights(filePath);
   } catch (_) {

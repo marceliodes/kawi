@@ -196,6 +196,7 @@ class AudioPlaybackService {
       ValueNotifier<TtsTelemetrySnapshot>(const TtsTelemetrySnapshot());
 
   bool _isInitialized = false;
+  bool _isDisposed = false;
   Future<void>? _initFuture;
   TtsVoiceModel? _activeVoice;
 
@@ -396,6 +397,7 @@ class AudioPlaybackService {
   }
 
   void _handleWorkerStateUpdate(TtsState workerState) {
+    if (_isDisposed) return;
     // During active playback or underrun recovery, AudioPlaybackService owns
     // sentenceIndex / sentenceText / sentenceAnchors so stale worker state
     // cannot overwrite or jump ahead of actual audio playback.
@@ -741,13 +743,13 @@ class AudioPlaybackService {
         filePath = tempFile.path;
       }
 
-      if (gen != _playbackGeneration || token != _activePlayToken) {
+      if (_isDisposed || gen != _playbackGeneration || token != _activePlayToken) {
         return;
       }
 
       await _enqueuePlayerOp(() => _audioPlayer.play(DeviceFileSource(filePath)));
 
-      if (gen != _playbackGeneration || token != _activePlayToken) {
+      if (_isDisposed || gen != _playbackGeneration || token != _activePlayToken) {
         return;
       }
 
@@ -759,7 +761,9 @@ class AudioPlaybackService {
       _armCompletionWatchdog(token, gen, effectiveDurationMs);
     } catch (e, st) {
       AppLogger.e('[AudioPlaybackService] AudioPlayer.play: $e', e, st);
-      if (gen == _playbackGeneration && token == _activePlayToken) {
+      if (!_isDisposed &&
+          gen == _playbackGeneration &&
+          token == _activePlayToken) {
         _isAudioPlaying = false;
         _isWaitingForAudio = false;
         _armedPlayToken = null;
@@ -812,7 +816,7 @@ class AudioPlaybackService {
     int? expectedToken,
     bool fromWatchdog = false,
   }) async {
-    if (!_isAudioPlaying || _armedPlayToken == null) return;
+    if (_isDisposed || !_isAudioPlaying || _armedPlayToken == null) return;
     if (expectedToken != null && expectedToken != _armedPlayToken) return;
 
     final completionGen = _playbackGeneration;
@@ -1206,6 +1210,10 @@ class AudioPlaybackService {
 
   /// Cleans up player resources and isolates.
   void dispose() {
+    if (_isDisposed) return;
+    _isDisposed = true;
+    _playbackGeneration++;
+    _activePlayToken++;
     _pauseAfterCurrentSentence = false;
     _pausedAtSentenceBoundary = false;
     _shouldGracefullyPauseNow = null;
