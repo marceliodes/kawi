@@ -1,0 +1,309 @@
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kawi/core/utils/wav_encoder.dart';
+import 'package:kawi/features/tts/benchmark/tts_benchmark_runner.dart';
+import 'package:kawi/features/tts/models/tts_models.dart';
+import 'package:kawi/features/tts/services/onnx_thread_profiler.dart';
+import 'package:kawi/features/tts/services/tts_engine_bridge.dart';
+
+void main() {
+  group('kTtsBenchmarkCorpus', () {
+    test('has 3 fixed sentences with expected ~10 / ~25 / ~50 word counts', () {
+      expect(kTtsBenchmarkCorpus, hasLength(3));
+      for (final s in kTtsBenchmarkCorpus) {
+        final actualWords = s.text.trim().split(RegExp(r'\s+')).length;
+        expect(actualWords, s.wordCount, reason: 'Mismatch for ${s.id}');
+      }
+      expect(kTtsBenchmarkCorpus[0].wordCount, 10);
+      expect(kTtsBenchmarkCorpus[1].wordCount, 25);
+      expect(kTtsBenchmarkCorpus[2].wordCount, 50);
+    });
+  });
+
+  group('Config parsers', () {
+    test('parseBenchmarkEngines parses comma-separated engines cleanly', () {
+      expect(
+        parseBenchmarkEngines('kokoro,piper'),
+        [TtsEngineType.kokoro, TtsEngineType.piper],
+      );
+      expect(
+        parseBenchmarkEngines(' PIPER , unknown '),
+        [TtsEngineType.piper],
+      );
+      expect(
+        parseBenchmarkEngines(''),
+        [TtsEngineType.kokoro, TtsEngineType.piper],
+      );
+    });
+
+    test('parseBenchmarkProviders maps aliases and defaults to CPU', () {
+      expect(
+        parseBenchmarkProviders('xnnpack,cpu'),
+        [OrtProvider.XNNPACK, OrtProvider.CPU],
+      );
+      expect(
+        parseBenchmarkProviders('directml, web-gpu, NNAPI, qnn'),
+        [
+          OrtProvider.DIRECT_ML,
+          OrtProvider.WEB_GPU,
+          OrtProvider.NNAPI,
+          OrtProvider.QNN,
+        ],
+      );
+      expect(parseBenchmarkProviders('invalid'), [OrtProvider.CPU]);
+    });
+
+    test('buildProviderFallbackChain appends CPU fallback for accelerators', () {
+      expect(
+        buildProviderFallbackChain(OrtProvider.CPU),
+        [OrtProvider.CPU],
+      );
+      expect(
+        buildProviderFallbackChain(OrtProvider.XNNPACK),
+        [OrtProvider.XNNPACK, OrtProvider.CPU],
+      );
+      expect(
+        buildProviderFallbackChain(OrtProvider.NNAPI),
+        [OrtProvider.NNAPI, OrtProvider.CPU],
+      );
+    });
+
+    test('TtsBenchmarkConfig.copyWith updates fields and clears threadsOverride', () {
+      const base = TtsBenchmarkConfig(
+        engines: [TtsEngineType.kokoro, TtsEngineType.piper],
+        providers: [OrtProvider.CPU],
+        providersRaw: 'cpu',
+        threadsOverride: 4,
+        runsPerSentence: 3,
+        autoExit: false,
+        autoDownload: false,
+        kokoroModelPathOverride: null,
+        piperModelPathOverride: null,
+      );
+
+      final updated = base.copyWith(
+        engines: const [TtsEngineType.kokoro],
+        providers: buildProviderFallbackChain(OrtProvider.XNNPACK),
+        providersRaw: 'xnnpack,cpu',
+        clearThreadsOverride: true,
+      );
+
+      expect(updated.engines, [TtsEngineType.kokoro]);
+      expect(updated.providers, [OrtProvider.XNNPACK, OrtProvider.CPU]);
+      expect(updated.threadsOverride, isNull);
+      expect(updated.runsPerSentence, 3);
+    });
+  });
+
+  group('validateBenchmarkAudio', () {
+    Float32List generateSine({
+      required int sampleRate,
+      required int durationMs,
+      double amplitude = 0.25,
+    }) {
+      final count = (sampleRate * durationMs / 1000).round();
+      final samples = Float32List(count);
+      for (var i = 0; i < count; i++) {
+        samples[i] =
+            amplitude * math.sin(2 * math.pi * 440.0 * i / sampleRate);
+      }
+      return samples;
+    }
+
+    test('passes on valid sine wave and subtracts trailing silence from speechDurationMs', () {
+      const sampleRate = 24000;
+      const speechMs = 1000;
+      final raw = generateSine(sampleRate: sampleRate, durationMs: speechMs);
+      final wav = encodeWav(
+        samples: raw,
+        sampleRate: sampleRate,
+        trailingSilenceMs: kTtsTrailingSilenceMs,
+      );
+
+      final result = validateBenchmarkAudio(
+        wavBytes: wav,
+        rawFloatSamples: raw,
+      );
+
+      expect(result.passed, isTrue);
+      expect(result.nonFiniteCount, 0);
+      expect(result.wavDurationMs, speechMs + kTtsTrailingSilenceMs);
+      expect(result.speechDurationMs, speechMs);
+      expect(result.rms, greaterThan(0.1));
+      expect(result.acRms, greaterThan(0.1));
+    });
+
+    test('fails on empty WAV bytes', () {
+      final result = validateBenchmarkAudio(wavBytes: Uint8List(0));
+      expect(result.passed, isFalse);
+      expect(result.failureReason, isNotNull);
+    });
+
+    test('catches NaN in raw float32 samples even after encodeWav masks it', () {
+      final raw = generateSine(sampleRate: 24000, durationMs: 500);
+      raw[100] = double.nan;
+      final wav = encodeWav(
+        samples: raw,
+        sampleRate: 24000,
+        trailingSilenceMs: kTtsTrailingSilenceMs,
+      );
+
+      final result = validateBenchmarkAudio(
+        wavBytes: wav,
+        rawFloatSamples: raw,
+      );
+      expect(result.passed, isFalse);
+      expect(result.nonFiniteCount, 1);
+      expect(result.failureReason, contains('NaN/Inf'));
+    });
+
+    test('catches Infinity in raw float32 samples even after encodeWav clamps it', () {
+      final raw = generateSine(sampleRate: 24000, durationMs: 500);
+      raw[42] = double.infinity;
+      final wav = encodeWav(
+        samples: raw,
+        sampleRate: 24000,
+        trailingSilenceMs: kTtsTrailingSilenceMs,
+      );
+
+      final result = validateBenchmarkAudio(
+        wavBytes: wav,
+        rawFloatSamples: raw,
+      );
+      expect(result.passed, isFalse);
+      expect(result.nonFiniteCount, 1);
+    });
+
+    test('fails on all-zero silent WAV', () {
+      final silent = Float32List(24000);
+      final wav = encodeWav(
+        samples: silent,
+        sampleRate: 24000,
+        trailingSilenceMs: kTtsTrailingSilenceMs,
+      );
+
+      final result = validateBenchmarkAudio(wavBytes: wav);
+      expect(result.passed, isFalse);
+      expect(result.failureReason, contains('Silent'));
+    });
+
+    test('fails on full-scale DC-railed WAV (clamped +Inf)', () {
+      final railed = Float32List(24000)..fillRange(0, 24000, 1.0);
+      final wav = encodeWav(
+        samples: railed,
+        sampleRate: 24000,
+        trailingSilenceMs: kTtsTrailingSilenceMs,
+      );
+
+      final result = validateBenchmarkAudio(wavBytes: wav);
+      expect(result.passed, isFalse);
+      expect(result.failureReason, isNotNull);
+    });
+  });
+
+  group('Statistics & Markdown formatting', () {
+    test('computeMedian handles odd, even, and empty lists', () {
+      expect(computeMedian(const []), 0.0);
+      expect(computeMedian(const [30, 10, 20]), 20.0);
+      expect(computeMedian(const [40, 10, 30, 20]), 25.0);
+    });
+
+    test('computeBenchmarkRtf computes synthesis_ms / audio_duration_ms', () {
+      expect(
+        computeBenchmarkRtf(synthesisMs: 500, audioDurationMs: 2000),
+        closeTo(0.25, 1e-9),
+      );
+      expect(computeBenchmarkRtf(synthesisMs: 500, audioDurationMs: 0), 0.0);
+    });
+
+    test('formatBenchmarkMarkdownReport includes markers, notes, and honest per-engine config', () {
+      const env = BenchmarkEnvironmentInfo(
+        timestampUtc: '2026-12-21T00:00:00.000Z',
+        buildMode: 'profile',
+        operatingSystem: 'linux',
+        operatingSystemVersion: 'Linux 6.12',
+        architecture: 'linux_x64',
+        cpuCores: 8,
+        availableOrtProviders: ['CPU'],
+        ortPlatformVersion: 'Linux',
+        detectedOrtBinary: 'libonnxruntime.so.1.18.1 (14.2 MB)',
+        requestedProviders: 'CPU',
+        defaultThreadConfig: OnnxThreadConfig(
+          intraOpNumThreads: 5,
+          interOpNumThreads: 1,
+          totalProcessors: 8,
+        ),
+        threadsOverride: null,
+        runsPerSentence: 3,
+        kokoroModelSummary: '`model_quantized.onnx` (86.0 MB)',
+        piperModelSummary: '`piper-en_US-lessac-medium.onnx` (36.0 MB)',
+      );
+
+      final report = formatBenchmarkMarkdownReport(
+        environment: env,
+        results: const [
+          EngineBenchmarkResult(
+            engineName: 'Kokoro',
+            status: EngineBenchmarkStatus.passed,
+            effectiveProviderSummary: 'CPU',
+            effectiveThreadSummary: 'intraOp=5, interOp=1',
+            coldInitMs: 420.5,
+            firstInferenceMs: 910.2,
+            firstInferenceSanityPassed: true,
+            sentences: [
+              SentenceBenchmarkResult(
+                sentenceId: 'short',
+                label: 'Short',
+                trialSynthesisMs: [300, 310, 320],
+                medianSynthesisMs: 310.0,
+                medianAudioDurationMs: 3100.0,
+                rtf: 0.1,
+                sanityPassedCount: 3,
+                sanityTotalCount: 3,
+              ),
+              SentenceBenchmarkResult(
+                sentenceId: 'medium',
+                label: 'Medium',
+                trialSynthesisMs: [600, 620, 640],
+                medianSynthesisMs: 620.0,
+                medianAudioDurationMs: 6200.0,
+                rtf: 0.1,
+                sanityPassedCount: 3,
+                sanityTotalCount: 3,
+              ),
+              SentenceBenchmarkResult(
+                sentenceId: 'long',
+                label: 'Long',
+                trialSynthesisMs: [1200, 1250, 1300],
+                medianSynthesisMs: 1250.0,
+                medianAudioDurationMs: 12500.0,
+                rtf: 0.1,
+                sanityPassedCount: 3,
+                sanityTotalCount: 3,
+              ),
+            ],
+            currentRssAfterRunMb: 280.4,
+            peakRssMb: 312.8,
+          ),
+          EngineBenchmarkResult(
+            engineName: 'Piper',
+            status: EngineBenchmarkStatus.skipped,
+            effectiveProviderSummary: 'CPU (hardcoded in piper.cpp)',
+            effectiveThreadSummary: 'ORT default threads, ORT_DISABLE_ALL',
+            skipOrErrorReason: 'no Piper model installed',
+          ),
+        ],
+      );
+
+      expect(report, startsWith(kBenchmarkReportStartMarker));
+      expect(report.trimRight(), endsWith(kBenchmarkReportEndMarker));
+      expect(report, contains('end-to-end `bridge.speak()` wall time'));
+      expect(report, contains('CPU (hardcoded in piper.cpp)'));
+      expect(report, contains('PASS (10/10)'));
+      expect(report, contains('SKIPPED (no Piper model installed)'));
+    });
+  });
+}

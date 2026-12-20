@@ -91,10 +91,24 @@ TtsEngineBridge createEngineBridge(TtsEngineType engineType) {
 /// so [OrtSessionOptions] can dynamically size intra-op / inter-op threads
 /// based on [Platform.numberOfProcessors].
 class KokoroEngineBridge implements TtsEngineBridge {
+  KokoroEngineBridge({
+    this.intraOpThreadsOverride,
+    this.interOpThreadsOverride,
+    this.providersOverride,
+    this.enablePiperFallback = true,
+    this.onRawSamples,
+  });
+
   static const int _maxTokens = 500;
   static const int _sampleRate = 24000;
   static const int _styleDim = 256;
   static const double _speedPrior = 0.8;
+
+  final int? intraOpThreadsOverride;
+  final int? interOpThreadsOverride;
+  final List<OrtProvider>? providersOverride;
+  final bool enablePiperFallback;
+  final void Function(Float32List samples)? onRawSamples;
 
   static const Map<String, String> _voiceFileMap = {
     'Default': 'af.bin',
@@ -217,7 +231,11 @@ class KokoroEngineBridge implements TtsEngineBridge {
   Future<void> _ensureOrtSession() async {
     if (_session != null) return;
 
-    await _modelManager.download();
+    final hasExplicitModel =
+        _resolvedModelPath != null && File(_resolvedModelPath!).existsSync();
+    if (!hasExplicitModel) {
+      await _modelManager.download();
+    }
     await _modelManager.ensureEspeakData();
     final espeakDataPath = _resolveEspeakDataPath();
     AppLogger.d(
@@ -226,16 +244,21 @@ class KokoroEngineBridge implements TtsEngineBridge {
     _phonemizer.initialize(dataPath: espeakDataPath);
 
     final config = computeOnnxThreadConfig();
+    final intraOpThreads =
+        intraOpThreadsOverride ?? config.intraOpNumThreads;
+    final interOpThreads =
+        interOpThreadsOverride ?? config.interOpNumThreads;
     final options = OrtSessionOptions(
-      intraOpNumThreads: config.intraOpNumThreads,
-      interOpNumThreads: config.interOpNumThreads,
+      intraOpNumThreads: intraOpThreads,
+      interOpNumThreads: interOpThreads,
+      providers: providersOverride,
       useArena: false,
     );
 
     final modelPath = _resolvedModelPath ?? _modelManager.modelPath;
     final ort = OnnxRuntime();
     AppLogger.d(
-      '>>> [KOKORO BRIDGE] Creating OrtSession ($config, model: $modelPath) <<<',
+      '>>> [KOKORO BRIDGE] Creating OrtSession (intraOp: $intraOpThreads, interOp: $interOpThreads, providers: $providersOverride, model: $modelPath) <<<',
     );
     _session = await ort.createSession(modelPath, options: options);
   }
@@ -259,7 +282,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
 
     _resolvedModelPath = await _resolveKokoroModelPath();
 
-    if (!isKokoroSupported) {
+    if (!isKokoroSupported && enablePiperFallback) {
       debugPrint(
         '[KokoroEngineBridge] Kokoro marked unsupported on this runtime. Falling back to Piper.',
       );
@@ -274,6 +297,16 @@ class KokoroEngineBridge implements TtsEngineBridge {
         '>>> [KOKORO BRIDGE] Persistent ONNX session initialized successfully <<<',
       );
     } catch (e, st) {
+      if (!enablePiperFallback) {
+        AppLogger.e(
+          '[KokoroEngineBridge] Initialization failed ($e) with Piper fallback disabled.',
+          e,
+          st,
+        );
+        _initialized = false;
+        await _disposeSession();
+        rethrow;
+      }
       AppLogger.e(
         '[KokoroEngineBridge] Initialization failed ($e). Falling back to Piper.',
         e,
@@ -341,6 +374,15 @@ class KokoroEngineBridge implements TtsEngineBridge {
           '[TTS Worker] Kokoro finished inference: ${pcm.length} samples (${durationMs}ms) for sentence: "$text"',
         );
       } catch (e, st) {
+        if (!enablePiperFallback) {
+          AppLogger.w(
+            '[KokoroEngineBridge] Synthesis failed ($e) with Piper fallback disabled.',
+            e,
+            st,
+          );
+          _isSpeaking = false;
+          rethrow;
+        }
         AppLogger.w(
           '[KokoroEngineBridge] Synthesis failed ($e). Falling back to Piper.',
           e,
@@ -384,6 +426,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
     if (!_isSpeaking || isCancelled?.call() == true) return;
 
     if (pcm.isNotEmpty) {
+      onRawSamples?.call(pcm);
       final wavBytes = encodeWav(
         samples: pcm,
         sampleRate: _sampleRate,

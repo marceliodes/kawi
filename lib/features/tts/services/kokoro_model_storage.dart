@@ -128,12 +128,19 @@ class KokoroModelStorage {
     onProgress?.call(1.0, 'Ready');
   }
 
-  Future<void> ensureEspeakData() async {
+  Future<void> ensureEspeakData({bool throwOnError = false}) async {
     if (_modelDir == null || _modelDir!.isEmpty) {
       await resolveModelDirectory();
     }
     final base = kokoroBaseDir;
-    if (base.isEmpty) return;
+    if (base.isEmpty) {
+      if (throwOnError) {
+        throw StateError(
+          'Unable to resolve Kokoro base directory for espeak-ng-data extraction.',
+        );
+      }
+      return;
+    }
 
     final phontabPath = p.join(base, 'espeak-ng-data', 'phontab');
     if (File(phontabPath).existsSync()) return;
@@ -161,12 +168,20 @@ class KokoroModelStorage {
           Directory(outPath).createSync(recursive: true);
         }
       }
+      if (throwOnError && !File(phontabPath).existsSync()) {
+        throw StateError(
+          'Extracted $_espeakDataAssetKey into $base, but $phontabPath is still missing.',
+        );
+      }
     } catch (e, st) {
       AppLogger.w(
         '[KokoroModelStorage] Failed to extract espeak_ng_data.zip: $e',
         e,
         st,
       );
+      if (throwOnError) {
+        rethrow;
+      }
     }
   }
 
