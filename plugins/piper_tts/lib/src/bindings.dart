@@ -30,6 +30,28 @@ class piper_tts {
   late final _piper_init_model =
       _piper_init_modelPtr.asFunction<int Function(ffi.Pointer<ffi.Char>)>();
 
+  int piper_init_model_with_options(
+    ffi.Pointer<ffi.Char> modelPath,
+    int intraOpThreads,
+    int interOpThreads,
+    int graphOptimizationLevel,
+  ) {
+    return _piper_init_model_with_options(
+      modelPath,
+      intraOpThreads,
+      interOpThreads,
+      graphOptimizationLevel,
+    );
+  }
+
+  late final _piper_init_model_with_optionsPtr = _lookup<
+      ffi.NativeFunction<
+          ffi.Int Function(ffi.Pointer<ffi.Char>, ffi.Int, ffi.Int,
+              ffi.Int)>>('piper_init_model_with_options');
+  late final _piper_init_model_with_options =
+      _piper_init_model_with_optionsPtr.asFunction<
+          int Function(ffi.Pointer<ffi.Char>, int, int, int)>();
+
   void piper_clear_model() {
     _piper_clear_model();
   }

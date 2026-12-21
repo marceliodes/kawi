@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
 import 'package:kawi/features/tts/benchmark/tts_benchmark_runner.dart';
 import 'package:kawi/features/tts/models/tts_models.dart';
+import 'package:piper_tts/piper_tts.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -28,6 +29,35 @@ enum _EngineSelection {
     if (!hasKokoro && hasPiper) return _EngineSelection.piperOnly;
     return _EngineSelection.all;
   }
+}
+
+@immutable
+class _PiperThreadChoice {
+  const _PiperThreadChoice._(this.mode, this.threads, this.label);
+
+  const _PiperThreadChoice.ortDefault()
+    : this._(PiperThreadMode.ortDefault, null, 'ORT Default');
+
+  const _PiperThreadChoice.autoProfiled()
+    : this._(PiperThreadMode.autoProfiled, null, 'Auto');
+
+  const _PiperThreadChoice.explicit(int count)
+    : this._(PiperThreadMode.explicit, count, '$count');
+
+  final PiperThreadMode mode;
+  final int? threads;
+  final String label;
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        (other is _PiperThreadChoice &&
+            other.mode == mode &&
+            other.threads == threads);
+  }
+
+  @override
+  int get hashCode => Object.hash(mode, threads);
 }
 
 class _TtsBenchmarkApp extends StatelessWidget {
@@ -59,6 +89,8 @@ class _TtsBenchmarkScreenState extends State<_TtsBenchmarkScreen> {
   late OrtProvider _selectedProvider;
   late int? _selectedThreads;
   late bool _xnnpackTuned;
+  late PiperGraphOptimizationLevel _selectedPiperOptLevel;
+  late _PiperThreadChoice _selectedPiperThreads;
   List<OrtProvider> _availableProviders = const [OrtProvider.CPU];
   bool _hasCompletedInitialRun = false;
 
@@ -80,6 +112,14 @@ class _TtsBenchmarkScreenState extends State<_TtsBenchmarkScreen> {
     );
     _selectedThreads = _baseConfig.threadsOverride;
     _xnnpackTuned = _baseConfig.xnnpackTuned;
+    _selectedPiperOptLevel = _baseConfig.piperGraphOptLevel;
+    _selectedPiperThreads = switch (_baseConfig.piperThreadMode) {
+      PiperThreadMode.ortDefault => const _PiperThreadChoice.ortDefault(),
+      PiperThreadMode.autoProfiled => const _PiperThreadChoice.autoProfiled(),
+      PiperThreadMode.explicit => _PiperThreadChoice.explicit(
+        _baseConfig.piperThreadsOverride ?? _baseConfig.threadsOverride ?? 2,
+      ),
+    };
     _availableProviders = _mergeProviders(
       const [OrtProvider.CPU],
       _selectedProvider,
@@ -127,6 +167,10 @@ class _TtsBenchmarkScreenState extends State<_TtsBenchmarkScreen> {
       threadsOverride: _selectedThreads,
       clearThreadsOverride: _selectedThreads == null,
       xnnpackTuned: _xnnpackTuned,
+      piperGraphOptLevel: _selectedPiperOptLevel,
+      piperThreadMode: _selectedPiperThreads.mode,
+      piperThreadsOverride: _selectedPiperThreads.threads,
+      clearPiperThreadsOverride: _selectedPiperThreads.threads == null,
     );
   }
 
@@ -135,6 +179,10 @@ class _TtsBenchmarkScreenState extends State<_TtsBenchmarkScreen> {
     final activeConfig = _buildActiveConfig();
     final xnnpackNote = _selectedProvider == OrtProvider.XNNPACK
         ? ', xnnpackTuned=$_xnnpackTuned'
+        : '';
+    final piperNote = _selectedEngine.engines.contains(TtsEngineType.piper)
+        ? ', piperOpt=${_selectedPiperOptLevel.ortName}, '
+              'piperThreads=${_selectedPiperThreads.label}'
         : '';
     setState(() {
       _isRunning = true;
@@ -148,7 +196,7 @@ class _TtsBenchmarkScreenState extends State<_TtsBenchmarkScreen> {
           'Starting Kawi TTS Benchmark '
           '(engines=${_selectedEngine.label}, '
           'providers=${activeConfig.providers.map((p) => p.name).join('+')}, '
-          'threads=${_selectedThreads?.toString() ?? 'Auto'}$xnnpackNote)...',
+          'threads=${_selectedThreads?.toString() ?? 'Auto'}$xnnpackNote$piperNote)...',
         );
     });
 
@@ -225,12 +273,35 @@ class _TtsBenchmarkScreenState extends State<_TtsBenchmarkScreen> {
     return options;
   }
 
+  List<_PiperThreadChoice> _piperThreadOptions() {
+    final options = <_PiperThreadChoice>[
+      const _PiperThreadChoice.ortDefault(),
+      const _PiperThreadChoice.autoProfiled(),
+      const _PiperThreadChoice.explicit(1),
+      const _PiperThreadChoice.explicit(2),
+      const _PiperThreadChoice.explicit(4),
+    ];
+    if (!options.contains(_selectedPiperThreads)) {
+      options.add(_selectedPiperThreads);
+    }
+    return options;
+  }
+
   String _providerLabel(OrtProvider provider) {
     if (provider == OrtProvider.CPU) return 'CPU';
     return '${provider.name} (+CPU)';
   }
 
   Widget _buildConfigControls() {
+    final showKokoroControls =
+        _selectedEngine.engines.contains(TtsEngineType.kokoro);
+    final showPiperControls =
+        _selectedEngine.engines.contains(TtsEngineType.piper);
+    final kokoroThreadsLabel =
+        _selectedProvider == OrtProvider.XNNPACK && _xnnpackTuned
+        ? 'XNNPACK Threads'
+        : (showPiperControls ? 'Kokoro Threads' : 'Threads');
+
     return Card(
       margin: EdgeInsets.zero,
       child: Padding(
@@ -254,50 +325,85 @@ class _TtsBenchmarkScreenState extends State<_TtsBenchmarkScreen> {
                 setState(() => _selectedEngine = v);
               },
             ),
-            _LabeledDropdown<OrtProvider>(
-              label: 'Provider',
-              value: _selectedProvider,
-              enabled: !_isRunning,
-              items: _availableProviders
-                  .map(
-                    (p) => DropdownMenuItem(
-                      value: p,
-                      child: Text(_providerLabel(p)),
-                    ),
-                  )
-                  .toList(),
-              onChanged: (v) {
-                if (v == null) return;
-                setState(() => _selectedProvider = v);
-              },
-            ),
-            _LabeledDropdown<int?>(
-              label:
-                  _selectedProvider == OrtProvider.XNNPACK && _xnnpackTuned
-                      ? 'XNNPACK Threads'
-                      : 'Threads',
-              value: _selectedThreads,
-              enabled: !_isRunning,
-              items: _threadOptions()
-                  .map(
-                    (t) => DropdownMenuItem<int?>(
-                      value: t,
-                      child: Text(t == null ? 'Auto' : '$t'),
-                    ),
-                  )
-                  .toList(),
-              onChanged: (v) {
-                setState(() => _selectedThreads = v);
-              },
-            ),
-            if (_selectedProvider == OrtProvider.XNNPACK)
-              FilterChip(
-                label: const Text('Tuned (spin=0, ORT=1)'),
-                selected: _xnnpackTuned,
-                onSelected: _isRunning
-                    ? null
-                    : (v) => setState(() => _xnnpackTuned = v),
+            if (showKokoroControls) ...[
+              _LabeledDropdown<OrtProvider>(
+                label: 'Provider',
+                value: _selectedProvider,
+                enabled: !_isRunning,
+                items: _availableProviders
+                    .map(
+                      (p) => DropdownMenuItem(
+                        value: p,
+                        child: Text(_providerLabel(p)),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (v) {
+                  if (v == null) return;
+                  setState(() => _selectedProvider = v);
+                },
               ),
+              _LabeledDropdown<int?>(
+                label: kokoroThreadsLabel,
+                value: _selectedThreads,
+                enabled: !_isRunning,
+                items: _threadOptions()
+                    .map(
+                      (t) => DropdownMenuItem<int?>(
+                        value: t,
+                        child: Text(t == null ? 'Auto' : '$t'),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (v) {
+                  setState(() => _selectedThreads = v);
+                },
+              ),
+              if (_selectedProvider == OrtProvider.XNNPACK)
+                FilterChip(
+                  label: const Text('Tuned (spin=0, ORT=1)'),
+                  selected: _xnnpackTuned,
+                  onSelected: _isRunning
+                      ? null
+                      : (v) => setState(() => _xnnpackTuned = v),
+                ),
+            ],
+            if (showPiperControls) ...[
+              _LabeledDropdown<PiperGraphOptimizationLevel>(
+                label: 'Piper Opt',
+                value: _selectedPiperOptLevel,
+                enabled: !_isRunning,
+                items: PiperGraphOptimizationLevel.values
+                    .map(
+                      (opt) => DropdownMenuItem(
+                        value: opt,
+                        child: Text(opt.shortLabel),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (v) {
+                  if (v == null) return;
+                  setState(() => _selectedPiperOptLevel = v);
+                },
+              ),
+              _LabeledDropdown<_PiperThreadChoice>(
+                label: 'Piper Threads',
+                value: _selectedPiperThreads,
+                enabled: !_isRunning,
+                items: _piperThreadOptions()
+                    .map(
+                      (choice) => DropdownMenuItem(
+                        value: choice,
+                        child: Text(choice.label),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (v) {
+                  if (v == null) return;
+                  setState(() => _selectedPiperThreads = v);
+                },
+              ),
+            ],
             FilledButton.icon(
               onPressed: _isRunning ? null : _startBenchmark,
               icon: Icon(

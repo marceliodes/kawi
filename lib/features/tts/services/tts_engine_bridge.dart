@@ -808,12 +808,58 @@ class KokoroEngineBridge implements TtsEngineBridge {
 
 /// Piper VITS TTS Engine implementation.
 class PiperEngineBridge implements TtsEngineBridge {
+  PiperEngineBridge({
+    this.intraOpThreadsOverride,
+    this.interOpThreadsOverride,
+    this.graphOptimizationLevelOverride,
+  });
+
+  /// Optional override for Piper ONNX Runtime intra-op thread count (`0` = ORT default).
+  final int? intraOpThreadsOverride;
+
+  /// Optional override for Piper ONNX Runtime inter-op thread count (`0` = ORT default).
+  final int? interOpThreadsOverride;
+
+  /// Optional override for Piper ONNX Runtime graph optimization level.
+  final PiperGraphOptimizationLevel? graphOptimizationLevelOverride;
+
   bool _initialized = false;
   bool _isSpeaking = false;
   bool _isPaused = false;
   String? _activeVoiceId;
   String? _modelPath;
   String? _resolvedModelPath;
+
+  /// Resolves the effective [PiperSessionOptions] passed to [Piper.initModel].
+  ///
+  /// Production defaults remain `intraOpNumThreads = 0`, `interOpNumThreads = 0`,
+  /// and [PiperGraphOptimizationLevel.disableAll] unless overrides are supplied.
+  @visibleForTesting
+  PiperSessionOptions buildSessionOptionsForTesting() {
+    final intraOp = intraOpThreadsOverride ?? 0;
+    final interOp = interOpThreadsOverride ?? 0;
+    if (intraOp < 0) {
+      throw ArgumentError.value(
+        intraOp,
+        'intraOpThreadsOverride',
+        'Must be >= 0',
+      );
+    }
+    if (interOp < 0) {
+      throw ArgumentError.value(
+        interOp,
+        'interOpThreadsOverride',
+        'Must be >= 0',
+      );
+    }
+    return PiperSessionOptions(
+      intraOpNumThreads: intraOp,
+      interOpNumThreads: interOp,
+      graphOptimizationLevel:
+          graphOptimizationLevelOverride ??
+          PiperGraphOptimizationLevel.disableAll,
+    );
+  }
 
   @override
   bool get isInitialized => _initialized;
@@ -997,10 +1043,16 @@ class PiperEngineBridge implements TtsEngineBridge {
           _resolvedModelPath!.isNotEmpty &&
           File(_resolvedModelPath!).existsSync()) {
         await _configurePiperRuntimePaths();
+        final sessionOpts = buildSessionOptionsForTesting();
         Piper.modelPath = _resolvedModelPath!;
-        Piper.initModel(_resolvedModelPath!);
+        Piper.initModel(
+          _resolvedModelPath!,
+          intraOpNumThreads: sessionOpts.intraOpNumThreads,
+          interOpNumThreads: sessionOpts.interOpNumThreads,
+          graphOptimizationLevel: sessionOpts.graphOptimizationLevel,
+        );
         AppLogger.d(
-          '>>> [PIPER BRIDGE] Persistent Piper session loaded in memory for: $_resolvedModelPath <<<',
+          '>>> [PIPER BRIDGE] Persistent Piper session loaded in memory for: $_resolvedModelPath ($sessionOpts) <<<',
         );
       }
       AppLogger.d(

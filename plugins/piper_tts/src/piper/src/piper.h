@@ -11,9 +11,28 @@ extern "C" {
    #define EXPORT __attribute__((visibility("default"))) __attribute__((used))
 #endif
 
-// Loads and caches the Piper voice model into native memory.
+// Explicit FFI constants for ONNX Runtime graph optimization levels.
+// Mapped via switch in piper.cpp so callers never rely on raw ORT enum values.
+enum PiperGraphOptLevel {
+  PIPER_ORT_DISABLE_ALL = 0,
+  PIPER_ORT_ENABLE_BASIC = 1,
+  PIPER_ORT_ENABLE_EXTENDED = 2,
+  PIPER_ORT_ENABLE_ALL = 99
+};
+
+// Loads and caches the Piper voice model into native memory using default
+// ONNX Runtime options (ORT default threads, PIPER_ORT_DISABLE_ALL).
 // Returns 0 on success, non-zero on error.
 EXPORT int piper_init_model(const char* modelPath);
+
+// Loads and caches the Piper voice model with explicit ONNX Runtime options.
+// intraOpThreads / interOpThreads: 0 keeps ORT default; > 0 sets explicit count.
+// graphOptimizationLevel: one of PiperGraphOptLevel (0, 1, 2, 99).
+// Returns 0 on success, non-zero on error (inspectable via piper_last_error()).
+EXPORT int piper_init_model_with_options(const char* modelPath,
+                                         int intraOpThreads,
+                                         int interOpThreads,
+                                         int graphOptimizationLevel);
 
 // Releases the cached Piper voice model from native memory.
 EXPORT void piper_clear_model(void);

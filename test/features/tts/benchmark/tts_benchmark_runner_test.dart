@@ -8,6 +8,7 @@ import 'package:kawi/features/tts/benchmark/tts_benchmark_runner.dart';
 import 'package:kawi/features/tts/models/tts_models.dart';
 import 'package:kawi/features/tts/services/onnx_thread_profiler.dart';
 import 'package:kawi/features/tts/services/tts_engine_bridge.dart';
+import 'package:piper_tts/piper_tts.dart';
 
 void main() {
   group('kTtsBenchmarkCorpus', () {
@@ -456,6 +457,209 @@ void main() {
         ),
       );
       expect(tunedReport, contains('XNNPACK+CPU (tuned)'));
+      expect(
+        tunedReport,
+        contains(
+          'Requested Piper Config**: provider=`CPU (Piper FFI)`, '
+          'threads=`ORT default threads`, graphOpt=`ORT_DISABLE_ALL`',
+        ),
+      );
+    });
+  });
+
+  group('Piper benchmark configuration', () {
+    const defaultThreads = OnnxThreadConfig(
+      intraOpNumThreads: 2,
+      interOpNumThreads: 1,
+      totalProcessors: 8,
+    );
+
+    test('parsePiperOptLevel handles canonical, ORT, and fallback values', () {
+      expect(
+        parsePiperOptLevel('disable_all'),
+        PiperGraphOptimizationLevel.disableAll,
+      );
+      expect(parsePiperOptLevel('basic'), PiperGraphOptimizationLevel.basic);
+      expect(
+        parsePiperOptLevel('extended'),
+        PiperGraphOptimizationLevel.extended,
+      );
+      expect(parsePiperOptLevel('all'), PiperGraphOptimizationLevel.all);
+      expect(
+        parsePiperOptLevel('ORT_ENABLE_ALL'),
+        PiperGraphOptimizationLevel.all,
+      );
+      expect(parsePiperOptLevel(''), PiperGraphOptimizationLevel.disableAll);
+      expect(
+        parsePiperOptLevel('unknown'),
+        PiperGraphOptimizationLevel.disableAll,
+      );
+    });
+
+    test('parsePiperThreadSelection honors BENCH_PIPER_THREADS and BENCH_THREADS fallback', () {
+      final baseline = parsePiperThreadSelection(
+        piperThreadsRaw: '',
+        globalThreadsOverride: null,
+      );
+      expect(baseline.mode, PiperThreadMode.ortDefault);
+      expect(baseline.explicitThreads, isNull);
+
+      final globalFallback = parsePiperThreadSelection(
+        piperThreadsRaw: '',
+        globalThreadsOverride: 2,
+      );
+      expect(globalFallback.mode, PiperThreadMode.explicit);
+      expect(globalFallback.explicitThreads, 2);
+
+      final explicitOrtDefault = parsePiperThreadSelection(
+        piperThreadsRaw: 'ort_default',
+        globalThreadsOverride: 4,
+      );
+      expect(explicitOrtDefault.mode, PiperThreadMode.ortDefault);
+      expect(explicitOrtDefault.explicitThreads, isNull);
+
+      final autoProfiled = parsePiperThreadSelection(
+        piperThreadsRaw: 'auto',
+        globalThreadsOverride: null,
+      );
+      expect(autoProfiled.mode, PiperThreadMode.autoProfiled);
+      expect(autoProfiled.explicitThreads, isNull);
+
+      final explicitCount = parsePiperThreadSelection(
+        piperThreadsRaw: '4',
+        globalThreadsOverride: 2,
+      );
+      expect(explicitCount.mode, PiperThreadMode.explicit);
+      expect(explicitCount.explicitThreads, 4);
+    });
+
+    test('resolvePiperSessionConfig resolves baseline, graph-opt, auto, and explicit modes', () {
+      const baseCfg = TtsBenchmarkConfig(
+        engines: [TtsEngineType.piper],
+        providers: [OrtProvider.CPU],
+        providersRaw: 'cpu',
+        threadsOverride: null,
+        runsPerSentence: 3,
+        autoExit: false,
+        autoDownload: false,
+        kokoroModelPathOverride: null,
+        piperModelPathOverride: null,
+      );
+
+      final baseline = resolvePiperSessionConfig(
+        config: baseCfg,
+        defaultThreads: defaultThreads,
+      );
+      expect(baseline.intraOpThreads, 0);
+      expect(baseline.interOpThreads, 0);
+      expect(
+        baseline.graphOptimizationLevel,
+        PiperGraphOptimizationLevel.disableAll,
+      );
+      expect(baseline.effectiveProviderSummary, 'CPU (Piper FFI)');
+      expect(
+        baseline.effectiveThreadSummary,
+        'ORT default threads, ORT_DISABLE_ALL',
+      );
+
+      final graphOptOnly = resolvePiperSessionConfig(
+        config: baseCfg.copyWith(
+          piperGraphOptLevel: PiperGraphOptimizationLevel.all,
+        ),
+        defaultThreads: defaultThreads,
+      );
+      expect(graphOptOnly.intraOpThreads, 0);
+      expect(graphOptOnly.interOpThreads, 0);
+      expect(
+        graphOptOnly.effectiveThreadSummary,
+        'ORT default threads, ORT_ENABLE_ALL',
+      );
+
+      final autoThreads = resolvePiperSessionConfig(
+        config: baseCfg.copyWith(
+          piperGraphOptLevel: PiperGraphOptimizationLevel.all,
+          piperThreadMode: PiperThreadMode.autoProfiled,
+        ),
+        defaultThreads: defaultThreads,
+      );
+      expect(autoThreads.intraOpThreads, 2);
+      expect(autoThreads.interOpThreads, 1);
+      expect(
+        autoThreads.effectiveThreadSummary,
+        'intraOp=2 (auto), interOp=1, ORT_ENABLE_ALL',
+      );
+
+      final explicitThreads = resolvePiperSessionConfig(
+        config: baseCfg.copyWith(
+          piperGraphOptLevel: PiperGraphOptimizationLevel.extended,
+          piperThreadMode: PiperThreadMode.explicit,
+          piperThreadsOverride: 4,
+        ),
+        defaultThreads: defaultThreads,
+      );
+      expect(explicitThreads.intraOpThreads, 4);
+      expect(explicitThreads.interOpThreads, 1);
+      expect(
+        explicitThreads.effectiveThreadSummary,
+        'intraOp=4 (override), interOp=1, ORT_ENABLE_EXTENDED',
+      );
+    });
+
+    test('formatBenchmarkMarkdownReport displays dynamic Piper config', () {
+      const env = BenchmarkEnvironmentInfo(
+        timestampUtc: '2026-12-21T00:00:00.000Z',
+        buildMode: 'profile',
+        operatingSystem: 'linux',
+        operatingSystemVersion: 'Linux 6.12',
+        architecture: 'linux_x64',
+        cpuCores: 4,
+        availableOrtProviders: ['CPU'],
+        ortPlatformVersion: 'Linux',
+        detectedOrtBinary: 'libonnxruntime.so.1.18.1 (14.2 MB)',
+        requestedProviders: 'CPU',
+        defaultThreadConfig: OnnxThreadConfig(
+          intraOpNumThreads: 1,
+          interOpNumThreads: 1,
+          totalProcessors: 4,
+        ),
+        threadsOverride: null,
+        runsPerSentence: 3,
+        kokoroModelSummary: 'not installed',
+        piperModelSummary: '`piper-en_US-lessac-medium.onnx` (60.3 MB)',
+        piperGraphOptSummary: 'ORT_ENABLE_ALL',
+        piperThreadSummary: 'intraOp=2 (override), interOp=1',
+      );
+
+      final report = formatBenchmarkMarkdownReport(
+        environment: env,
+        results: const [
+          EngineBenchmarkResult(
+            engineName: 'Piper',
+            status: EngineBenchmarkStatus.passed,
+            effectiveProviderSummary: 'CPU (Piper FFI)',
+            effectiveThreadSummary:
+                'intraOp=2 (override), interOp=1, ORT_ENABLE_ALL',
+            coldInitMs: 450.0,
+            firstInferenceMs: 120.0,
+            firstInferenceSanityPassed: true,
+          ),
+        ],
+      );
+
+      expect(
+        report,
+        contains(
+          'Requested Piper Config**: provider=`CPU (Piper FFI)`, '
+          'threads=`intraOp=2 (override), interOp=1`, '
+          'graphOpt=`ORT_ENABLE_ALL`',
+        ),
+      );
+      expect(
+        report,
+        contains(
+          'CPU (Piper FFI); intraOp=2 (override), interOp=1, ORT_ENABLE_ALL',
+        ),
+      );
     });
   });
 }

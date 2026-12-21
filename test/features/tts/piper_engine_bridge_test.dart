@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kawi/features/tts/models/tts_models.dart';
 import 'package:kawi/features/tts/services/tts_engine_bridge.dart';
+import 'package:piper_tts/piper_tts.dart';
 
 void main() {
   group('PiperEngineBridge Tests', () {
@@ -61,6 +62,60 @@ void main() {
       );
 
       expect(doneCalled, isTrue);
+    });
+
+    test('PiperGraphOptimizationLevel maps to explicit FFI constants and ORT names', () {
+      expect(PiperGraphOptimizationLevel.disableAll.ffiValue, 0);
+      expect(PiperGraphOptimizationLevel.disableAll.ortName, 'ORT_DISABLE_ALL');
+      expect(PiperGraphOptimizationLevel.basic.ffiValue, 1);
+      expect(PiperGraphOptimizationLevel.basic.ortName, 'ORT_ENABLE_BASIC');
+      expect(PiperGraphOptimizationLevel.extended.ffiValue, 2);
+      expect(
+        PiperGraphOptimizationLevel.extended.ortName,
+        'ORT_ENABLE_EXTENDED',
+      );
+      expect(PiperGraphOptimizationLevel.all.ffiValue, 99);
+      expect(PiperGraphOptimizationLevel.all.ortName, 'ORT_ENABLE_ALL');
+    });
+
+    test('default PiperEngineBridge preserves production baseline session options', () {
+      final bridge = PiperEngineBridge();
+      final opts = bridge.buildSessionOptionsForTesting();
+      expect(opts.intraOpNumThreads, 0);
+      expect(opts.interOpNumThreads, 0);
+      expect(
+        opts.graphOptimizationLevel,
+        PiperGraphOptimizationLevel.disableAll,
+      );
+    });
+
+    test('PiperEngineBridge forwards explicit thread and graph optimization overrides', () {
+      final bridge = PiperEngineBridge(
+        intraOpThreadsOverride: 2,
+        interOpThreadsOverride: 1,
+        graphOptimizationLevelOverride: PiperGraphOptimizationLevel.all,
+      );
+      final opts = bridge.buildSessionOptionsForTesting();
+      expect(opts.intraOpNumThreads, 2);
+      expect(opts.interOpNumThreads, 1);
+      expect(opts.graphOptimizationLevel, PiperGraphOptimizationLevel.all);
+    });
+
+    test('negative thread overrides throw ArgumentError before native FFI', () {
+      final negIntra = PiperEngineBridge(intraOpThreadsOverride: -1);
+      expect(negIntra.buildSessionOptionsForTesting, throwsArgumentError);
+
+      final negInter = PiperEngineBridge(interOpThreadsOverride: -2);
+      expect(negInter.buildSessionOptionsForTesting, throwsArgumentError);
+
+      expect(
+        () => Piper.initModel('/tmp/nonexistent.onnx', intraOpNumThreads: -1),
+        throwsArgumentError,
+      );
+      expect(
+        () => Piper.initModel('/tmp/nonexistent.onnx', interOpNumThreads: -1),
+        throwsArgumentError,
+      );
     });
   });
 }

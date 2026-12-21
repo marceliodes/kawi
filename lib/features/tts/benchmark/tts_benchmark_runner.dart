@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:piper_tts/piper_tts.dart';
 
 import '../../../core/utils/app_data_directory.dart';
 import '../models/tts_models.dart';
@@ -69,6 +70,18 @@ const List<BenchmarkSentence> kTtsBenchmarkCorpus = [
   ),
 ];
 
+/// Threading strategy for Piper ONNX Runtime sessions in the benchmark harness.
+enum PiperThreadMode {
+  /// Keep ONNX Runtime's built-in default thread counts (`intraOp=0, interOp=0`).
+  ortDefault,
+
+  /// Use `computeOnnxThreadConfig()` (`intraOp=auto, interOp=1`).
+  autoProfiled,
+
+  /// Use an explicit intra-op thread count (`intraOp=N, interOp=1`).
+  explicit,
+}
+
 /// Compile-time and runtime configuration for the TTS benchmark harness.
 @immutable
 class TtsBenchmarkConfig {
@@ -83,6 +96,9 @@ class TtsBenchmarkConfig {
     required this.kokoroModelPathOverride,
     required this.piperModelPathOverride,
     this.xnnpackTuned = true,
+    this.piperGraphOptLevel = PiperGraphOptimizationLevel.disableAll,
+    this.piperThreadMode = PiperThreadMode.ortDefault,
+    this.piperThreadsOverride,
   });
 
   factory TtsBenchmarkConfig.fromEnvironment() {
@@ -104,12 +120,23 @@ class TtsBenchmarkConfig {
       'BENCH_XNNPACK_TUNED',
       defaultValue: true,
     );
+    const piperOptRaw = String.fromEnvironment(
+      'BENCH_PIPER_OPT_LEVEL',
+      defaultValue: 'disable_all',
+    );
+    const piperThreadsRaw = String.fromEnvironment('BENCH_PIPER_THREADS');
+
+    final threadsOverride = threadsRaw > 0 ? threadsRaw : null;
+    final piperThreads = parsePiperThreadSelection(
+      piperThreadsRaw: piperThreadsRaw,
+      globalThreadsOverride: threadsOverride,
+    );
 
     return TtsBenchmarkConfig(
       engines: parseBenchmarkEngines(enginesRaw),
       providers: parseBenchmarkProviders(providersRaw),
       providersRaw: providersRaw.trim().isEmpty ? 'cpu' : providersRaw.trim(),
-      threadsOverride: threadsRaw > 0 ? threadsRaw : null,
+      threadsOverride: threadsOverride,
       runsPerSentence: runsRaw < 1 ? 1 : runsRaw,
       autoExit: autoExit,
       autoDownload: autoDownload,
@@ -121,6 +148,9 @@ class TtsBenchmarkConfig {
           : piperPath.trim(),
       // ignore: avoid_redundant_argument_values
       xnnpackTuned: xnnpackTuned,
+      piperGraphOptLevel: parsePiperOptLevel(piperOptRaw),
+      piperThreadMode: piperThreads.mode,
+      piperThreadsOverride: piperThreads.explicitThreads,
     );
   }
 
@@ -134,6 +164,9 @@ class TtsBenchmarkConfig {
   final String? kokoroModelPathOverride;
   final String? piperModelPathOverride;
   final bool xnnpackTuned;
+  final PiperGraphOptimizationLevel piperGraphOptLevel;
+  final PiperThreadMode piperThreadMode;
+  final int? piperThreadsOverride;
 
   TtsBenchmarkConfig copyWith({
     List<TtsEngineType>? engines,
@@ -147,6 +180,10 @@ class TtsBenchmarkConfig {
     String? kokoroModelPathOverride,
     String? piperModelPathOverride,
     bool? xnnpackTuned,
+    PiperGraphOptimizationLevel? piperGraphOptLevel,
+    PiperThreadMode? piperThreadMode,
+    int? piperThreadsOverride,
+    bool clearPiperThreadsOverride = false,
   }) {
     return TtsBenchmarkConfig(
       engines: engines ?? this.engines,
@@ -163,6 +200,11 @@ class TtsBenchmarkConfig {
       piperModelPathOverride:
           piperModelPathOverride ?? this.piperModelPathOverride,
       xnnpackTuned: xnnpackTuned ?? this.xnnpackTuned,
+      piperGraphOptLevel: piperGraphOptLevel ?? this.piperGraphOptLevel,
+      piperThreadMode: piperThreadMode ?? this.piperThreadMode,
+      piperThreadsOverride: clearPiperThreadsOverride
+          ? null
+          : (piperThreadsOverride ?? this.piperThreadsOverride),
     );
   }
 }
@@ -291,6 +333,116 @@ ResolvedKokoroSessionConfig resolveKokoroSessionConfig({
     effectiveThreadSummary: threadSummary,
     providerOptionsSummary: 'none',
     sessionConfigSummary: 'none',
+  );
+}
+
+/// Resolved Piper ONNX Runtime session configuration for a benchmark run.
+@immutable
+class ResolvedPiperSessionConfig {
+  const ResolvedPiperSessionConfig({
+    required this.intraOpThreads,
+    required this.interOpThreads,
+    required this.graphOptimizationLevel,
+    required this.effectiveProviderSummary,
+    required this.effectiveThreadSummary,
+    required this.threadSummaryOnly,
+    required this.graphOptSummary,
+  });
+
+  final int intraOpThreads;
+  final int interOpThreads;
+  final PiperGraphOptimizationLevel graphOptimizationLevel;
+  final String effectiveProviderSummary;
+  final String effectiveThreadSummary;
+  final String threadSummaryOnly;
+  final String graphOptSummary;
+}
+
+/// Parses `BENCH_PIPER_OPT_LEVEL` values into [PiperGraphOptimizationLevel].
+///
+/// Defaults to [PiperGraphOptimizationLevel.disableAll] (`ORT_DISABLE_ALL`) to
+/// match the Phase 0 baseline when omitted or unrecognized.
+PiperGraphOptimizationLevel parsePiperOptLevel(String raw) {
+  final normalized = raw.trim().toLowerCase().replaceAll('-', '_');
+  return switch (normalized) {
+    'basic' || 'enable_basic' || 'ort_enable_basic' || '1' =>
+      PiperGraphOptimizationLevel.basic,
+    'extended' || 'enable_extended' || 'ort_enable_extended' || '2' =>
+      PiperGraphOptimizationLevel.extended,
+    'all' || 'enable_all' || 'ort_enable_all' || '99' =>
+      PiperGraphOptimizationLevel.all,
+    'disable_all' || 'ort_disable_all' || 'disable' || '0' || _ =>
+      PiperGraphOptimizationLevel.disableAll,
+  };
+}
+
+/// Parses `BENCH_PIPER_THREADS` (with fallback to `BENCH_THREADS`) into a
+/// [PiperThreadMode] and optional explicit thread count.
+({PiperThreadMode mode, int? explicitThreads}) parsePiperThreadSelection({
+  required String piperThreadsRaw,
+  required int? globalThreadsOverride,
+}) {
+  final normalized = piperThreadsRaw.trim().toLowerCase().replaceAll('-', '_');
+  if (normalized.isNotEmpty) {
+    if (normalized == 'ort_default' ||
+        normalized == 'default' ||
+        normalized == '0') {
+      return (mode: PiperThreadMode.ortDefault, explicitThreads: null);
+    }
+    if (normalized == 'auto' || normalized == 'profiled') {
+      return (mode: PiperThreadMode.autoProfiled, explicitThreads: null);
+    }
+    final parsed = int.tryParse(normalized);
+    if (parsed != null && parsed > 0) {
+      return (mode: PiperThreadMode.explicit, explicitThreads: parsed);
+    }
+  }
+  if (globalThreadsOverride != null && globalThreadsOverride > 0) {
+    return (
+      mode: PiperThreadMode.explicit,
+      explicitThreads: globalThreadsOverride,
+    );
+  }
+  return (mode: PiperThreadMode.ortDefault, explicitThreads: null);
+}
+
+/// Resolves the effective ONNX Runtime session options for a Piper benchmark.
+ResolvedPiperSessionConfig resolvePiperSessionConfig({
+  required TtsBenchmarkConfig config,
+  required OnnxThreadConfig defaultThreads,
+}) {
+  final opt = config.piperGraphOptLevel;
+  late final int intraOp;
+  late final int interOp;
+  late final String threadOnly;
+
+  switch (config.piperThreadMode) {
+    case PiperThreadMode.ortDefault:
+      intraOp = 0;
+      interOp = 0;
+      threadOnly = 'ORT default threads';
+    case PiperThreadMode.autoProfiled:
+      intraOp = defaultThreads.intraOpNumThreads;
+      interOp = defaultThreads.interOpNumThreads;
+      threadOnly = 'intraOp=$intraOp (auto), interOp=$interOp';
+    case PiperThreadMode.explicit:
+      final target =
+          config.piperThreadsOverride ??
+          config.threadsOverride ??
+          defaultThreads.intraOpNumThreads;
+      intraOp = target;
+      interOp = 1;
+      threadOnly = 'intraOp=$intraOp (override), interOp=$interOp';
+  }
+
+  return ResolvedPiperSessionConfig(
+    intraOpThreads: intraOp,
+    interOpThreads: interOp,
+    graphOptimizationLevel: opt,
+    effectiveProviderSummary: 'CPU (Piper FFI)',
+    effectiveThreadSummary: '$threadOnly, ${opt.ortName}',
+    threadSummaryOnly: threadOnly,
+    graphOptSummary: opt.ortName,
   );
 }
 
@@ -776,6 +928,8 @@ class BenchmarkEnvironmentInfo {
     this.xnnpackTuned = false,
     this.kokoroProviderOptionsSummary = 'none',
     this.kokoroSessionConfigSummary = 'none',
+    this.piperGraphOptSummary = 'ORT_DISABLE_ALL',
+    this.piperThreadSummary = 'ORT default threads',
   });
 
   final String timestampUtc;
@@ -796,6 +950,8 @@ class BenchmarkEnvironmentInfo {
   final bool xnnpackTuned;
   final String kokoroProviderOptionsSummary;
   final String kokoroSessionConfigSummary;
+  final String piperGraphOptSummary;
+  final String piperThreadSummary;
 }
 
 /// Top-level result of a benchmark run.
@@ -846,6 +1002,12 @@ String formatBenchmarkMarkdownReport({
       'threads=`${environment.xnnpackTuned ? 'ORT intraOp=1, interOp=1 (xnnpackTuned=true)' : (environment.threadsOverride != null ? 'intraOp=${environment.threadsOverride} (override), interOp=1' : 'intraOp=${environment.defaultThreadConfig.intraOpNumThreads}, interOp=${environment.defaultThreadConfig.interOpNumThreads} (auto)')}`, '
       'providerOptions=`${environment.kokoroProviderOptionsSummary}`, '
       'sessionConfigEntries=`${environment.kokoroSessionConfigSummary}`, '
+      'runs/sentence=`${environment.runsPerSentence}`',
+    )
+    ..writeln(
+      '- **Requested Piper Config**: provider=`CPU (Piper FFI)`, '
+      'threads=`${environment.piperThreadSummary}`, '
+      'graphOpt=`${environment.piperGraphOptSummary}`, '
       'runs/sentence=`${environment.runsPerSentence}`',
     )
     ..writeln('- **Kokoro Model**: ${environment.kokoroModelSummary}')
@@ -1114,6 +1276,10 @@ Future<void> _benchmarkIsolateEntry(_BenchIsolateArgs args) async {
       config: config,
       defaultThreads: defaultThreads,
     );
+    final resolvedPiper = resolvePiperSessionConfig(
+      config: config,
+      defaultThreads: defaultThreads,
+    );
 
     final envInfo = BenchmarkEnvironmentInfo(
       timestampUtc: DateTime.now().toUtc().toIso8601String(),
@@ -1136,6 +1302,8 @@ Future<void> _benchmarkIsolateEntry(_BenchIsolateArgs args) async {
       xnnpackTuned: resolvedKokoro.xnnpackTunedActive,
       kokoroProviderOptionsSummary: resolvedKokoro.providerOptionsSummary,
       kokoroSessionConfigSummary: resolvedKokoro.sessionConfigSummary,
+      piperGraphOptSummary: resolvedPiper.graphOptSummary,
+      piperThreadSummary: resolvedPiper.threadSummaryOnly,
     );
 
     final results = <EngineBenchmarkResult>[];
@@ -1159,6 +1327,7 @@ Future<void> _benchmarkIsolateEntry(_BenchIsolateArgs args) async {
       } else if (engineType == TtsEngineType.piper) {
         final res = await _runPiperBenchmark(
           config: config,
+          defaultThreads: defaultThreads,
           discovered: piperModel,
           rootIsolateToken: args.rootIsolateToken,
           onProgress: (msg, frac) =>
@@ -1584,14 +1753,17 @@ Future<EngineBenchmarkResult> _runKokoroBenchmark({
 
 Future<EngineBenchmarkResult> _runPiperBenchmark({
   required TtsBenchmarkConfig config,
+  required OnnxThreadConfig defaultThreads,
   required _DiscoveredModel discovered,
   required RootIsolateToken? rootIsolateToken,
   required void Function(String status, double fraction) onProgress,
 }) async {
-  // Honest runtime metadata: piper.cpp currently hardcodes CPU, ORT default
-  // thread counts, and GraphOptimizationLevel::ORT_DISABLE_ALL.
-  const providerSummary = 'CPU (hardcoded in piper.cpp)';
-  const threadSummary = 'ORT default threads, ORT_DISABLE_ALL';
+  final resolved = resolvePiperSessionConfig(
+    config: config,
+    defaultThreads: defaultThreads,
+  );
+  final providerSummary = resolved.effectiveProviderSummary;
+  final threadSummary = resolved.effectiveThreadSummary;
 
   if (discovered.voice == null) {
     onProgress('Skipping Piper (${discovered.missingReason})', 1.0);
@@ -1604,7 +1776,11 @@ Future<EngineBenchmarkResult> _runPiperBenchmark({
     );
   }
 
-  final bridge = PiperEngineBridge();
+  final bridge = PiperEngineBridge(
+    intraOpThreadsOverride: resolved.intraOpThreads,
+    interOpThreadsOverride: resolved.interOpThreads,
+    graphOptimizationLevelOverride: resolved.graphOptimizationLevel,
+  );
   final rssBeforeMb = _bytesToMb(ProcessInfo.currentRss);
   double? coldInitMs;
   double? firstInferMs;
@@ -1612,7 +1788,14 @@ Future<EngineBenchmarkResult> _runPiperBenchmark({
   String? firstSanityError;
 
   try {
-    onProgress('Piper: Cold session init...', 0.05);
+    // Ensure any previously cached native Piper session is cleared before
+    // timing Cold Init so repeat runs measure a true session creation.
+    Piper.clearModel();
+
+    onProgress(
+      'Piper: Cold session init (${resolved.effectiveThreadSummary})...',
+      0.05,
+    );
     final initSw = Stopwatch()..start();
     await bridge.initialize(
       voice: discovered.voice!,

@@ -63,6 +63,22 @@ struct ModelConfig {
   std::optional<std::map<std::string, SpeakerId>> speakerIdMap;
 };
 
+struct SessionConfig {
+  int intraOpNumThreads = 0;      // 0 = keep ORT default
+  int interOpNumThreads = 0;      // 0 = keep ORT default
+  int graphOptimizationLevel = 0; // PIPER_ORT_DISABLE_ALL (0) by default
+
+  bool operator==(const SessionConfig &other) const {
+    return intraOpNumThreads == other.intraOpNumThreads &&
+           interOpNumThreads == other.interOpNumThreads &&
+           graphOptimizationLevel == other.graphOptimizationLevel;
+  }
+
+  bool operator!=(const SessionConfig &other) const {
+    return !(*this == other);
+  }
+};
+
 struct ModelSession {
   Ort::Env env;
   Ort::AllocatorWithDefaultOptions allocator;
@@ -107,7 +123,8 @@ std::string getVersion();
 // Load Onnx model and JSON config file
 void loadVoice(std::string modelPath,
                std::string modelConfigPath, Voice &voice,
-               std::optional<SpeakerId> &speakerId, bool useCuda);
+               std::optional<SpeakerId> &speakerId, bool useCuda,
+               const SessionConfig &sessionConfig = SessionConfig{});
 
 // Phonemize text and synthesize audio
 void textToAudio(Voice &voice, std::string text,

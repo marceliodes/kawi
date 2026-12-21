@@ -20,6 +20,9 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <locale.h>
+#endif
 #endif
 
 #include <onnxruntime_cxx_api.h>
@@ -38,10 +41,74 @@ namespace {
 std::mutex g_session_mutex;
 std::unique_ptr<piper::Voice> g_voice;
 std::string g_loaded_model_path;
+piper::SessionConfig g_loaded_session_config;
+piper::SessionConfig g_active_session_config;
 std::string g_espeak_data_path;
 std::string g_temp_dir;
 std::string g_last_error;
 std::atomic<uint64_t> g_wav_counter{0};
+
+#if defined(__linux__) && !defined(__ANDROID__)
+// Thread-local POSIX C numeric locale guard for desktop Linux.
+// GTK initializes LC_NUMERIC from the user's locale, which can break ORT
+// schema/constant parsing when Ort::Env or graph optimization runs.
+class ScopedThreadCLocale {
+ public:
+  ScopedThreadCLocale()
+      : c_locale_(newlocale(LC_NUMERIC_MASK, "C", static_cast<locale_t>(0))),
+        prev_locale_(static_cast<locale_t>(0)) {
+    if (c_locale_ != static_cast<locale_t>(0)) {
+      prev_locale_ = uselocale(c_locale_);
+    }
+  }
+
+  ~ScopedThreadCLocale() {
+    if (c_locale_ != static_cast<locale_t>(0)) {
+      if (prev_locale_ != static_cast<locale_t>(0)) {
+        uselocale(prev_locale_);
+      }
+      freelocale(c_locale_);
+    }
+  }
+
+  ScopedThreadCLocale(const ScopedThreadCLocale&) = delete;
+  ScopedThreadCLocale& operator=(const ScopedThreadCLocale&) = delete;
+
+ private:
+  locale_t c_locale_;
+  locale_t prev_locale_;
+};
+#endif
+
+GraphOptimizationLevel map_graph_optimization_level(int level) {
+  switch (level) {
+    case PIPER_ORT_DISABLE_ALL:
+      return GraphOptimizationLevel::ORT_DISABLE_ALL;
+    case PIPER_ORT_ENABLE_BASIC:
+      return GraphOptimizationLevel::ORT_ENABLE_BASIC;
+    case PIPER_ORT_ENABLE_EXTENDED:
+      return GraphOptimizationLevel::ORT_ENABLE_EXTENDED;
+    case PIPER_ORT_ENABLE_ALL:
+      return GraphOptimizationLevel::ORT_ENABLE_ALL;
+    default:
+      throw std::invalid_argument(
+          "Unsupported Piper graphOptimizationLevel: " + std::to_string(level));
+  }
+}
+
+void validate_session_config(const piper::SessionConfig& config) {
+  if (config.intraOpNumThreads < 0) {
+    throw std::invalid_argument(
+        "intraOpThreads must be >= 0 (got " +
+        std::to_string(config.intraOpNumThreads) + ")");
+  }
+  if (config.interOpNumThreads < 0) {
+    throw std::invalid_argument(
+        "interOpThreads must be >= 0 (got " +
+        std::to_string(config.interOpNumThreads) + ")");
+  }
+  (void)map_graph_optimization_level(config.graphOptimizationLevel);
+}
 
 std::string resolve_model_path(const char* modelPath) {
   if (modelPath != nullptr && modelPath[0] != '\0') {
@@ -54,13 +121,18 @@ std::string resolve_model_path(const char* modelPath) {
       .string();
 }
 
-void ensure_voice_loaded_locked(const std::string& model_path) {
-  if (g_voice && g_loaded_model_path == model_path) {
+void ensure_voice_loaded_locked(const std::string& model_path,
+                                const piper::SessionConfig& session_config) {
+  validate_session_config(session_config);
+
+  if (g_voice && g_loaded_model_path == model_path &&
+      g_loaded_session_config == session_config) {
     return;
   }
 
   g_voice.reset();
   g_loaded_model_path.clear();
+  g_loaded_session_config = piper::SessionConfig{};
 
   if (!std::filesystem::exists(model_path)) {
     throw std::runtime_error("Model file does not exist: " + model_path);
@@ -73,10 +145,12 @@ void ensure_voice_loaded_locked(const std::string& model_path) {
 
   auto voice = std::make_unique<piper::Voice>();
   std::optional<piper::SpeakerId> speakerId;
-  piper::loadVoice(model_path, config_path, *voice, speakerId, false);
+  piper::loadVoice(model_path, config_path, *voice, speakerId, false,
+                   session_config);
 
   g_voice = std::move(voice);
   g_loaded_model_path = model_path;
+  g_loaded_session_config = session_config;
 }
 
 char* dup_c_string(const std::string& s) {
@@ -91,26 +165,37 @@ char* dup_c_string(const std::string& s) {
 
 extern "C" {
 
-EXPORT int piper_init_model(const char* modelPath) {
+EXPORT int piper_init_model_with_options(const char* modelPath,
+                                         int intraOpThreads,
+                                         int interOpThreads,
+                                         int graphOptimizationLevel) {
   if (modelPath == nullptr || modelPath[0] == '\0') {
     std::lock_guard<std::mutex> lock(g_session_mutex);
     g_last_error = "Model path is null or empty";
     return -1;
   }
+  const piper::SessionConfig requested{
+      intraOpThreads, interOpThreads, graphOptimizationLevel};
   try {
     std::lock_guard<std::mutex> lock(g_session_mutex);
     g_last_error.clear();
-    ensure_voice_loaded_locked(std::string(modelPath));
+    validate_session_config(requested);
+    ensure_voice_loaded_locked(std::string(modelPath), requested);
+    g_active_session_config = requested;
     return 0;
   } catch (const std::exception& e) {
     g_last_error = e.what();
-    fprintf(stderr, "piper_init_model failed: %s\n", e.what());
+    fprintf(stderr, "piper_init_model_with_options failed: %s\n", e.what());
     return -1;
   } catch (...) {
-    g_last_error = "Unknown native error in piper_init_model";
-    fprintf(stderr, "piper_init_model failed with unknown error\n");
+    g_last_error = "Unknown native error in piper_init_model_with_options";
+    fprintf(stderr, "piper_init_model_with_options failed with unknown error\n");
     return -1;
   }
+}
+
+EXPORT int piper_init_model(const char* modelPath) {
+  return piper_init_model_with_options(modelPath, 0, 0, PIPER_ORT_DISABLE_ALL);
 }
 
 EXPORT void piper_clear_model(void) {
@@ -118,6 +203,8 @@ EXPORT void piper_clear_model(void) {
     std::lock_guard<std::mutex> lock(g_session_mutex);
     g_voice.reset();
     g_loaded_model_path.clear();
+    g_loaded_session_config = piper::SessionConfig{};
+    g_active_session_config = piper::SessionConfig{};
   } catch (...) {
   }
 }
@@ -133,7 +220,7 @@ EXPORT char* piper_generate_speech(const char* modelPath, const char* prompt) {
     std::lock_guard<std::mutex> lock(g_session_mutex);
     g_last_error.clear();
     const std::string model_path = resolve_model_path(modelPath);
-    ensure_voice_loaded_locked(model_path);
+    ensure_voice_loaded_locked(model_path, g_active_session_config);
 
     const std::string text_prompt(prompt);
 
@@ -413,8 +500,19 @@ void parseModelConfig(json &configRoot, ModelConfig &modelConfig) {
   }
 }
 
-void loadModel(std::string modelPath, ModelSession &session, bool useCuda) {
-  printf("Loading onnx model from %s\n", modelPath.c_str());
+void loadModel(std::string modelPath, ModelSession &session, bool useCuda,
+               const SessionConfig &sessionConfig) {
+  validate_session_config(sessionConfig);
+  const GraphOptimizationLevel ortOptLevel =
+      map_graph_optimization_level(sessionConfig.graphOptimizationLevel);
+
+#if defined(__linux__) && !defined(__ANDROID__)
+  ScopedThreadCLocale c_locale_guard;
+#endif
+
+  printf("Loading onnx model from %s (intraOp=%d, interOp=%d, graphOpt=%d)\n",
+         modelPath.c_str(), sessionConfig.intraOpNumThreads,
+         sessionConfig.interOpNumThreads, sessionConfig.graphOptimizationLevel);
   session.env = Ort::Env(OrtLoggingLevel::ORT_LOGGING_LEVEL_WARNING,
                          instanceName.c_str());
   session.env.DisableTelemetryEvents();
@@ -425,8 +523,14 @@ void loadModel(std::string modelPath, ModelSession &session, bool useCuda) {
     session.options.AppendExecutionProvider_CUDA(cuda_options);
   }
 
-  session.options.SetGraphOptimizationLevel(
-      GraphOptimizationLevel::ORT_DISABLE_ALL);
+  if (sessionConfig.intraOpNumThreads > 0) {
+    session.options.SetIntraOpNumThreads(sessionConfig.intraOpNumThreads);
+  }
+  if (sessionConfig.interOpNumThreads > 0) {
+    session.options.SetInterOpNumThreads(sessionConfig.interOpNumThreads);
+  }
+
+  session.options.SetGraphOptimizationLevel(ortOptLevel);
 
   session.options.DisableCpuMemArena();
   session.options.DisableMemPattern();
@@ -450,7 +554,8 @@ void loadModel(std::string modelPath, ModelSession &session, bool useCuda) {
 
 void loadVoice(std::string modelPath,
                std::string modelConfigPath, Voice &voice,
-               std::optional<SpeakerId> &speakerId, bool useCuda) {
+               std::optional<SpeakerId> &speakerId, bool useCuda,
+               const SessionConfig &sessionConfig) {
   printf("Parsing voice config at %s\n", modelConfigPath.c_str());
   std::ifstream modelConfigFile(modelConfigPath);
   voice.configRoot = json::parse(modelConfigFile);
@@ -469,7 +574,7 @@ void loadVoice(std::string modelPath,
 
   printf("Voice contains %d speaker(s)\n", voice.modelConfig.numSpeakers);
 
-  loadModel(modelPath, voice.session, useCuda);
+  loadModel(modelPath, voice.session, useCuda, sessionConfig);
 }
 
 void synthesize(std::vector<PhonemeId> &phonemeIds,

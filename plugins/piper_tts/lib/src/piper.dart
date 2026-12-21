@@ -5,6 +5,67 @@ import 'package:ffi/ffi.dart';
 
 import 'bindings.dart';
 
+/// ONNX Runtime graph optimization levels supported by `piper_tts`.
+enum PiperGraphOptimizationLevel {
+  disableAll(0, 'ORT_DISABLE_ALL', 'Disable All'),
+  basic(1, 'ORT_ENABLE_BASIC', 'Basic'),
+  extended(2, 'ORT_ENABLE_EXTENDED', 'Extended'),
+  all(99, 'ORT_ENABLE_ALL', 'Enable All');
+
+  const PiperGraphOptimizationLevel(
+    this.ffiValue,
+    this.ortName,
+    this.shortLabel,
+  );
+
+  /// Explicit integer constant passed across the C FFI boundary (`piper.h`).
+  final int ffiValue;
+
+  /// Canonical ONNX Runtime C++ enum name for logs and benchmark reports.
+  final String ortName;
+
+  /// Compact human-readable label for UI dropdowns.
+  final String shortLabel;
+}
+
+/// ONNX Runtime session options for loading a Piper voice model.
+class PiperSessionOptions {
+  const PiperSessionOptions({
+    this.intraOpNumThreads = 0,
+    this.interOpNumThreads = 0,
+    this.graphOptimizationLevel = PiperGraphOptimizationLevel.disableAll,
+  }) : assert(intraOpNumThreads >= 0, 'intraOpNumThreads must be >= 0'),
+       assert(interOpNumThreads >= 0, 'interOpNumThreads must be >= 0');
+
+  /// Number of intra-op threads (`0` keeps ORT default).
+  final int intraOpNumThreads;
+
+  /// Number of inter-op threads (`0` keeps ORT default; `1` is standard for VITS).
+  final int interOpNumThreads;
+
+  /// ONNX Runtime graph optimization level.
+  final PiperGraphOptimizationLevel graphOptimizationLevel;
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        (other is PiperSessionOptions &&
+            other.intraOpNumThreads == intraOpNumThreads &&
+            other.interOpNumThreads == interOpNumThreads &&
+            other.graphOptimizationLevel == graphOptimizationLevel);
+  }
+
+  @override
+  int get hashCode =>
+      Object.hash(intraOpNumThreads, interOpNumThreads, graphOptimizationLevel);
+
+  @override
+  String toString() =>
+      'PiperSessionOptions(intraOp=$intraOpNumThreads, '
+      'interOp=$interOpNumThreads, '
+      'graphOpt=${graphOptimizationLevel.ortName})';
+}
+
 class Piper {
   static String modelPath = '';
   static piper_tts? _lib;
@@ -75,11 +136,40 @@ class Piper {
 
   /// Loads and caches the Piper voice model in native memory so subsequent
   /// [generateSpeech] calls reuse the persistent ONNX session.
-  static void initModel(String path) {
+  ///
+  /// [intraOpNumThreads] and [interOpNumThreads] default to `0` (keep ORT
+  /// default thread counts). [graphOptimizationLevel] defaults to
+  /// [PiperGraphOptimizationLevel.disableAll] (`ORT_DISABLE_ALL`).
+  static void initModel(
+    String path, {
+    int intraOpNumThreads = 0,
+    int interOpNumThreads = 0,
+    PiperGraphOptimizationLevel graphOptimizationLevel =
+        PiperGraphOptimizationLevel.disableAll,
+  }) {
+    if (intraOpNumThreads < 0) {
+      throw ArgumentError.value(
+        intraOpNumThreads,
+        'intraOpNumThreads',
+        'Must be >= 0',
+      );
+    }
+    if (interOpNumThreads < 0) {
+      throw ArgumentError.value(
+        interOpNumThreads,
+        'interOpNumThreads',
+        'Must be >= 0',
+      );
+    }
     modelPath = path;
     final pathPtr = path.toNativeUtf8().cast<Char>();
     try {
-      final result = lib.piper_init_model(pathPtr);
+      final result = lib.piper_init_model_with_options(
+        pathPtr,
+        intraOpNumThreads,
+        interOpNumThreads,
+        graphOptimizationLevel.ffiValue,
+      );
       if (result != 0) {
         final err = lastError;
         throw Exception(
