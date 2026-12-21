@@ -270,6 +270,10 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
                                 useArena = sessionOptions["useArena"] as Boolean
                             }
                             ortSessionOptions.setCPUArenaAllocator(useArena)
+                            val enableMemPattern = sessionOptions["enableMemPattern"] as? Boolean
+                            if (enableMemPattern != null) {
+                                ortSessionOptions.setMemoryPatternOptimization(enableMemPattern)
+                            }
                             var deviceId = 0
                             if (sessionOptions.containsKey("deviceId")) {
                                 deviceId = sessionOptions["deviceId"] as Int

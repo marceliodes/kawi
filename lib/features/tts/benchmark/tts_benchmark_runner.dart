@@ -97,6 +97,7 @@ class TtsBenchmarkConfig {
     required this.piperModelPathOverride,
     this.xnnpackTuned = true,
     this.webGpuOptions,
+    this.kokoroMemPattern,
     this.piperGraphOptLevel = PiperGraphOptimizationLevel.extended,
     this.piperThreadMode = PiperThreadMode.autoProfiled,
     this.piperThreadsOverride,
@@ -122,6 +123,9 @@ class TtsBenchmarkConfig {
       defaultValue: true,
     );
     const webGpuOptionsRaw = String.fromEnvironment('BENCH_WEBGPU_OPTIONS');
+    const kokoroMemPatternRaw = String.fromEnvironment(
+      'BENCH_KOKORO_MEM_PATTERN',
+    );
     const piperOptRaw = String.fromEnvironment(
       'BENCH_PIPER_OPT_LEVEL',
       defaultValue: 'extended',
@@ -151,6 +155,7 @@ class TtsBenchmarkConfig {
       // ignore: avoid_redundant_argument_values
       xnnpackTuned: xnnpackTuned,
       webGpuOptions: parseWebGpuOptions(webGpuOptionsRaw),
+      kokoroMemPattern: parseKokoroMemPattern(kokoroMemPatternRaw),
       piperGraphOptLevel: parsePiperOptLevel(piperOptRaw),
       piperThreadMode: piperThreads.mode,
       piperThreadsOverride: piperThreads.explicitThreads,
@@ -168,6 +173,7 @@ class TtsBenchmarkConfig {
   final String? piperModelPathOverride;
   final bool xnnpackTuned;
   final Map<String, String>? webGpuOptions;
+  final bool? kokoroMemPattern;
   final PiperGraphOptimizationLevel piperGraphOptLevel;
   final PiperThreadMode piperThreadMode;
   final int? piperThreadsOverride;
@@ -186,6 +192,8 @@ class TtsBenchmarkConfig {
     bool? xnnpackTuned,
     Map<String, String>? webGpuOptions,
     bool clearWebGpuOptions = false,
+    bool? kokoroMemPattern,
+    bool clearKokoroMemPattern = false,
     PiperGraphOptimizationLevel? piperGraphOptLevel,
     PiperThreadMode? piperThreadMode,
     int? piperThreadsOverride,
@@ -209,6 +217,9 @@ class TtsBenchmarkConfig {
       webGpuOptions: clearWebGpuOptions
           ? null
           : (webGpuOptions ?? this.webGpuOptions),
+      kokoroMemPattern: clearKokoroMemPattern
+          ? null
+          : (kokoroMemPattern ?? this.kokoroMemPattern),
       piperGraphOptLevel: piperGraphOptLevel ?? this.piperGraphOptLevel,
       piperThreadMode: piperThreadMode ?? this.piperThreadMode,
       piperThreadsOverride: clearPiperThreadsOverride
@@ -228,6 +239,7 @@ class ResolvedKokoroSessionConfig {
     required this.xnnpackTunedActive,
     required this.providerOptions,
     required this.sessionConfigEntries,
+    this.enableMemPattern,
     required this.effectiveProviderSummary,
     required this.effectiveThreadSummary,
     required this.providerOptionsSummary,
@@ -240,10 +252,39 @@ class ResolvedKokoroSessionConfig {
   final bool xnnpackTunedActive;
   final Map<String, Map<String, String>>? providerOptions;
   final Map<String, String>? sessionConfigEntries;
+  final bool? enableMemPattern;
   final String effectiveProviderSummary;
   final String effectiveThreadSummary;
   final String providerOptionsSummary;
   final String sessionConfigSummary;
+}
+
+/// Parses `--dart-define=BENCH_KOKORO_MEM_PATTERN` (`default|on|off`).
+bool? parseKokoroMemPattern(String raw) {
+  switch (raw.trim().toLowerCase()) {
+    case 'on':
+    case 'true':
+    case '1':
+    case 'enabled':
+      return true;
+    case 'off':
+    case 'false':
+    case '0':
+    case 'disabled':
+      return false;
+    case '':
+    case 'default':
+    case 'ort_default':
+    case 'auto':
+    default:
+      return null;
+  }
+}
+
+/// Formats `enableMemPattern` deterministically for logs and reports.
+String formatKokoroMemPatternSummary(bool? value) {
+  if (value == null) return 'default (ON)';
+  return value ? 'ON' : 'OFF';
 }
 
 /// Tuned WebGPU EP provider options A/B-tested against default empty options.
@@ -313,6 +354,9 @@ ResolvedKokoroSessionConfig resolveKokoroSessionConfig({
   final hasWebGpu =
       config.providers.contains(OrtProvider.WEBGPU) ||
       config.providers.contains(OrtProvider.WEB_GPU);
+  final memPatternSuffix = config.kokoroMemPattern != null
+      ? '; memPattern=${config.kokoroMemPattern! ? 'ON' : 'OFF'}'
+      : '';
 
   if (hasXnnpack && config.xnnpackTuned) {
     final orderedProviders = <OrtProvider>[
@@ -337,12 +381,13 @@ ResolvedKokoroSessionConfig resolveKokoroSessionConfig({
       xnnpackTunedActive: true,
       providerOptions: providerOptions,
       sessionConfigEntries: sessionConfigEntries,
+      enableMemPattern: config.kokoroMemPattern,
       effectiveProviderSummary:
           '${orderedProviders.map((p) => p.name).join('+')} (tuned)',
       effectiveThreadSummary:
           'ORT intraOp=1, interOp=1; '
           'providerOptions=$providerOptsSummary ($threadOrigin); '
-          'sessionConfig=$sessionCfgSummary',
+          'sessionConfig=$sessionCfgSummary$memPatternSuffix',
       providerOptionsSummary: providerOptsSummary,
       sessionConfigSummary: sessionCfgSummary,
     );
@@ -380,9 +425,10 @@ ResolvedKokoroSessionConfig resolveKokoroSessionConfig({
       xnnpackTunedActive: false,
       providerOptions: providerOptions,
       sessionConfigEntries: null,
+      enableMemPattern: config.kokoroMemPattern,
       effectiveProviderSummary: providerNames,
       effectiveThreadSummary:
-          '$threadPrefix; providerOptions=$providerOptsSummary',
+          '$threadPrefix; providerOptions=$providerOptsSummary$memPatternSuffix',
       providerOptionsSummary: providerOptsSummary,
       sessionConfigSummary: 'none',
     );
@@ -394,8 +440,8 @@ ResolvedKokoroSessionConfig resolveKokoroSessionConfig({
       : providerNames;
   final threadSummary = hasXnnpack
       ? 'intraOp=$targetThreads${config.threadsOverride != null ? ' (override)' : ''}, interOp=1; '
-            'providerOptions=none; sessionConfig=none'
-      : 'intraOp=$targetThreads${config.threadsOverride != null ? ' (override)' : ''}, interOp=1';
+            'providerOptions=none; sessionConfig=none$memPatternSuffix'
+      : 'intraOp=$targetThreads${config.threadsOverride != null ? ' (override)' : ''}, interOp=1$memPatternSuffix';
 
   return ResolvedKokoroSessionConfig(
     providers: config.providers,
@@ -404,6 +450,7 @@ ResolvedKokoroSessionConfig resolveKokoroSessionConfig({
     xnnpackTunedActive: false,
     providerOptions: null,
     sessionConfigEntries: null,
+    enableMemPattern: config.kokoroMemPattern,
     effectiveProviderSummary: providerSummary,
     effectiveThreadSummary: threadSummary,
     providerOptionsSummary: 'none',
@@ -1006,6 +1053,7 @@ class BenchmarkEnvironmentInfo {
     this.xnnpackTuned = false,
     this.kokoroProviderOptionsSummary = 'none',
     this.kokoroSessionConfigSummary = 'none',
+    this.kokoroMemPattern,
     this.piperGraphOptSummary = 'ORT_ENABLE_EXTENDED',
     this.piperThreadSummary = 'auto',
   });
@@ -1028,6 +1076,7 @@ class BenchmarkEnvironmentInfo {
   final bool xnnpackTuned;
   final String kokoroProviderOptionsSummary;
   final String kokoroSessionConfigSummary;
+  final bool? kokoroMemPattern;
   final String piperGraphOptSummary;
   final String piperThreadSummary;
 }
@@ -1080,6 +1129,7 @@ String formatBenchmarkMarkdownReport({
       'threads=`${environment.xnnpackTuned ? 'ORT intraOp=1, interOp=1 (xnnpackTuned=true)' : (environment.threadsOverride != null ? 'intraOp=${environment.threadsOverride} (override), interOp=1' : 'intraOp=${environment.defaultThreadConfig.intraOpNumThreads}, interOp=${environment.defaultThreadConfig.interOpNumThreads} (auto)')}`, '
       'providerOptions=`${environment.kokoroProviderOptionsSummary}`, '
       'sessionConfigEntries=`${environment.kokoroSessionConfigSummary}`, '
+      '${environment.kokoroMemPattern != null ? 'memPattern=`${environment.kokoroMemPattern! ? 'ON' : 'OFF'}`, ' : ''}'
       'runs/sentence=`${environment.runsPerSentence}`',
     )
     ..writeln(
@@ -1380,6 +1430,7 @@ Future<void> _benchmarkIsolateEntry(_BenchIsolateArgs args) async {
       xnnpackTuned: resolvedKokoro.xnnpackTunedActive,
       kokoroProviderOptionsSummary: resolvedKokoro.providerOptionsSummary,
       kokoroSessionConfigSummary: resolvedKokoro.sessionConfigSummary,
+      kokoroMemPattern: resolvedKokoro.enableMemPattern,
       piperGraphOptSummary: resolvedPiper.graphOptSummary,
       piperThreadSummary: resolvedPiper.threadSummaryOnly,
     );
@@ -1691,6 +1742,7 @@ Future<EngineBenchmarkResult> _runKokoroBenchmark({
     providersOverride: resolved.providers,
     providerOptionsOverride: resolved.providerOptions,
     sessionConfigEntriesOverride: resolved.sessionConfigEntries,
+    enableMemPatternOverride: resolved.enableMemPattern,
     enablePiperFallback: false,
     onRawSamples: (samples) => lastRawSamples = samples,
   );

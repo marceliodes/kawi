@@ -474,14 +474,29 @@ static FlMethodResponse *create_session(PluginState *state, FlValue *args) {
       session_options.SetInterOpNumThreads(static_cast<int>(fl_value_get_int(inter_threads_val->second)));
     }
 
-    // Configure CPU memory arena allocator if explicitly provided (default ORT behavior is enabled)
-    auto use_arena_val = options_map.find("useArena");
-    if (use_arena_val != options_map.end() && fl_value_get_type(use_arena_val->second) == FL_VALUE_TYPE_BOOL) {
-      if (fl_value_get_bool(use_arena_val->second)) {
-        session_options.EnableCpuMemArena();
-      } else {
-        session_options.DisableCpuMemArena();
+    // Configure CPU memory arena allocator and memory pattern optimization if explicitly provided
+    // (default ORT behavior is enabled for both).
+    try {
+      auto use_arena_val = options_map.find("useArena");
+      if (use_arena_val != options_map.end() && fl_value_get_type(use_arena_val->second) == FL_VALUE_TYPE_BOOL) {
+        if (fl_value_get_bool(use_arena_val->second)) {
+          session_options.EnableCpuMemArena();
+        } else {
+          session_options.DisableCpuMemArena();
+        }
       }
+
+      auto enable_mem_pattern_val = options_map.find("enableMemPattern");
+      if (enable_mem_pattern_val != options_map.end() &&
+          fl_value_get_type(enable_mem_pattern_val->second) == FL_VALUE_TYPE_BOOL) {
+        if (fl_value_get_bool(enable_mem_pattern_val->second)) {
+          session_options.EnableMemPattern();
+        } else {
+          session_options.DisableMemPattern();
+        }
+      }
+    } catch (const Ort::Exception &e) {
+      return FL_METHOD_RESPONSE(fl_method_error_response_new("ORT_ERROR", e.what(), nullptr));
     }
 
     // Apply session config entries prior to appending execution providers

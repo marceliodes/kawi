@@ -97,6 +97,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
     this.providersOverride,
     this.providerOptionsOverride,
     this.sessionConfigEntriesOverride,
+    this.enableMemPatternOverride,
     this.enablePiperFallback = true,
     this.onRawSamples,
   });
@@ -111,6 +112,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
   final List<OrtProvider>? providersOverride;
   final Map<String, Map<String, String>>? providerOptionsOverride;
   final Map<String, String>? sessionConfigEntriesOverride;
+  final bool? enableMemPatternOverride;
   final bool enablePiperFallback;
   final void Function(Float32List samples)? onRawSamples;
 
@@ -248,6 +250,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
       providerOptions: providerOptionsOverride,
       sessionConfigEntries: sessionConfigEntriesOverride,
       useArena: false,
+      enableMemPattern: enableMemPatternOverride,
     );
   }
 
@@ -271,7 +274,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
     final modelPath = _resolvedModelPath ?? _modelManager.modelPath;
     final ort = OnnxRuntime();
     AppLogger.d(
-      '>>> [KOKORO BRIDGE] Creating OrtSession (intraOp: ${options.intraOpNumThreads}, interOp: ${options.interOpNumThreads}, providers: $providersOverride, providerOptions: $providerOptionsOverride, sessionConfigEntries: $sessionConfigEntriesOverride, model: $modelPath) <<<',
+      '>>> [KOKORO BRIDGE] Creating OrtSession (intraOp: ${options.intraOpNumThreads}, interOp: ${options.interOpNumThreads}, providers: $providersOverride, providerOptions: $providerOptionsOverride, sessionConfigEntries: $sessionConfigEntriesOverride, enableMemPattern: ${options.enableMemPattern}, model: $modelPath) <<<',
     );
     _session = await ort.createSession(modelPath, options: options);
   }

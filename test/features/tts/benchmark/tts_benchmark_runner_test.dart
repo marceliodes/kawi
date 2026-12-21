@@ -333,6 +333,159 @@ void main() {
         ),
       );
     });
+
+    test('parseKokoroMemPattern, config copyWith, resolveKokoroSessionConfig & Markdown report handle enableMemPattern', () {
+      expect(parseKokoroMemPattern(''), isNull);
+      expect(parseKokoroMemPattern('default'), isNull);
+      expect(parseKokoroMemPattern('  ORT_DEFAULT '), isNull);
+      expect(parseKokoroMemPattern('auto'), isNull);
+      expect(parseKokoroMemPattern('on'), isTrue);
+      expect(parseKokoroMemPattern('TRUE'), isTrue);
+      expect(parseKokoroMemPattern('1'), isTrue);
+      expect(parseKokoroMemPattern('enabled'), isTrue);
+      expect(parseKokoroMemPattern('off'), isFalse);
+      expect(parseKokoroMemPattern('False'), isFalse);
+      expect(parseKokoroMemPattern('0'), isFalse);
+      expect(parseKokoroMemPattern('disabled'), isFalse);
+      expect(parseKokoroMemPattern('unrecognized'), isNull);
+
+      expect(formatKokoroMemPatternSummary(null), 'default (ON)');
+      expect(formatKokoroMemPatternSummary(true), 'ON');
+      expect(formatKokoroMemPatternSummary(false), 'OFF');
+
+      const defaultThreads = OnnxThreadConfig(
+        intraOpNumThreads: 2,
+        interOpNumThreads: 1,
+        totalProcessors: 8,
+      );
+      const base = TtsBenchmarkConfig(
+        engines: [TtsEngineType.kokoro],
+        providers: [OrtProvider.CPU],
+        providersRaw: 'cpu',
+        threadsOverride: null,
+        runsPerSentence: 3,
+        autoExit: false,
+        autoDownload: false,
+        kokoroModelPathOverride: null,
+        piperModelPathOverride: null,
+      );
+
+      final offCfg = base.copyWith(kokoroMemPattern: false);
+      expect(offCfg.kokoroMemPattern, isFalse);
+      final clearedCfg = offCfg.copyWith(clearKokoroMemPattern: true);
+      expect(clearedCfg.kokoroMemPattern, isNull);
+
+      // Default null keeps effectiveThreadSummary identical to baseline.
+      final defaultResolved = resolveKokoroSessionConfig(
+        config: base,
+        defaultThreads: defaultThreads,
+      );
+      expect(defaultResolved.enableMemPattern, isNull);
+      expect(defaultResolved.effectiveThreadSummary, 'intraOp=2, interOp=1');
+
+      // Explicit false appends memPattern=OFF across CPU, WebGPU, and tuned XNNPACK.
+      final cpuOff = resolveKokoroSessionConfig(
+        config: offCfg,
+        defaultThreads: defaultThreads,
+      );
+      expect(cpuOff.enableMemPattern, isFalse);
+      expect(
+        cpuOff.effectiveThreadSummary,
+        'intraOp=2, interOp=1; memPattern=OFF',
+      );
+
+      final webGpuOff = resolveKokoroSessionConfig(
+        config: offCfg.copyWith(providers: const [OrtProvider.WEBGPU]),
+        defaultThreads: defaultThreads,
+      );
+      expect(webGpuOff.enableMemPattern, isFalse);
+      expect(
+        webGpuOff.effectiveThreadSummary,
+        'intraOp=2, interOp=1; providerOptions=none; memPattern=OFF',
+      );
+
+      final xnnOff = resolveKokoroSessionConfig(
+        config: offCfg.copyWith(
+          providers: const [OrtProvider.XNNPACK],
+          xnnpackTuned: true,
+        ),
+        defaultThreads: defaultThreads,
+      );
+      expect(xnnOff.enableMemPattern, isFalse);
+      expect(xnnOff.effectiveThreadSummary, endsWith('; memPattern=OFF'));
+
+      // Explicit true appends memPattern=ON.
+      final cpuOn = resolveKokoroSessionConfig(
+        config: base.copyWith(kokoroMemPattern: true),
+        defaultThreads: defaultThreads,
+      );
+      expect(cpuOn.enableMemPattern, isTrue);
+      expect(
+        cpuOn.effectiveThreadSummary,
+        'intraOp=2, interOp=1; memPattern=ON',
+      );
+
+      final envOff = BenchmarkEnvironmentInfo(
+        timestampUtc: '2026-12-22T00:00:00.000Z',
+        buildMode: 'profile',
+        operatingSystem: 'linux',
+        operatingSystemVersion: 'Linux 7.3',
+        architecture: 'linux_x64',
+        cpuCores: 4,
+        availableOrtProviders: const ['CPU'],
+        ortPlatformVersion: 'Linux',
+        detectedOrtBinary: 'libonnxruntime.so.1.32.0 (33.2 MB)',
+        requestedProviders: 'CPU',
+        defaultThreadConfig: defaultThreads,
+        threadsOverride: null,
+        runsPerSentence: 3,
+        kokoroModelSummary: '`model_quantized.onnx` (88.1 MB)',
+        piperModelSummary: 'not installed',
+        kokoroMemPattern: cpuOff.enableMemPattern,
+      );
+      final reportOff = formatBenchmarkMarkdownReport(
+        environment: envOff,
+        results: [
+          EngineBenchmarkResult(
+            engineName: 'Kokoro',
+            status: EngineBenchmarkStatus.passed,
+            effectiveProviderSummary: cpuOff.effectiveProviderSummary,
+            effectiveThreadSummary: cpuOff.effectiveThreadSummary,
+            coldInitMs: 500.0,
+            firstInferenceMs: 800.0,
+            firstInferenceSanityPassed: true,
+          ),
+        ],
+      );
+      expect(reportOff, contains('memPattern=`OFF`'));
+      expect(
+        reportOff,
+        contains('| Kokoro | CPU; intraOp=2, interOp=1; memPattern=OFF |'),
+      );
+
+      const envDefault = BenchmarkEnvironmentInfo(
+        timestampUtc: '2026-12-22T00:00:00.000Z',
+        buildMode: 'profile',
+        operatingSystem: 'linux',
+        operatingSystemVersion: 'Linux 7.3',
+        architecture: 'linux_x64',
+        cpuCores: 4,
+        availableOrtProviders: ['CPU'],
+        ortPlatformVersion: 'Linux',
+        detectedOrtBinary: 'libonnxruntime.so.1.32.0 (33.2 MB)',
+        requestedProviders: 'CPU',
+        defaultThreadConfig: defaultThreads,
+        threadsOverride: null,
+        runsPerSentence: 3,
+        kokoroModelSummary: '`model_quantized.onnx` (88.1 MB)',
+        piperModelSummary: 'not installed',
+      );
+      final reportDefault = formatBenchmarkMarkdownReport(
+        environment: envDefault,
+        results: const [],
+      );
+      expect(reportDefault, isNot(contains('memPattern=')));
+    });
   });
 
   group('validateBenchmarkAudio', () {

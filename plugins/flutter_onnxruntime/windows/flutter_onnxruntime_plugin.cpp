@@ -532,6 +532,17 @@ private:
           }
         }
 
+        // Configure memory pattern optimization if explicitly provided (default ORT behavior is enabled)
+        auto enable_mem_pattern_it = options_map.find(flutter::EncodableValue("enableMemPattern"));
+        if (enable_mem_pattern_it != options_map.end() &&
+            std::holds_alternative<bool>(enable_mem_pattern_it->second)) {
+          if (std::get<bool>(enable_mem_pattern_it->second)) {
+            session_options.EnableMemPattern();
+          } else {
+            session_options.DisableMemPattern();
+          }
+        }
+
         // Apply session config entries prior to appending execution providers
         auto config_entries_it = options_map.find(flutter::EncodableValue("sessionConfigEntries"));
         if (config_entries_it != options_map.end() &&

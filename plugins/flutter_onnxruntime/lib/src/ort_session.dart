@@ -98,6 +98,8 @@ class OrtSessionOptions {
   final List<OrtProvider>? providers;
   // arena allocator for memory management, default is true
   final bool? useArena;
+  // memory pattern optimization for static/predictable tensor shapes, default is true in ORT
+  final bool? enableMemPattern;
   // set the device id for the session, default is 0
   final int? deviceId;
   // per-provider options keyed by OrtProvider enum name, e.g. {'XNNPACK': {'intra_op_num_threads': '2'}}
@@ -110,6 +112,7 @@ class OrtSessionOptions {
     this.interOpNumThreads,
     this.providers,
     this.useArena,
+    this.enableMemPattern,
     this.deviceId,
     this.providerOptions,
     this.sessionConfigEntries,
@@ -121,6 +124,7 @@ class OrtSessionOptions {
       if (interOpNumThreads != null) 'interOpNumThreads': interOpNumThreads,
       if (providers != null && providers!.isNotEmpty) 'providers': providers!.map((p) => p.name).toList(),
       if (useArena != null) 'useArena': useArena,
+      if (enableMemPattern != null) 'enableMemPattern': enableMemPattern,
       if (deviceId != null) 'deviceId': deviceId,
       if (providerOptions != null && providerOptions!.isNotEmpty)
         'providerOptions': {

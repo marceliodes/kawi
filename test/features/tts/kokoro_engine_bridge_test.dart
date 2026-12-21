@@ -291,6 +291,8 @@ void main() {
       expect(defaultOptions.intraOpNumThreads, 2);
       expect(defaultOptions.interOpNumThreads, 1);
       expect(defaultOptions.useArena, isFalse);
+      expect(defaultOptions.enableMemPattern, isNull);
+      expect(defaultOptions.toMap().containsKey('enableMemPattern'), isFalse);
       expect(defaultOptions.providerOptions, isNull);
       expect(defaultOptions.sessionConfigEntries, isNull);
 
@@ -321,6 +323,7 @@ void main() {
       expect(sentOptions['intraOpNumThreads'], 1);
       expect(sentOptions['interOpNumThreads'], 1);
       expect(sentOptions['useArena'], isFalse);
+      expect(sentOptions.containsKey('enableMemPattern'), isFalse);
       expect(sentOptions['providers'], ['XNNPACK', 'CPU']);
       expect(sentOptions['providerOptions'], {
         'XNNPACK': {'intra_op_num_threads': '4'},
@@ -328,6 +331,25 @@ void main() {
       expect(sentOptions['sessionConfigEntries'], {
         'session.intra_op.allow_spinning': '0',
       });
+
+      // Verify explicit enableMemPattern=false and true serialize over MethodChannel.
+      for (final flag in const [false, true]) {
+        capturedArgs = null;
+        final memPatternBridge = KokoroEngineBridge(
+          enableMemPatternOverride: flag,
+        );
+        final memPatternOptions = memPatternBridge.buildSessionOptionsForTesting(
+          threadConfig: threadCfg,
+        );
+        expect(memPatternOptions.enableMemPattern, flag);
+        await OnnxRuntime().createSession(
+          '/tmp/fake_kokoro.onnx',
+          options: memPatternOptions,
+        );
+        final sentMemPatternOptions =
+            capturedArgs!['sessionOptions'] as Map<Object?, Object?>;
+        expect(sentMemPatternOptions['enableMemPattern'], flag);
+      }
 
       // Verify WEBGPU + CPU provider list and WEBGPU providerOptions serialize cleanly.
       capturedArgs = null;
