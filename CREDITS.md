@@ -9,7 +9,7 @@ Kawi builds upon the following open-source libraries, neural models, icons, and 
 | Component | Role in Kawi | License | Upstream |
 |---|---|---|---|
 | **MuPDF (1.24.10)** | Fixed-layout PDF metadata, cover rendering, TOC, and text extraction via `dart:ffi` | GNU AGPLv3 | https://mupdf.com |
-| **ONNX Runtime (1.18.1)** | Shared local neural inference runtime for Kokoro and Piper TTS | MIT | https://github.com/microsoft/onnxruntime |
+| **ONNX Runtime (1.32.0)** | Shared local neural inference runtime for Kokoro and Piper TTS | MIT | https://github.com/microsoft/onnxruntime |
 | **Piper TTS** | Offline VITS neural text-to-speech synthesis (`plugins/piper_tts`) | MIT | https://github.com/rhasspy/piper |
 | **eSpeak-NG** | Phonemization backend for Piper TTS | GNU GPLv3+ | https://github.com/espeak-ng/espeak-ng |
 | **Kokoro (Kokoro-82M / `flutter_kokoro_tts`)** | Offline 82M-parameter INT8 neural text-to-speech engine | Apache 2.0 / MIT | https://huggingface.co/hexgrad/Kokoro-82M |

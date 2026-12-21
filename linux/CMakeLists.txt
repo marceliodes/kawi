@@ -84,6 +84,9 @@ set_target_properties(${BINARY_NAME}
 )
 
 
+# Align ONNX Runtime version across flutter_onnxruntime and piper_tts
+set(ONNXRUNTIME_VERSION "1.32.0" CACHE STRING "Shared ONNX Runtime version" FORCE)
+
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.
 include(flutter/generated_plugins.cmake)

@@ -807,6 +807,31 @@ class KokoroEngineBridge implements TtsEngineBridge {
 }
 
 /// Piper VITS TTS Engine implementation.
+/// Selects and orders Linux `libonnxruntime.so*` candidates for pre-loading.
+///
+/// Excludes provider helper libraries (`libonnxruntime_providers_*`) and
+/// prioritizes SONAME/linker names (`libonnxruntime.so.1`, `libonnxruntime.so`)
+/// ahead of explicit versioned files (e.g. `libonnxruntime.so.1.32.0`).
+@visibleForTesting
+List<String> selectLinuxOrtPreloadCandidates(Iterable<String> fileNames) {
+  final candidates = <String>{};
+  for (final name in fileNames) {
+    if (name.startsWith('libonnxruntime_providers_')) continue;
+    if (name == 'libonnxruntime.so' || name.startsWith('libonnxruntime.so.')) {
+      candidates.add(name);
+    }
+  }
+  final ordered = <String>[];
+  for (final preferred in const ['libonnxruntime.so.1', 'libonnxruntime.so']) {
+    if (candidates.remove(preferred)) {
+      ordered.add(preferred);
+    }
+  }
+  final remaining = candidates.toList()..sort((a, b) => b.compareTo(a));
+  ordered.addAll(remaining);
+  return ordered;
+}
+
 class PiperEngineBridge implements TtsEngineBridge {
   PiperEngineBridge({
     this.intraOpThreadsOverride,
@@ -982,7 +1007,11 @@ class PiperEngineBridge implements TtsEngineBridge {
         if (!Directory(dir).existsSync()) continue;
 
         if (Platform.isLinux) {
-          for (final ortName in ['libonnxruntime.so.1.18.1', 'libonnxruntime.so']) {
+          final dirEntries = Directory(dir).listSync(followLinks: false);
+          final ortCandidates = selectLinuxOrtPreloadCandidates(
+            dirEntries.map((e) => p.basename(e.path)),
+          );
+          for (final ortName in ortCandidates) {
             final onnx = File(p.join(dir, ortName));
             if (!onnx.existsSync()) continue;
             try {

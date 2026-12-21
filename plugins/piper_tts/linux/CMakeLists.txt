@@ -11,8 +11,8 @@ project(${PROJECT_NAME} LANGUAGES CXX)
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../src/piper" "${CMAKE_CURRENT_BINARY_DIR}/shared")
 
 # List of absolute paths to libraries that should be bundled with the plugin.
-# When sharing ONNX Runtime with plugins/flutter_onnxruntime (1.18.1),
-# flutter_onnxruntime already bundles libonnxruntime.so.1.18.1 into bundle/lib/.
+# When sharing ONNX Runtime with plugins/flutter_onnxruntime (1.32.0),
+# flutter_onnxruntime already bundles libonnxruntime.so* into bundle/lib/.
 set(_piper_bundled
   $<TARGET_FILE:piper>
 )

@@ -127,15 +127,16 @@ sudo pacman -S --needed \
    cd kawi
    ```
 
-2. Download and extract **ONNX Runtime 1.18.1** (shared by `flutter_onnxruntime` and `piper_tts`):
+2. Download and extract **ONNX Runtime 1.32.0** (shared by `flutter_onnxruntime` and `piper_tts`):
 
    ```bash
    mkdir -p plugins/flutter_onnxruntime/linux/onnxruntime
-   curl -fsSL -o /tmp/onnxruntime-linux-x64-1.18.1.tgz \
-     https://github.com/microsoft/onnxruntime/releases/download/v1.18.1/onnxruntime-linux-x64-1.18.1.tgz
-   tar -xzf /tmp/onnxruntime-linux-x64-1.18.1.tgz --strip-components=1 \
+   curl -fsSL -o /tmp/onnxruntime-linux-x64-1.32.0.tgz \
+     https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-x64-1.32.0.tgz
+   echo "bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503  /tmp/onnxruntime-linux-x64-1.32.0.tgz" | sha256sum -c -
+   tar -xzf /tmp/onnxruntime-linux-x64-1.32.0.tgz --strip-components=1 \
      -C plugins/flutter_onnxruntime/linux/onnxruntime
-   rm /tmp/onnxruntime-linux-x64-1.18.1.tgz
+   rm /tmp/onnxruntime-linux-x64-1.32.0.tgz
    ```
 
 3. Compile the native MuPDF shared library (`native/prebuilt/linux/x64/libmupdf.so`):

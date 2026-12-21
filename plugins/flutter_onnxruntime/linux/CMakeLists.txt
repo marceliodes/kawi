@@ -27,10 +27,9 @@ if(EXISTS "${VENDORED_ONNXRUNTIME_DIR}/include/onnxruntime_cxx_api.h")
   set(ONNXRUNTIME_INCLUDE_DIRS "${VENDORED_ONNXRUNTIME_DIR}/include")
   set(ONNXRUNTIME_LIBRARY "${VENDORED_ONNXRUNTIME_DIR}/lib/libonnxruntime.so")
   set(ONNXRUNTIME_LIBRARIES ${ONNXRUNTIME_LIBRARY})
-  if(EXISTS "${VENDORED_ONNXRUNTIME_DIR}/lib/libonnxruntime.so.1.18.1")
-    set(ONNXRUNTIME_BUNDLED_LIBRARIES "${VENDORED_ONNXRUNTIME_DIR}/lib/libonnxruntime.so.1.18.1")
-  else()
-    set(ONNXRUNTIME_BUNDLED_LIBRARIES "${VENDORED_ONNXRUNTIME_DIR}/lib/libonnxruntime.so")
+  file(GLOB ONNXRUNTIME_BUNDLED_LIBRARIES "${VENDORED_ONNXRUNTIME_DIR}/lib/libonnxruntime*.so*")
+  if(NOT ONNXRUNTIME_BUNDLED_LIBRARIES)
+    set(ONNXRUNTIME_BUNDLED_LIBRARIES "${ONNXRUNTIME_LIBRARY}")
   endif()
 else()
   set(USE_VENDORED_ONNXRUNTIME FALSE)
@@ -89,14 +88,14 @@ if(NOT USE_VENDORED_ONNXRUNTIME AND NOT USE_SYSTEM_ONNXRUNTIME)
   # override it
   if(NOT DEFINED ONNXRUNTIME_VERSION)
     set(ONNXRUNTIME_VERSION
-        "1.22.0"
+        "1.32.0"
         CACHE STRING "ONNX Runtime version to use")
   endif()
 
   # Check if version is not empty
   if("${ONNXRUNTIME_VERSION}" STREQUAL "")
-    set(ONNXRUNTIME_VERSION "1.22.0")
-    message(STATUS "ONNX Runtime version was empty, defaulting to 1.22.0")
+    set(ONNXRUNTIME_VERSION "1.32.0")
+    message(STATUS "ONNX Runtime version was empty, defaulting to 1.32.0")
   endif()
 
   # Debug output
@@ -185,8 +184,14 @@ if(NOT USE_VENDORED_ONNXRUNTIME AND NOT USE_SYSTEM_ONNXRUNTIME)
 
   set(ONNXRUNTIME_LIBRARIES ${ONNXRUNTIME_LIBRARY})
 
+  # Archive is extracted above at configure time, so glob all versioned/SONAME .so entries
+  file(GLOB ONNXRUNTIME_BUNDLED_LIBRARIES "${ONNXRUNTIME_EXTRACT_DIR}/lib/libonnxruntime*.so*")
+  if(NOT ONNXRUNTIME_BUNDLED_LIBRARIES)
+    set(ONNXRUNTIME_BUNDLED_LIBRARIES ${ONNXRUNTIME_LIBRARY})
+  endif()
+
   # Add to bundled libraries
-  set(flutter_onnxruntime_bundled_libraries ${ONNXRUNTIME_LIBRARY})
+  set(flutter_onnxruntime_bundled_libraries ${ONNXRUNTIME_BUNDLED_LIBRARIES})
 endif()
 
 # Any new source files that you add to the plugin should be added here.
@@ -263,7 +268,7 @@ if(NOT USE_SYSTEM_ONNXRUNTIME AND ONNXRUNTIME_LIBRARY)
     add_custom_command(
       TARGET ${PLUGIN_NAME}
       POST_BUILD
-      COMMAND ${CMAKE_COMMAND} -E copy_if_different ${ORT_LIB} $<TARGET_FILE_DIR:${PLUGIN_NAME}>
+      COMMAND cp -af ${ORT_LIB} $<TARGET_FILE_DIR:${PLUGIN_NAME}>/
       COMMENT "Copying ONNX Runtime library (${ORT_LIB}) to build directory")
   endforeach()
 endif()

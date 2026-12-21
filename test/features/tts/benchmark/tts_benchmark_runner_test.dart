@@ -666,5 +666,38 @@ void main() {
         ),
       );
     });
+
+    test('selectPreferredBundledOrtBinaryName prefers full semantic version and skips provider helpers', () {
+      expect(
+        selectPreferredBundledOrtBinaryName(const [
+          'libonnxruntime_providers_shared.so',
+          'libonnxruntime.so',
+          'libonnxruntime.so.1',
+          'libonnxruntime.so.1.32.0',
+        ]),
+        'libonnxruntime.so.1.32.0',
+      );
+      expect(
+        selectPreferredBundledOrtBinaryName(const [
+          'libonnxruntime_providers_shared.so',
+          'libonnxruntime.so.1',
+        ]),
+        'libonnxruntime.so.1',
+      );
+      expect(
+        selectPreferredBundledOrtBinaryName(const [
+          'mupdf.dll',
+          'onnxruntime.dll',
+        ]),
+        'onnxruntime.dll',
+      );
+      expect(
+        selectPreferredBundledOrtBinaryName(const [
+          'libonnxruntime_providers_shared.so',
+          'libpiper.so',
+        ]),
+        isNull,
+      );
+    });
   });
 }

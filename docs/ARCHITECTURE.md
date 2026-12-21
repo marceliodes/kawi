@@ -21,7 +21,7 @@ kawi/
 │   └── shared/
 │       └── widgets/               # SettingsModal, AboutTab, DataBackupTab, KeyboardShortcutsDialog
 ├── plugins/
-│   ├── flutter_onnxruntime/       # Local fork of ONNX Runtime FFI plugin (pinned to ORT 1.18.1)
+│   ├── flutter_onnxruntime/       # Local fork of ONNX Runtime FFI plugin (pinned to ORT 1.32.0)
 │   ├── piper_tts/                 # Vendored Piper VITS + espeak-ng native FFI plugin
 │   └── windows_file_picker/       # Native Windows file picker plugin
 ├── native/                        # Native MuPDF wrapper sources, headers, and prebuilt outputs

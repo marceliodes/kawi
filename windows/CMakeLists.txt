@@ -54,7 +54,7 @@ add_subdirectory("runner")
 
 
 # Align ONNX Runtime version across flutter_onnxruntime and piper_tts
-set(ONNXRUNTIME_VERSION "1.18.1" CACHE STRING "Shared ONNX Runtime version" FORCE)
+set(ONNXRUNTIME_VERSION "1.32.0" CACHE STRING "Shared ONNX Runtime version" FORCE)
 
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.

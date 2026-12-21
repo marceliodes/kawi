@@ -55,14 +55,14 @@ if(NOT USE_SYSTEM_ONNXRUNTIME)
   # override it
   if(NOT DEFINED ONNXRUNTIME_VERSION)
     set(ONNXRUNTIME_VERSION
-        "1.22.0"
+        "1.32.0"
         CACHE STRING "ONNX Runtime version to use")
   endif()
 
   # Check if version is not empty
   if("${ONNXRUNTIME_VERSION}" STREQUAL "")
-    set(ONNXRUNTIME_VERSION "1.22.0")
-    message(STATUS "ONNX Runtime version was empty, defaulting to 1.22.0")
+    set(ONNXRUNTIME_VERSION "1.32.0")
+    message(STATUS "ONNX Runtime version was empty, defaulting to 1.32.0")
   endif()
 
   # Debug output

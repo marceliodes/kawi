@@ -291,7 +291,12 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
                                         ortSessionOptions.addACL(true)
                                     }
                                     "ARM_NN" -> {
-                                        ortSessionOptions.addArmNN(useArena)
+                                        result.error(
+                                            "INVALID_PROVIDER",
+                                            "ARM_NN execution provider was removed in ONNX Runtime 1.32.0",
+                                            null,
+                                        )
+                                        return
                                     }
                                     "CORE_ML" -> {
                                         ortSessionOptions.addCoreML()

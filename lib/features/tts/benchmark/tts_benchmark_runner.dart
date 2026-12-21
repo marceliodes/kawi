@@ -1948,6 +1948,35 @@ Future<_SingleSpeakTiming> _timeSingleSpeak({
   );
 }
 
+/// Selects the most descriptive bundled ONNX Runtime binary filename from a
+/// list of regular files in the bundle directory.
+///
+/// Excludes provider helper libraries (`libonnxruntime_providers_*`) and
+/// prefers full semantic version filenames (`libonnxruntime.so.1.32.0`) over
+/// SONAME or unversioned names (`libonnxruntime.so.1`, `libonnxruntime.so`).
+@visibleForTesting
+String? selectPreferredBundledOrtBinaryName(Iterable<String> fileNames) {
+  final versionedPattern = RegExp(r'^libonnxruntime\.so\.\d+\.\d+');
+  final linuxCandidates = <String>[];
+  for (final name in fileNames) {
+    if (name.toLowerCase() == 'onnxruntime.dll') {
+      return name;
+    }
+    if (name.startsWith('libonnxruntime_providers_')) continue;
+    if (name == 'libonnxruntime.so' || name.startsWith('libonnxruntime.so.')) {
+      linuxCandidates.add(name);
+    }
+  }
+  if (linuxCandidates.isEmpty) return null;
+  linuxCandidates.sort((a, b) {
+    final aVer = versionedPattern.hasMatch(a) ? 0 : 1;
+    final bVer = versionedPattern.hasMatch(b) ? 0 : 1;
+    if (aVer != bVer) return aVer.compareTo(bVer);
+    return b.compareTo(a);
+  });
+  return linuxCandidates.first;
+}
+
 String? _detectBundledOrtBinary() {
   if (!Platform.isLinux && !Platform.isWindows) return null;
   try {
@@ -1958,13 +1987,15 @@ String? _detectBundledOrtBinary() {
     for (final dirPath in dirs) {
       final dir = Directory(dirPath);
       if (!dir.existsSync()) continue;
+      final regularFiles = <String, File>{};
       for (final entity in dir.listSync(followLinks: false)) {
         if (entity is! File) continue;
-        final name = p.basename(entity.path);
-        if (name.startsWith('libonnxruntime.so') ||
-            name.toLowerCase() == 'onnxruntime.dll') {
-          return '$name (${_formatMb(entity.lengthSync())} MB)';
-        }
+        regularFiles[p.basename(entity.path)] = entity;
+      }
+      final preferred = selectPreferredBundledOrtBinaryName(regularFiles.keys);
+      if (preferred != null) {
+        final file = regularFiles[preferred]!;
+        return '$preferred (${_formatMb(file.lengthSync())} MB)';
       }
     }
   } catch (_) {}

@@ -14,6 +14,10 @@ on:
 permissions:
   contents: read
 
+env:
+  ORT_VERSION: '1.32.0'
+  ORT_LINUX_X64_SHA256: 'bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503'
+
 jobs:
   resolve-version:
     name: Resolve Release Version
@@ -64,22 +68,16 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Download shared ONNX Runtime 1.18.1 from NuGet (Linux x64)
+      - name: Download shared ONNX Runtime ${{ env.ORT_VERSION }} (Linux x64)
         run: |
-          rm -rf /tmp/ort-nuget plugins/flutter_onnxruntime/linux/onnxruntime
-          mkdir -p /tmp/ort-nuget \
-            plugins/flutter_onnxruntime/linux/onnxruntime/include \
-            plugins/flutter_onnxruntime/linux/onnxruntime/lib
-          curl -fsSL -o /tmp/ort.nupkg \
-            https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime/1.18.1
-          unzip -q /tmp/ort.nupkg -d /tmp/ort-nuget
-          cp -r /tmp/ort-nuget/build/native/include/* \
-            plugins/flutter_onnxruntime/linux/onnxruntime/include/
-          cp /tmp/ort-nuget/runtimes/linux-x64/native/libonnxruntime.so \
-            plugins/flutter_onnxruntime/linux/onnxruntime/lib/libonnxruntime.so.1.18.1
-          ln -sf libonnxruntime.so.1.18.1 \
-            plugins/flutter_onnxruntime/linux/onnxruntime/lib/libonnxruntime.so
-          rm -rf /tmp/ort.nupkg /tmp/ort-nuget
+          rm -rf /tmp/onnxruntime.tgz plugins/flutter_onnxruntime/linux/onnxruntime
+          mkdir -p plugins/flutter_onnxruntime/linux/onnxruntime
+          curl -fsSL -o /tmp/onnxruntime.tgz \
+            "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-linux-x64-${ORT_VERSION}.tgz"
+          echo "${ORT_LINUX_X64_SHA256}  /tmp/onnxruntime.tgz" | sha256sum -c -
+          tar -xzf /tmp/onnxruntime.tgz --strip-components=1 \
+            -C plugins/flutter_onnxruntime/linux/onnxruntime
+          rm -f /tmp/onnxruntime.tgz
 
       - name: Cache Linux x64 libmupdf.so
         id: cache-mupdf-linux
@@ -106,9 +104,12 @@ jobs:
           BUNDLE="build/linux/x64/release/bundle"
           test -f "${BUNDLE}/kawi"
           test -f "${BUNDLE}/lib/libmupdf.so"
-          test -f "${BUNDLE}/lib/libonnxruntime.so.1.18.1"
+          test -f "${BUNDLE}/lib/libonnxruntime.so.${ORT_VERSION}"
+          if [ ! -e "${BUNDLE}/lib/libonnxruntime.so.1" ]; then
+            ln -sf "libonnxruntime.so.${ORT_VERSION}" "${BUNDLE}/lib/libonnxruntime.so.1"
+          fi
           if [ ! -e "${BUNDLE}/lib/libonnxruntime.so" ]; then
-            ln -sf libonnxruntime.so.1.18.1 "${BUNDLE}/lib/libonnxruntime.so"
+            ln -sf libonnxruntime.so.1 "${BUNDLE}/lib/libonnxruntime.so"
           fi
           test -f "${BUNDLE}/lib/libpiper.so"
           ls "${BUNDLE}/lib/libespeak-ng.so"* >/dev/null
@@ -315,20 +316,21 @@ jobs:
         shell: pwsh
         run: ./scripts/build_mupdf_windows.ps1
 
-      - name: Stage ONNX Runtime 1.18.1 from NuGet (Windows x64)
+      - name: Stage ONNX Runtime ${{ env.ORT_VERSION }} from NuGet (Windows x64)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $OrtVer = $env:ORT_VERSION
           $TempZip = Join-Path $env:TEMP "ort-win.zip"
           $ExtractDir = Join-Path $env:TEMP "ort-nuget"
           Remove-Item -Recurse -Force $TempZip, $ExtractDir -ErrorAction SilentlyContinue
 
-          Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime/1.18.1" -OutFile $TempZip
+          Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime/$OrtVer" -OutFile $TempZip
           Expand-Archive -Path $TempZip -DestinationPath $ExtractDir -Force
 
           $Targets = @(
-            "build\windows\x64\plugins\flutter_onnxruntime\onnxruntime\onnxruntime-win-x64-1.18.1",
-            "build\windows\x64\plugins\piper_tts\shared\lib\onnxruntime-win-x64-1.18.1"
+            "build\windows\x64\plugins\flutter_onnxruntime\onnxruntime\onnxruntime-win-x64-$OrtVer",
+            "build\windows\x64\plugins\piper_tts\shared\lib\onnxruntime-win-x64-$OrtVer"
           )
 
           foreach ($Target in $Targets) {

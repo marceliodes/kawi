@@ -149,7 +149,7 @@ elseif(UNIX AND NOT APPLE)
   endif()
 else()
   if(NOT DEFINED ONNXRUNTIME_VERSION)
-    set(ONNXRUNTIME_VERSION "1.18.1")
+    set(ONNXRUNTIME_VERSION "1.32.0")
   endif()
 
   if(WIN32)

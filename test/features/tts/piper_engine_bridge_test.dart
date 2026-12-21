@@ -156,5 +156,29 @@ void main() {
         throwsArgumentError,
       );
     });
+
+    test('selectLinuxOrtPreloadCandidates skips provider helpers and prioritizes SONAME/linker names', () {
+      final selected = selectLinuxOrtPreloadCandidates(const [
+        'libonnxruntime_providers_shared.so',
+        'libpiper.so',
+        'libonnxruntime.so.1.32.0',
+        'libonnxruntime.so',
+        'libonnxruntime.so.1',
+        'libonnxruntime_providers_cuda.so',
+      ]);
+      expect(selected, [
+        'libonnxruntime.so.1',
+        'libonnxruntime.so',
+        'libonnxruntime.so.1.32.0',
+      ]);
+    });
+
+    test('selectLinuxOrtPreloadCandidates falls back to versioned .so when symlinks are absent', () {
+      final selected = selectLinuxOrtPreloadCandidates(const [
+        'libonnxruntime_providers_shared.so',
+        'libonnxruntime.so.1.32.0',
+      ]);
+      expect(selected, ['libonnxruntime.so.1.32.0']);
+    });
   });
 }

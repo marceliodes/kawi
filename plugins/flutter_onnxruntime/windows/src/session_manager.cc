@@ -75,10 +75,10 @@ std::string SessionManager::createSession(const char *model_path, const Ort::Ses
     return session_id;
   } catch (const Ort::Exception &e) {
     std::cerr << "ONNX Runtime Error: " << e.what() << std::endl;
-    throw e;
+    throw;
   } catch (const std::exception &e) {
     std::cerr << "Error: " << e.what() << std::endl;
-    throw e;
+    throw;
   }
 }
 

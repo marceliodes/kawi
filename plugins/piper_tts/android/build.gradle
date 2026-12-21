@@ -25,6 +25,7 @@ configurations {
     onnxruntimeAar
 }
 
+def onnxRuntimeVersion = '1.32.0'
 def onnxRuntimeAndroidDir = "${buildDir}/onnxruntime-android"
 
 android {
@@ -32,7 +33,7 @@ android {
         namespace 'com.example.piper_tts'
     }
 
-    compileSdk 34
+    compileSdk 35
     ndkVersion android.ndkVersion
 
     externalNativeBuild {
@@ -47,28 +48,31 @@ android {
     }
 
     defaultConfig {
-        minSdkVersion 23
-        targetSdkVersion 34
+        minSdkVersion 24
+        targetSdkVersion 35
         ndk {
             abiFilters 'arm64-v8a'
         }
         externalNativeBuild {
             cmake {
-                arguments "-DONNXRUNTIME_ANDROID_DIR=${onnxRuntimeAndroidDir}"
+                arguments "-DONNXRUNTIME_ANDROID_DIR=${onnxRuntimeAndroidDir}",
+                          "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
             }
         }
     }
 }
 
 dependencies {
-    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.23.0'
-    onnxruntimeAar 'com.microsoft.onnxruntime:onnxruntime-android:1.23.0@aar'
+    implementation "com.microsoft.onnxruntime:onnxruntime-android:${onnxRuntimeVersion}"
+    onnxruntimeAar "com.microsoft.onnxruntime:onnxruntime-android:${onnxRuntimeVersion}@aar"
 }
 
 def extractOnnxRuntimeForPiper = tasks.register('extractOnnxRuntimeForPiper') {
     def outputDir = file(onnxRuntimeAndroidDir)
+    inputs.files(configurations.onnxruntimeAar)
     outputs.dir(outputDir)
     doLast {
+        project.delete(outputDir)
         def aarFile = configurations.onnxruntimeAar.singleFile
         copy {
             from(zipTree(aarFile)) {
