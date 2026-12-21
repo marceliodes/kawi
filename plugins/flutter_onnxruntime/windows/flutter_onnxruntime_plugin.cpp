@@ -615,6 +615,9 @@ private:
             } else if (provider == "TENSOR_RT") {
               SendError(result, "PROVIDER_ERROR", "TensorRT provider not implemented yet");
               return;
+            } else if (provider == "WEBGPU" || provider == "WEB_GPU") {
+              SendError(result, "PROVIDER_ERROR", "WebGPU Plugin EP is not enabled on Windows in this build");
+              return;
             } else {
               std::string error_message = "Provider is not supported: " + provider;
               SendError(result, "INVALID_PROVIDER", error_message);
@@ -685,7 +688,10 @@ private:
           {"DmlExecutionProvider", "DIRECT_ML"},
           {"ACLExecutionProvider", "ACL"},
           {"ArmNNExecutionProvider", "ARM_NN"},
-          {"XnnpackExecutionProvider", "XNNPACK"}};
+          {"XnnpackExecutionProvider", "XNNPACK"},
+          {"WebGpuExecutionProvider", "WEBGPU"},
+          {"WebGPU", "WEBGPU"},
+          {"WebNNExecutionProvider", "WEB_NN"}};
 
       flutter::EncodableList providers_list;
       for (const auto &provider : providers) {

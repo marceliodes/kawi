@@ -12,6 +12,7 @@
 #include <mutex>
 #include <onnxruntime_cxx_api.h>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 // Forward declaration
@@ -76,12 +77,25 @@ public:
                                        const std::vector<std::string> &input_names,
                                        Ort::RunOptions *run_options = nullptr);
 
+  // Discover execution provider names exposed by opt-in dynamically registered plugin EPs
+  std::vector<std::string> getRegisteredPluginProviders();
+
+  // Register (if needed) and append the opt-in WebGPU plugin EP device to session_options
+  void appendWebGpuExecutionProvider(Ort::SessionOptions &session_options, int device_id,
+                                     const std::unordered_map<std::string, std::string> &ep_options);
+
   // Helper method to get element type string
   static const char *getElementTypeString(ONNXTensorElementDataType element_type);
 
 private:
   // Generate a unique session ID
   std::string generateSessionId();
+
+  // Resolve opt-in WebGPU plugin library path (empty if disabled/absent)
+  std::string resolveWebGpuPluginPathLocked(std::string *missing_error_out) const;
+
+  // Lazily register WebGPU plugin library with env_ (caller must hold mutex_)
+  bool tryEnsureWebGpuPluginRegisteredLocked();
 
   // Map of session IDs to session info
   std::map<std::string, SessionInfo> sessions_;
@@ -94,6 +108,13 @@ private:
 
   // ONNX Runtime environment
   Ort::Env env_;
+
+  // Opt-in WebGPU plugin registration state (guarded by mutex_)
+  bool webgpu_plugin_attempted_ = false;
+  bool webgpu_plugin_registered_ = false;
+  bool webgpu_device_logged_ = false;
+  std::string webgpu_attempted_path_;
+  std::string webgpu_registration_error_;
 };
 
 #endif // SESSION_MANAGER_H

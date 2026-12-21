@@ -328,6 +328,30 @@ void main() {
       expect(sentOptions['sessionConfigEntries'], {
         'session.intra_op.allow_spinning': '0',
       });
+
+      // Verify WEBGPU + CPU provider list and WEBGPU providerOptions serialize cleanly.
+      capturedArgs = null;
+      final webGpuBridge = KokoroEngineBridge(
+        intraOpThreadsOverride: 2,
+        interOpThreadsOverride: 1,
+        providersOverride: const [OrtProvider.WEBGPU, OrtProvider.CPU],
+        providerOptionsOverride: const {
+          'WEBGPU': {'preferredLayout': 'NHWC', 'validationMode': 'disabled'},
+        },
+      );
+      final webGpuOptions = webGpuBridge.buildSessionOptionsForTesting(
+        threadConfig: threadCfg,
+      );
+      await OnnxRuntime().createSession(
+        '/tmp/fake_kokoro.onnx',
+        options: webGpuOptions,
+      );
+      final sentWebGpuOptions =
+          capturedArgs!['sessionOptions'] as Map<Object?, Object?>;
+      expect(sentWebGpuOptions['providers'], ['WEBGPU', 'CPU']);
+      expect(sentWebGpuOptions['providerOptions'], {
+        'WEBGPU': {'preferredLayout': 'NHWC', 'validationMode': 'disabled'},
+      });
     });
   });
 }

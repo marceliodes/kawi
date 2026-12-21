@@ -180,6 +180,7 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
             "QNN" -> "QNN"
             "ROCM" -> "ROCM"
             "TENSOR_RT" -> "TENSOR_RT"
+            "WEBGPU" -> "WEBGPU"
             "XNNPACK" -> "XNNPACK"
             else -> providerName
         }
@@ -330,6 +331,13 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
                                     }
                                     "XNNPACK" -> {
                                         ortSessionOptions.addXnnpack(providerOptionsMap["XNNPACK"] ?: emptyMap())
+                                    }
+                                    "WEBGPU", "WEB_GPU" -> {
+                                        val webGpuOptions =
+                                            providerOptionsMap["WEBGPU"]
+                                                ?: providerOptionsMap["WEB_GPU"]
+                                                ?: emptyMap()
+                                        ortSessionOptions.addWebGPU(webGpuOptions)
                                     }
                                     else -> {
                                         result.error("INVALID_PROVIDER", "Provider $provider is not supported", null)

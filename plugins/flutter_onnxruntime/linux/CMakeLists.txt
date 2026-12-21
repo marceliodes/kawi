@@ -16,6 +16,10 @@ set(PLUGIN_NAME "flutter_onnxruntime_plugin")
 
 # === ONNX Runtime Configuration ===
 option(USE_SYSTEM_ONNXRUNTIME "Use system-installed ONNX Runtime" ON)
+option(ORT_ENABLE_WEBGPU_EP "Bundle opt-in ONNX Runtime WebGPU Plugin EP (libonnxruntime_providers_webgpu.so)" OFF)
+if(DEFINED ENV{ORT_ENABLE_WEBGPU_EP} AND "$ENV{ORT_ENABLE_WEBGPU_EP}" MATCHES "^(1|ON|TRUE|true|yes)$")
+  set(ORT_ENABLE_WEBGPU_EP ON)
+endif()
 
 # Option 0: Use vendored ONNX Runtime if present in the plugin source tree
 set(VENDORED_ONNXRUNTIME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/onnxruntime")
@@ -28,6 +32,7 @@ if(EXISTS "${VENDORED_ONNXRUNTIME_DIR}/include/onnxruntime_cxx_api.h")
   set(ONNXRUNTIME_LIBRARY "${VENDORED_ONNXRUNTIME_DIR}/lib/libonnxruntime.so")
   set(ONNXRUNTIME_LIBRARIES ${ONNXRUNTIME_LIBRARY})
   file(GLOB ONNXRUNTIME_BUNDLED_LIBRARIES "${VENDORED_ONNXRUNTIME_DIR}/lib/libonnxruntime*.so*")
+  list(FILTER ONNXRUNTIME_BUNDLED_LIBRARIES EXCLUDE REGEX ".*libonnxruntime_providers_webgpu\\.so.*")
   if(NOT ONNXRUNTIME_BUNDLED_LIBRARIES)
     set(ONNXRUNTIME_BUNDLED_LIBRARIES "${ONNXRUNTIME_LIBRARY}")
   endif()
@@ -186,12 +191,34 @@ if(NOT USE_VENDORED_ONNXRUNTIME AND NOT USE_SYSTEM_ONNXRUNTIME)
 
   # Archive is extracted above at configure time, so glob all versioned/SONAME .so entries
   file(GLOB ONNXRUNTIME_BUNDLED_LIBRARIES "${ONNXRUNTIME_EXTRACT_DIR}/lib/libonnxruntime*.so*")
+  list(FILTER ONNXRUNTIME_BUNDLED_LIBRARIES EXCLUDE REGEX ".*libonnxruntime_providers_webgpu\\.so.*")
   if(NOT ONNXRUNTIME_BUNDLED_LIBRARIES)
     set(ONNXRUNTIME_BUNDLED_LIBRARIES ${ONNXRUNTIME_LIBRARY})
   endif()
 
   # Add to bundled libraries
   set(flutter_onnxruntime_bundled_libraries ${ONNXRUNTIME_BUNDLED_LIBRARIES})
+endif()
+
+# Optional opt-in WebGPU Plugin EP (disabled by default to avoid bloating release bundles)
+set(ONNXRUNTIME_WEBGPU_EP_LIBRARY "")
+if(ORT_ENABLE_WEBGPU_EP)
+  set(_webgpu_ep_candidates
+      "${CMAKE_CURRENT_SOURCE_DIR}/onnxruntime-webgpu/lib/libonnxruntime_providers_webgpu.so"
+      "${VENDORED_ONNXRUNTIME_DIR}/lib/libonnxruntime_providers_webgpu.so")
+  foreach(_cand ${_webgpu_ep_candidates})
+    if(EXISTS "${_cand}")
+      set(ONNXRUNTIME_WEBGPU_EP_LIBRARY "${_cand}")
+      break()
+    endif()
+  endforeach()
+  if(NOT ONNXRUNTIME_WEBGPU_EP_LIBRARY)
+    message(
+      FATAL_ERROR
+        "ORT_ENABLE_WEBGPU_EP is ON, but libonnxruntime_providers_webgpu.so was not found in "
+        "${CMAKE_CURRENT_SOURCE_DIR}/onnxruntime-webgpu/lib or ${VENDORED_ONNXRUNTIME_DIR}/lib")
+  endif()
+  message(STATUS "Bundling opt-in WebGPU Plugin EP: ${ONNXRUNTIME_WEBGPU_EP_LIBRARY}")
 endif()
 
 # Any new source files that you add to the plugin should be added here.
@@ -254,16 +281,22 @@ target_include_directories(${PLUGIN_NAME} PRIVATE ${ONNXRUNTIME_INCLUDE_DIRS})
 target_link_libraries(${PLUGIN_NAME} PRIVATE flutter)
 target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::GTK)
 
-# Link against ONNX Runtime
-target_link_libraries(${PLUGIN_NAME} PRIVATE ${ONNXRUNTIME_LIBRARIES})
+# Link against ONNX Runtime and libdl (for dladdr plugin EP resolution)
+target_link_libraries(${PLUGIN_NAME} PRIVATE ${ONNXRUNTIME_LIBRARIES} ${CMAKE_DL_LIBS})
 
 # Add a post-build command to copy ONNX Runtime libraries to the build directory
+set(ONNXRUNTIME_COPY_LIBS "")
 if(NOT USE_SYSTEM_ONNXRUNTIME AND ONNXRUNTIME_LIBRARY)
   if(ONNXRUNTIME_BUNDLED_LIBRARIES)
     set(ONNXRUNTIME_COPY_LIBS ${ONNXRUNTIME_BUNDLED_LIBRARIES})
   else()
     set(ONNXRUNTIME_COPY_LIBS ${ONNXRUNTIME_LIBRARY})
   endif()
+endif()
+if(ORT_ENABLE_WEBGPU_EP AND ONNXRUNTIME_WEBGPU_EP_LIBRARY)
+  list(APPEND ONNXRUNTIME_COPY_LIBS "${ONNXRUNTIME_WEBGPU_EP_LIBRARY}")
+endif()
+if(ONNXRUNTIME_COPY_LIBS)
   foreach(ORT_LIB ${ONNXRUNTIME_COPY_LIBS})
     add_custom_command(
       TARGET ${PLUGIN_NAME}
@@ -285,6 +318,9 @@ if(NOT USE_SYSTEM_ONNXRUNTIME AND ONNXRUNTIME_LIBRARY)
 else()
   # When using system library, don't bundle it
   set(bundled_libs "")
+endif()
+if(ORT_ENABLE_WEBGPU_EP AND ONNXRUNTIME_WEBGPU_EP_LIBRARY)
+  list(APPEND bundled_libs "${ONNXRUNTIME_WEBGPU_EP_LIBRARY}")
 endif()
 
 set(flutter_onnxruntime_bundled_libraries
@@ -331,7 +367,7 @@ if(${include_${PROJECT_NAME}_tests})
     foreach(TARGET ${TEST_RUNNER} ${LOCALE_TEST_RUNNER})
       apply_standard_settings(${TARGET})
       target_include_directories(${TARGET} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" ${ONNXRUNTIME_INCLUDE_DIRS})
-      target_link_libraries(${TARGET} PRIVATE flutter PkgConfig::GTK ${ONNXRUNTIME_LIBRARIES} gtest_main gmock)
+      target_link_libraries(${TARGET} PRIVATE flutter PkgConfig::GTK ${ONNXRUNTIME_LIBRARIES} ${CMAKE_DL_LIBS} gtest_main gmock)
     endforeach()
 
     # Enable automatic test discovery.

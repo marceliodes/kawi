@@ -89,6 +89,7 @@ class _TtsBenchmarkScreenState extends State<_TtsBenchmarkScreen> {
   late OrtProvider _selectedProvider;
   late int? _selectedThreads;
   late bool _xnnpackTuned;
+  late Map<String, String>? _webGpuOptions;
   late PiperGraphOptimizationLevel _selectedPiperOptLevel;
   late _PiperThreadChoice _selectedPiperThreads;
   List<OrtProvider> _availableProviders = const [OrtProvider.CPU];
@@ -112,6 +113,7 @@ class _TtsBenchmarkScreenState extends State<_TtsBenchmarkScreen> {
     );
     _selectedThreads = _baseConfig.threadsOverride;
     _xnnpackTuned = _baseConfig.xnnpackTuned;
+    _webGpuOptions = _baseConfig.webGpuOptions;
     _selectedPiperOptLevel = _baseConfig.piperGraphOptLevel;
     _selectedPiperThreads = switch (_baseConfig.piperThreadMode) {
       PiperThreadMode.ortDefault => const _PiperThreadChoice.ortDefault(),
@@ -160,6 +162,9 @@ class _TtsBenchmarkScreenState extends State<_TtsBenchmarkScreen> {
 
   TtsBenchmarkConfig _buildActiveConfig() {
     final providers = buildProviderFallbackChain(_selectedProvider);
+    final activeWebGpuOptions = _selectedProvider == OrtProvider.WEBGPU
+        ? _webGpuOptions
+        : null;
     return _baseConfig.copyWith(
       engines: _selectedEngine.engines,
       providers: providers,
@@ -167,6 +172,8 @@ class _TtsBenchmarkScreenState extends State<_TtsBenchmarkScreen> {
       threadsOverride: _selectedThreads,
       clearThreadsOverride: _selectedThreads == null,
       xnnpackTuned: _xnnpackTuned,
+      webGpuOptions: activeWebGpuOptions,
+      clearWebGpuOptions: activeWebGpuOptions == null,
       piperGraphOptLevel: _selectedPiperOptLevel,
       piperThreadMode: _selectedPiperThreads.mode,
       piperThreadsOverride: _selectedPiperThreads.threads,
@@ -179,6 +186,9 @@ class _TtsBenchmarkScreenState extends State<_TtsBenchmarkScreen> {
     final activeConfig = _buildActiveConfig();
     final xnnpackNote = _selectedProvider == OrtProvider.XNNPACK
         ? ', xnnpackTuned=$_xnnpackTuned'
+        : '';
+    final webGpuNote = _selectedProvider == OrtProvider.WEBGPU
+        ? ', webGpuOptions=${formatProviderOptionsSummary(_webGpuOptions != null && _webGpuOptions!.isNotEmpty ? {'WEBGPU': _webGpuOptions!} : null)}'
         : '';
     final piperNote = _selectedEngine.engines.contains(TtsEngineType.piper)
         ? ', piperOpt=${_selectedPiperOptLevel.ortName}, '
@@ -196,7 +206,7 @@ class _TtsBenchmarkScreenState extends State<_TtsBenchmarkScreen> {
           'Starting Kawi TTS Benchmark '
           '(engines=${_selectedEngine.label}, '
           'providers=${activeConfig.providers.map((p) => p.name).join('+')}, '
-          'threads=${_selectedThreads?.toString() ?? 'Auto'}$xnnpackNote$piperNote)...',
+          'threads=${_selectedThreads?.toString() ?? 'Auto'}$xnnpackNote$webGpuNote$piperNote)...',
         );
     });
 
@@ -366,6 +376,17 @@ class _TtsBenchmarkScreenState extends State<_TtsBenchmarkScreen> {
                   onSelected: _isRunning
                       ? null
                       : (v) => setState(() => _xnnpackTuned = v),
+                ),
+              if (_selectedProvider == OrtProvider.WEBGPU)
+                FilterChip(
+                  label: const Text('Tuned (NHWC, validation=off)'),
+                  selected:
+                      _webGpuOptions != null && _webGpuOptions!.isNotEmpty,
+                  onSelected: _isRunning
+                      ? null
+                      : (v) => setState(
+                          () => _webGpuOptions = v ? kTunedWebGpuOptions : null,
+                        ),
                 ),
             ],
             if (showPiperControls) ...[

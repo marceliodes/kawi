@@ -46,15 +46,48 @@ void main() {
         [OrtProvider.XNNPACK, OrtProvider.CPU],
       );
       expect(
-        parseBenchmarkProviders('directml, web-gpu, NNAPI, qnn'),
+        parseBenchmarkProviders('directml, web-gpu, webgpu, NNAPI, qnn'),
         [
           OrtProvider.DIRECT_ML,
-          OrtProvider.WEB_GPU,
+          OrtProvider.WEBGPU,
           OrtProvider.NNAPI,
           OrtProvider.QNN,
         ],
       );
       expect(parseBenchmarkProviders('invalid'), [OrtProvider.CPU]);
+    });
+
+    test('parseWebGpuOptions parses comma-separated key=value pairs safely', () {
+      expect(parseWebGpuOptions(''), isNull);
+      expect(parseWebGpuOptions('   '), isNull);
+      expect(parseWebGpuOptions('invalid_without_equals'), isNull);
+      expect(
+        parseWebGpuOptions('preferredLayout=NHWC, validationMode=disabled'),
+        kTunedWebGpuOptions,
+      );
+    });
+
+    test('OnnxRuntime.parseAvailableProviders handles WEBGPU and skips unknown future providers', () {
+      final unknown = <String>[];
+      final parsed = OnnxRuntime.parseAvailableProviders(
+        const [
+          'CPU',
+          'WEBGPU',
+          'VITIS_AI',
+          'RK_NPU',
+          'CPU',
+          'FUTURE_EP_2028',
+          'XNNPACK',
+        ],
+        onUnknownProvider: unknown.add,
+      );
+
+      expect(parsed, [
+        OrtProvider.CPU,
+        OrtProvider.WEBGPU,
+        OrtProvider.XNNPACK,
+      ]);
+      expect(unknown, ['VITIS_AI', 'RK_NPU', 'FUTURE_EP_2028']);
     });
 
     test('buildProviderFallbackChain appends CPU fallback for accelerators', () {
@@ -69,6 +102,10 @@ void main() {
       expect(
         buildProviderFallbackChain(OrtProvider.NNAPI),
         [OrtProvider.NNAPI, OrtProvider.CPU],
+      );
+      expect(
+        buildProviderFallbackChain(OrtProvider.WEBGPU),
+        [OrtProvider.WEBGPU, OrtProvider.CPU],
       );
     });
 
@@ -193,6 +230,108 @@ void main() {
       expect(xnnUntuned.providerOptions, isNull);
       expect(xnnUntuned.sessionConfigEntries, isNull);
       expect(xnnUntuned.effectiveProviderSummary, 'XNNPACK+CPU (untuned)');
+    });
+
+    test('resolveKokoroSessionConfig & Markdown report include WebGPU fallback and providerOptions', () {
+      const defaultThreads = OnnxThreadConfig(
+        intraOpNumThreads: 2,
+        interOpNumThreads: 1,
+        totalProcessors: 8,
+      );
+      const base = TtsBenchmarkConfig(
+        engines: [TtsEngineType.kokoro],
+        providers: [OrtProvider.WEBGPU],
+        providersRaw: 'webgpu',
+        threadsOverride: null,
+        runsPerSentence: 3,
+        autoExit: false,
+        autoDownload: false,
+        kokoroModelPathOverride: null,
+        piperModelPathOverride: null,
+      );
+
+      // Default WebGPU keeps providerOptions null and auto-appends CPU fallback.
+      final defaultWebGpu = resolveKokoroSessionConfig(
+        config: base,
+        defaultThreads: defaultThreads,
+      );
+      expect(defaultWebGpu.providers, [OrtProvider.WEBGPU, OrtProvider.CPU]);
+      expect(defaultWebGpu.providerOptions, isNull);
+      expect(defaultWebGpu.providerOptionsSummary, 'none');
+      expect(defaultWebGpu.effectiveProviderSummary, 'WEBGPU+CPU');
+      expect(
+        defaultWebGpu.effectiveThreadSummary,
+        'intraOp=2, interOp=1; providerOptions=none',
+      );
+
+      // Tuned WebGPU populates providerOptionsSummary and Effective Config column.
+      final tunedWebGpu = resolveKokoroSessionConfig(
+        config: base.copyWith(
+          providers: const [OrtProvider.CPU, OrtProvider.WEBGPU],
+          webGpuOptions: parseWebGpuOptions(
+            'preferredLayout=NHWC,validationMode=disabled',
+          ),
+        ),
+        defaultThreads: defaultThreads,
+      );
+      expect(tunedWebGpu.providers, [OrtProvider.WEBGPU, OrtProvider.CPU]);
+      expect(tunedWebGpu.providerOptions, {
+        'WEBGPU': {'preferredLayout': 'NHWC', 'validationMode': 'disabled'},
+      });
+      expect(
+        tunedWebGpu.providerOptionsSummary,
+        '{WEBGPU: {preferredLayout: NHWC, validationMode: disabled}}',
+      );
+      expect(
+        tunedWebGpu.effectiveThreadSummary,
+        'intraOp=2, interOp=1; providerOptions={WEBGPU: {preferredLayout: NHWC, validationMode: disabled}}',
+      );
+
+      final env = BenchmarkEnvironmentInfo(
+        timestampUtc: '2026-12-21T00:00:00.000Z',
+        buildMode: 'profile',
+        operatingSystem: 'linux',
+        operatingSystemVersion: 'Linux 7.3',
+        architecture: 'linux_x64',
+        cpuCores: 4,
+        availableOrtProviders: const ['CPU', 'WEBGPU'],
+        ortPlatformVersion: 'Linux',
+        detectedOrtBinary: 'libonnxruntime.so.1.32.0 (33.2 MB)',
+        requestedProviders: tunedWebGpu.providers.map((p) => p.name).join(', '),
+        defaultThreadConfig: defaultThreads,
+        threadsOverride: null,
+        runsPerSentence: 3,
+        kokoroModelSummary: '`model_quantized.onnx` (88.1 MB)',
+        piperModelSummary: 'not installed',
+        kokoroProviderOptionsSummary: tunedWebGpu.providerOptionsSummary,
+        kokoroSessionConfigSummary: tunedWebGpu.sessionConfigSummary,
+      );
+      final report = formatBenchmarkMarkdownReport(
+        environment: env,
+        results: [
+          EngineBenchmarkResult(
+            engineName: 'Kokoro',
+            status: EngineBenchmarkStatus.passed,
+            effectiveProviderSummary: tunedWebGpu.effectiveProviderSummary,
+            effectiveThreadSummary: tunedWebGpu.effectiveThreadSummary,
+            coldInitMs: 500.0,
+            firstInferenceMs: 800.0,
+            firstInferenceSanityPassed: true,
+          ),
+        ],
+      );
+      expect(
+        report,
+        contains(
+          'providerOptions=`{WEBGPU: {preferredLayout: NHWC, validationMode: disabled}}`',
+        ),
+      );
+      expect(
+        report,
+        contains(
+          '| Kokoro | WEBGPU+CPU; intraOp=2, interOp=1; providerOptions={WEBGPU: {preferredLayout: NHWC, validationMode: disabled}} |',
+        ),
+      );
     });
   });
 

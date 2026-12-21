@@ -24,9 +24,13 @@ enum OrtProvider {
   QNN,
   ROCM,
   TENSOR_RT,
+  // Native WebGPU EP (Android built-in in ORT >= 1.32.0, Linux/Windows plugin EP).
+  // Matches Java's ai.onnxruntime.OrtProvider.WEBGPU name.
+  WEBGPU,
   XNNPACK,
   WEB_ASSEMBLY,
   WEB_GL,
+  // onnxruntime-web WebGPU backend (kept for source compatibility).
   WEB_GPU,
   WEB_NN,
 }

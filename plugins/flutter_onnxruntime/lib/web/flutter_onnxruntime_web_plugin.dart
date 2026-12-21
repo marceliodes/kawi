@@ -132,6 +132,7 @@ class FlutterOnnxruntimeWebPlugin extends FlutterOnnxruntimePlatform {
                 case 'WEB_GL':
                   return 'webgl';
                 case 'WEB_GPU':
+                case 'WEBGPU':
                   return 'webgpu';
                 case 'WEB_NN':
                   return 'webnn';

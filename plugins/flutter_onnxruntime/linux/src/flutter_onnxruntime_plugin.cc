@@ -23,6 +23,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -256,7 +257,10 @@ static std::string mapProviderNameToEnumName(const std::string &providerName) {
       {"DmlExecutionProvider", "DIRECT_ML"},
       {"ACLExecutionProvider", "ACL"},
       {"ArmNNExecutionProvider", "ARM_NN"},
-      {"XnnpackExecutionProvider", "XNNPACK"}};
+      {"XnnpackExecutionProvider", "XNNPACK"},
+      {"WebGpuExecutionProvider", "WEBGPU"},
+      {"WebGPU", "WEBGPU"},
+      {"WebNNExecutionProvider", "WEB_NN"}};
 
   auto it = providerNameMap.find(providerName);
   if (it != providerNameMap.end()) {
@@ -403,6 +407,45 @@ static FlMethodResponse *get_platform_version() {
   return FL_METHOD_RESPONSE(fl_method_success_response_new(version));
 }
 
+static std::unordered_map<std::string, std::unordered_map<std::string, std::string>>
+extract_provider_options_map(FlValue *provider_options_val) {
+  std::unordered_map<std::string, std::unordered_map<std::string, std::string>> result;
+  if (provider_options_val == nullptr || fl_value_get_type(provider_options_val) != FL_VALUE_TYPE_MAP) {
+    return result;
+  }
+  size_t outer_len = fl_value_get_length(provider_options_val);
+  for (size_t i = 0; i < outer_len; i++) {
+    FlValue *provider_key = fl_value_get_map_key(provider_options_val, i);
+    FlValue *inner_val = fl_value_get_map_value(provider_options_val, i);
+    if (provider_key == nullptr || inner_val == nullptr ||
+        fl_value_get_type(provider_key) != FL_VALUE_TYPE_STRING ||
+        fl_value_get_type(inner_val) != FL_VALUE_TYPE_MAP) {
+      continue;
+    }
+    const char *provider_name = fl_value_get_string(provider_key);
+    if (provider_name == nullptr || provider_name[0] == '\0') {
+      continue;
+    }
+    std::unordered_map<std::string, std::string> inner_map;
+    size_t inner_len = fl_value_get_length(inner_val);
+    for (size_t j = 0; j < inner_len; j++) {
+      FlValue *opt_key = fl_value_get_map_key(inner_val, j);
+      FlValue *opt_val = fl_value_get_map_value(inner_val, j);
+      if (opt_key != nullptr && opt_val != nullptr &&
+          fl_value_get_type(opt_key) == FL_VALUE_TYPE_STRING &&
+          fl_value_get_type(opt_val) == FL_VALUE_TYPE_STRING) {
+        const char *k = fl_value_get_string(opt_key);
+        const char *v = fl_value_get_string(opt_val);
+        if (k != nullptr && k[0] != '\0' && v != nullptr) {
+          inner_map[k] = v;
+        }
+      }
+    }
+    result[provider_name] = std::move(inner_map);
+  }
+  return result;
+}
+
 static FlMethodResponse *create_session(PluginState *state, FlValue *args) {
   FlValue *model_path_value = fl_value_lookup_string(args, "modelPath");
 
@@ -495,6 +538,10 @@ static FlMethodResponse *create_session(PluginState *state, FlValue *args) {
       providers.push_back("CPU");
     }
 
+    auto provider_options_val = options_map.find("providerOptions");
+    auto provider_options_map = extract_provider_options_map(
+        provider_options_val != options_map.end() ? provider_options_val->second : nullptr);
+
     // Set providers in session options
     try {
       for (const auto &provider : providers) {
@@ -560,6 +607,17 @@ static FlMethodResponse *create_session(PluginState *state, FlValue *args) {
 
           session_options.AppendExecutionProvider_TensorRT_V2(*tensorrt_options_ptr);
 
+        } else if (provider == "WEBGPU" || provider == "WEB_GPU") {
+          std::unordered_map<std::string, std::string> webgpu_options;
+          auto opt_it = provider_options_map.find("WEBGPU");
+          if (opt_it == provider_options_map.end()) {
+            opt_it = provider_options_map.find("WEB_GPU");
+          }
+          if (opt_it != provider_options_map.end()) {
+            webgpu_options = opt_it->second;
+          }
+          state->session_manager()->appendWebGpuExecutionProvider(session_options, device_id, webgpu_options);
+
         } else {
           std::string error_message = "Provider is not supported: " + provider;
           return FL_METHOD_RESPONSE(fl_method_error_response_new("INVALID_PROVIDER", error_message.c_str(), nullptr));
@@ -594,15 +652,21 @@ static FlMethodResponse *create_session(PluginState *state, FlValue *args) {
 }
 
 static FlMethodResponse *get_available_providers(PluginState *state, FlValue *args) {
-  (void)state;
   (void)args;
   std::vector<std::string> providers = Ort::GetAvailableProviders();
+  if (state != nullptr && state->session_manager() != nullptr) {
+    std::vector<std::string> plugin_providers = state->session_manager()->getRegisteredPluginProviders();
+    providers.insert(providers.end(), plugin_providers.begin(), plugin_providers.end());
+  }
 
   g_autoptr(FlValue) result = fl_value_new_list();
+  std::unordered_set<std::string> seen;
   for (const auto &provider : providers) {
     // Map the provider name to the standardized enum name
     std::string mappedName = mapProviderNameToEnumName(provider);
-    fl_value_append_take(result, fl_value_new_string(mappedName.c_str()));
+    if (seen.insert(mappedName).second) {
+      fl_value_append_take(result, fl_value_new_string(mappedName.c_str()));
+    }
   }
   return FL_METHOD_RESPONSE(fl_method_success_response_new(result));
 }

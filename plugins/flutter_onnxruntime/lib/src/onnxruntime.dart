@@ -101,14 +101,41 @@ class OnnxRuntime {
   /// Get the available providers
   ///
   /// Returns a list of the available providers
+  ///
+  /// Unknown provider names reported by newer native ONNX Runtime builds are
+  /// skipped (and logged in debug builds) instead of throwing, so provider
+  /// discovery keeps working across ORT upgrades.
   Future<List<OrtProvider>> getAvailableProviders() async {
     final providers = await FlutterOnnxruntimePlatform.instance.getAvailableProviders();
-    return providers.map((p) {
-      final provider = OrtProvider.values.firstWhere(
-        (e) => e.name == p,
-        orElse: () => throw ArgumentError('Provider $p is not a valid OrtProvider.'),
-      );
-      return provider;
-    }).toList();
+    return parseAvailableProviders(providers);
+  }
+
+  /// Maps raw native provider names to [OrtProvider] values, preserving order,
+  /// removing duplicates, and skipping unrecognized names.
+  @visibleForTesting
+  static List<OrtProvider> parseAvailableProviders(
+    Iterable<String> rawProviders, {
+    void Function(String rawProvider)? onUnknownProvider,
+  }) {
+    final byName = OrtProvider.values.asNameMap();
+    final result = <OrtProvider>[];
+    final reportedUnknown = <String>{};
+    for (final raw in rawProviders) {
+      final provider = byName[raw.trim()];
+      if (provider == null) {
+        if (reportedUnknown.add(raw)) {
+          if (onUnknownProvider != null) {
+            onUnknownProvider(raw);
+          } else {
+            debugPrint('[flutter_onnxruntime] Skipping unrecognized ORT provider "$raw"');
+          }
+        }
+        continue;
+      }
+      if (!result.contains(provider)) {
+        result.add(provider);
+      }
+    }
+    return result;
   }
 }

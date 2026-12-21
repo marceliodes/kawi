@@ -96,6 +96,7 @@ class TtsBenchmarkConfig {
     required this.kokoroModelPathOverride,
     required this.piperModelPathOverride,
     this.xnnpackTuned = true,
+    this.webGpuOptions,
     this.piperGraphOptLevel = PiperGraphOptimizationLevel.extended,
     this.piperThreadMode = PiperThreadMode.autoProfiled,
     this.piperThreadsOverride,
@@ -120,6 +121,7 @@ class TtsBenchmarkConfig {
       'BENCH_XNNPACK_TUNED',
       defaultValue: true,
     );
+    const webGpuOptionsRaw = String.fromEnvironment('BENCH_WEBGPU_OPTIONS');
     const piperOptRaw = String.fromEnvironment(
       'BENCH_PIPER_OPT_LEVEL',
       defaultValue: 'extended',
@@ -148,6 +150,7 @@ class TtsBenchmarkConfig {
           : piperPath.trim(),
       // ignore: avoid_redundant_argument_values
       xnnpackTuned: xnnpackTuned,
+      webGpuOptions: parseWebGpuOptions(webGpuOptionsRaw),
       piperGraphOptLevel: parsePiperOptLevel(piperOptRaw),
       piperThreadMode: piperThreads.mode,
       piperThreadsOverride: piperThreads.explicitThreads,
@@ -164,6 +167,7 @@ class TtsBenchmarkConfig {
   final String? kokoroModelPathOverride;
   final String? piperModelPathOverride;
   final bool xnnpackTuned;
+  final Map<String, String>? webGpuOptions;
   final PiperGraphOptimizationLevel piperGraphOptLevel;
   final PiperThreadMode piperThreadMode;
   final int? piperThreadsOverride;
@@ -180,6 +184,8 @@ class TtsBenchmarkConfig {
     String? kokoroModelPathOverride,
     String? piperModelPathOverride,
     bool? xnnpackTuned,
+    Map<String, String>? webGpuOptions,
+    bool clearWebGpuOptions = false,
     PiperGraphOptimizationLevel? piperGraphOptLevel,
     PiperThreadMode? piperThreadMode,
     int? piperThreadsOverride,
@@ -200,6 +206,9 @@ class TtsBenchmarkConfig {
       piperModelPathOverride:
           piperModelPathOverride ?? this.piperModelPathOverride,
       xnnpackTuned: xnnpackTuned ?? this.xnnpackTuned,
+      webGpuOptions: clearWebGpuOptions
+          ? null
+          : (webGpuOptions ?? this.webGpuOptions),
       piperGraphOptLevel: piperGraphOptLevel ?? this.piperGraphOptLevel,
       piperThreadMode: piperThreadMode ?? this.piperThreadMode,
       piperThreadsOverride: clearPiperThreadsOverride
@@ -235,6 +244,29 @@ class ResolvedKokoroSessionConfig {
   final String effectiveThreadSummary;
   final String providerOptionsSummary;
   final String sessionConfigSummary;
+}
+
+/// Tuned WebGPU EP provider options A/B-tested against default empty options.
+const Map<String, String> kTunedWebGpuOptions = {
+  'preferredLayout': 'NHWC',
+  'validationMode': 'disabled',
+};
+
+/// Parses comma-separated `key=value` entries for `--dart-define=BENCH_WEBGPU_OPTIONS`.
+Map<String, String>? parseWebGpuOptions(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return null;
+  final parsed = <String, String>{};
+  for (final pair in trimmed.split(',')) {
+    final eq = pair.indexOf('=');
+    if (eq <= 0 || eq >= pair.length - 1) continue;
+    final key = pair.substring(0, eq).trim();
+    final value = pair.substring(eq + 1).trim();
+    if (key.isNotEmpty && value.isNotEmpty) {
+      parsed[key] = value;
+    }
+  }
+  return parsed.isEmpty ? null : Map<String, String>.unmodifiable(parsed);
 }
 
 /// Formats nested provider options deterministically for Markdown reports.
@@ -278,6 +310,9 @@ ResolvedKokoroSessionConfig resolveKokoroSessionConfig({
       config.threadsOverride ?? defaultThreads.intraOpNumThreads;
   final threadOrigin = config.threadsOverride != null ? 'override' : 'auto';
   final hasXnnpack = config.providers.contains(OrtProvider.XNNPACK);
+  final hasWebGpu =
+      config.providers.contains(OrtProvider.WEBGPU) ||
+      config.providers.contains(OrtProvider.WEB_GPU);
 
   if (hasXnnpack && config.xnnpackTuned) {
     final orderedProviders = <OrtProvider>[
@@ -310,6 +345,46 @@ ResolvedKokoroSessionConfig resolveKokoroSessionConfig({
           'sessionConfig=$sessionCfgSummary',
       providerOptionsSummary: providerOptsSummary,
       sessionConfigSummary: sessionCfgSummary,
+    );
+  }
+
+  if (hasWebGpu) {
+    final primaryWebGpu = config.providers.contains(OrtProvider.WEBGPU)
+        ? OrtProvider.WEBGPU
+        : OrtProvider.WEB_GPU;
+    final orderedProviders = <OrtProvider>[
+      primaryWebGpu,
+      for (final p in config.providers)
+        if (p != OrtProvider.WEBGPU &&
+            p != OrtProvider.WEB_GPU &&
+            p != OrtProvider.CPU)
+          p,
+      OrtProvider.CPU,
+    ];
+    final hasWebGpuOpts =
+        config.webGpuOptions != null && config.webGpuOptions!.isNotEmpty;
+    final providerOptions = hasWebGpuOpts
+        ? <String, Map<String, String>>{
+            primaryWebGpu.name: Map<String, String>.from(config.webGpuOptions!),
+          }
+        : null;
+    final providerOptsSummary = formatProviderOptionsSummary(providerOptions);
+    final providerNames = orderedProviders.map((p) => p.name).join('+');
+    final threadPrefix =
+        'intraOp=$targetThreads${config.threadsOverride != null ? ' (override)' : ''}, interOp=1';
+
+    return ResolvedKokoroSessionConfig(
+      providers: orderedProviders,
+      ortIntraOpThreads: targetThreads,
+      ortInterOpThreads: 1,
+      xnnpackTunedActive: false,
+      providerOptions: providerOptions,
+      sessionConfigEntries: null,
+      effectiveProviderSummary: providerNames,
+      effectiveThreadSummary:
+          '$threadPrefix; providerOptions=$providerOptsSummary',
+      providerOptionsSummary: providerOptsSummary,
+      sessionConfigSummary: 'none',
     );
   }
 
@@ -494,7 +569,7 @@ List<OrtProvider> parseBenchmarkProviders(String raw) {
       'nnapi' => OrtProvider.NNAPI,
       'qnn' => OrtProvider.QNN,
       'direct_ml' || 'directml' || 'dml' => OrtProvider.DIRECT_ML,
-      'web_gpu' || 'webgpu' => OrtProvider.WEB_GPU,
+      'web_gpu' || 'webgpu' => OrtProvider.WEBGPU,
       'cuda' => OrtProvider.CUDA,
       'core_ml' || 'coreml' => OrtProvider.CORE_ML,
       'tensor_rt' || 'tensorrt' || 'trt' => OrtProvider.TENSOR_RT,

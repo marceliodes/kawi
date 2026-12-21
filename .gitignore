@@ -57,6 +57,7 @@ test_assets/
 
 # Vendored ONNX Runtime binaries
 plugins/flutter_onnxruntime/linux/onnxruntime/
+plugins/flutter_onnxruntime/linux/onnxruntime-webgpu/
 
 # Prebuilt native MuPDF libraries (built locally or in CI)
 android/app/src/main/jniLibs/arm64-v8a/libmupdf.so
