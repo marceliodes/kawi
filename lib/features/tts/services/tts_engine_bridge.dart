@@ -95,6 +95,8 @@ class KokoroEngineBridge implements TtsEngineBridge {
     this.intraOpThreadsOverride,
     this.interOpThreadsOverride,
     this.providersOverride,
+    this.providerOptionsOverride,
+    this.sessionConfigEntriesOverride,
     this.enablePiperFallback = true,
     this.onRawSamples,
   });
@@ -107,6 +109,8 @@ class KokoroEngineBridge implements TtsEngineBridge {
   final int? intraOpThreadsOverride;
   final int? interOpThreadsOverride;
   final List<OrtProvider>? providersOverride;
+  final Map<String, Map<String, String>>? providerOptionsOverride;
+  final Map<String, String>? sessionConfigEntriesOverride;
   final bool enablePiperFallback;
   final void Function(Float32List samples)? onRawSamples;
 
@@ -228,6 +232,25 @@ class KokoroEngineBridge implements TtsEngineBridge {
     return baseDir;
   }
 
+  @visibleForTesting
+  OrtSessionOptions buildSessionOptionsForTesting({
+    OnnxThreadConfig? threadConfig,
+  }) {
+    final config = threadConfig ?? computeOnnxThreadConfig();
+    final intraOpThreads =
+        intraOpThreadsOverride ?? config.intraOpNumThreads;
+    final interOpThreads =
+        interOpThreadsOverride ?? config.interOpNumThreads;
+    return OrtSessionOptions(
+      intraOpNumThreads: intraOpThreads,
+      interOpNumThreads: interOpThreads,
+      providers: providersOverride,
+      providerOptions: providerOptionsOverride,
+      sessionConfigEntries: sessionConfigEntriesOverride,
+      useArena: false,
+    );
+  }
+
   Future<void> _ensureOrtSession() async {
     if (_session != null) return;
 
@@ -243,22 +266,12 @@ class KokoroEngineBridge implements TtsEngineBridge {
     );
     _phonemizer.initialize(dataPath: espeakDataPath);
 
-    final config = computeOnnxThreadConfig();
-    final intraOpThreads =
-        intraOpThreadsOverride ?? config.intraOpNumThreads;
-    final interOpThreads =
-        interOpThreadsOverride ?? config.interOpNumThreads;
-    final options = OrtSessionOptions(
-      intraOpNumThreads: intraOpThreads,
-      interOpNumThreads: interOpThreads,
-      providers: providersOverride,
-      useArena: false,
-    );
+    final options = buildSessionOptionsForTesting();
 
     final modelPath = _resolvedModelPath ?? _modelManager.modelPath;
     final ort = OnnxRuntime();
     AppLogger.d(
-      '>>> [KOKORO BRIDGE] Creating OrtSession (intraOp: $intraOpThreads, interOp: $interOpThreads, providers: $providersOverride, model: $modelPath) <<<',
+      '>>> [KOKORO BRIDGE] Creating OrtSession (intraOp: ${options.intraOpNumThreads}, interOp: ${options.interOpNumThreads}, providers: $providersOverride, providerOptions: $providerOptionsOverride, sessionConfigEntries: $sessionConfigEntriesOverride, model: $modelPath) <<<',
     );
     _session = await ort.createSession(modelPath, options: options);
   }

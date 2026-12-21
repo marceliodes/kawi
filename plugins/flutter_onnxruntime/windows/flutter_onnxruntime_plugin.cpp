@@ -532,6 +532,23 @@ private:
           }
         }
 
+        // Apply session config entries prior to appending execution providers
+        auto config_entries_it = options_map.find(flutter::EncodableValue("sessionConfigEntries"));
+        if (config_entries_it != options_map.end() &&
+            std::holds_alternative<flutter::EncodableMap>(config_entries_it->second)) {
+          const auto &entries_map = std::get<flutter::EncodableMap>(config_entries_it->second);
+          for (const auto &entry : entries_map) {
+            if (std::holds_alternative<std::string>(entry.first) &&
+                std::holds_alternative<std::string>(entry.second)) {
+              const std::string &key_str = std::get<std::string>(entry.first);
+              const std::string &val_str = std::get<std::string>(entry.second);
+              if (!key_str.empty()) {
+                session_options.AddConfigEntry(key_str.c_str(), val_str.c_str());
+              }
+            }
+          }
+        }
+
         // Get the device ID, if not provided, set to 0
         int device_id = 0;
         TryGetIntOption(options_map, "deviceId", device_id);

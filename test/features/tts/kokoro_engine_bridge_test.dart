@@ -1,8 +1,11 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
+import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kawi/features/tts/models/tts_models.dart';
+import 'package:kawi/features/tts/services/onnx_thread_profiler.dart';
 import 'package:kawi/features/tts/services/tts_engine_bridge.dart';
 import 'package:kawi/features/tts/services/voice_manager_service.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
@@ -211,6 +214,120 @@ void main() {
 
       await bridge.dispose();
       expect(bridge.cachedVoiceEmbeddingCount, equals(0));
+    });
+
+    test('OrtSessionOptions.toMap omits empty/null providerOptions and sessionConfigEntries and serializes populated maps', () {
+      final defaultOpts = OrtSessionOptions(
+        intraOpNumThreads: 2,
+        interOpNumThreads: 1,
+        useArena: false,
+      ).toMap();
+      expect(defaultOpts.containsKey('providerOptions'), isFalse);
+      expect(defaultOpts.containsKey('sessionConfigEntries'), isFalse);
+      expect(defaultOpts['useArena'], isFalse);
+
+      final emptyOpts = OrtSessionOptions(
+        providerOptions: const {},
+        sessionConfigEntries: const {},
+      ).toMap();
+      expect(emptyOpts.containsKey('providerOptions'), isFalse);
+      expect(emptyOpts.containsKey('sessionConfigEntries'), isFalse);
+
+      final tunedOpts = OrtSessionOptions(
+        intraOpNumThreads: 1,
+        interOpNumThreads: 1,
+        providers: const [OrtProvider.XNNPACK, OrtProvider.CPU],
+        useArena: false,
+        providerOptions: const {
+          'XNNPACK': {'intra_op_num_threads': '4'},
+        },
+        sessionConfigEntries: const {'session.intra_op.allow_spinning': '0'},
+      ).toMap();
+
+      expect(tunedOpts['intraOpNumThreads'], 1);
+      expect(tunedOpts['interOpNumThreads'], 1);
+      expect(tunedOpts['providers'], ['XNNPACK', 'CPU']);
+      expect(tunedOpts['useArena'], isFalse);
+      expect(tunedOpts['providerOptions'], {
+        'XNNPACK': {'intra_op_num_threads': '4'},
+      });
+      expect(tunedOpts['sessionConfigEntries'], {
+        'session.intra_op.allow_spinning': '0',
+      });
+    });
+
+    test('KokoroEngineBridge plumbs providerOptionsOverride and sessionConfigEntriesOverride to MethodChannel', () async {
+      const channel = MethodChannel('flutter_onnxruntime');
+      Map<Object?, Object?>? capturedArgs;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            if (call.method == 'createSession') {
+              capturedArgs = call.arguments as Map<Object?, Object?>?;
+              return <String, dynamic>{
+                'sessionId': 'test-session-1',
+                'inputNames': <String>['input_ids', 'style', 'speed'],
+                'outputNames': <String>['audio'],
+              };
+            }
+            return null;
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+      });
+
+      const threadCfg = OnnxThreadConfig(
+        intraOpNumThreads: 2,
+        interOpNumThreads: 1,
+        totalProcessors: 8,
+      );
+
+      // Default bridge preserves production CPU defaults untouched.
+      final defaultBridge = KokoroEngineBridge();
+      final defaultOptions = defaultBridge.buildSessionOptionsForTesting(
+        threadConfig: threadCfg,
+      );
+      expect(defaultOptions.intraOpNumThreads, 2);
+      expect(defaultOptions.interOpNumThreads, 1);
+      expect(defaultOptions.useArena, isFalse);
+      expect(defaultOptions.providerOptions, isNull);
+      expect(defaultOptions.sessionConfigEntries, isNull);
+
+      // Override bridge plumbs tuned XNNPACK options cleanly through MethodChannel.
+      final tunedBridge = KokoroEngineBridge(
+        intraOpThreadsOverride: 1,
+        interOpThreadsOverride: 1,
+        providersOverride: const [OrtProvider.XNNPACK, OrtProvider.CPU],
+        providerOptionsOverride: const {
+          'XNNPACK': {'intra_op_num_threads': '4'},
+        },
+        sessionConfigEntriesOverride: const {
+          'session.intra_op.allow_spinning': '0',
+        },
+      );
+      final tunedOptions = tunedBridge.buildSessionOptionsForTesting(
+        threadConfig: threadCfg,
+      );
+
+      final session = await OnnxRuntime().createSession(
+        '/tmp/fake_kokoro.onnx',
+        options: tunedOptions,
+      );
+      expect(session.id, 'test-session-1');
+      expect(capturedArgs, isNotNull);
+      final sentOptions =
+          capturedArgs!['sessionOptions'] as Map<Object?, Object?>;
+      expect(sentOptions['intraOpNumThreads'], 1);
+      expect(sentOptions['interOpNumThreads'], 1);
+      expect(sentOptions['useArena'], isFalse);
+      expect(sentOptions['providers'], ['XNNPACK', 'CPU']);
+      expect(sentOptions['providerOptions'], {
+        'XNNPACK': {'intra_op_num_threads': '4'},
+      });
+      expect(sentOptions['sessionConfigEntries'], {
+        'session.intra_op.allow_spinning': '0',
+      });
     });
   });
 }

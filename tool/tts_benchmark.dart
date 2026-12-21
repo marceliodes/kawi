@@ -58,6 +58,7 @@ class _TtsBenchmarkScreenState extends State<_TtsBenchmarkScreen> {
   late _EngineSelection _selectedEngine;
   late OrtProvider _selectedProvider;
   late int? _selectedThreads;
+  late bool _xnnpackTuned;
   List<OrtProvider> _availableProviders = const [OrtProvider.CPU];
   bool _hasCompletedInitialRun = false;
 
@@ -71,10 +72,14 @@ class _TtsBenchmarkScreenState extends State<_TtsBenchmarkScreen> {
   void initState() {
     super.initState();
     _selectedEngine = _EngineSelection.fromEngines(_baseConfig.engines);
-    _selectedProvider = _baseConfig.providers.isNotEmpty
-        ? _baseConfig.providers.first
-        : OrtProvider.CPU;
+    _selectedProvider = _baseConfig.providers.firstWhere(
+      (p) => p != OrtProvider.CPU,
+      orElse: () => _baseConfig.providers.isNotEmpty
+          ? _baseConfig.providers.first
+          : OrtProvider.CPU,
+    );
     _selectedThreads = _baseConfig.threadsOverride;
+    _xnnpackTuned = _baseConfig.xnnpackTuned;
     _availableProviders = _mergeProviders(
       const [OrtProvider.CPU],
       _selectedProvider,
@@ -121,12 +126,16 @@ class _TtsBenchmarkScreenState extends State<_TtsBenchmarkScreen> {
       providersRaw: providers.map((p) => p.name.toLowerCase()).join(','),
       threadsOverride: _selectedThreads,
       clearThreadsOverride: _selectedThreads == null,
+      xnnpackTuned: _xnnpackTuned,
     );
   }
 
   Future<void> _startBenchmark() async {
     if (_isRunning) return;
     final activeConfig = _buildActiveConfig();
+    final xnnpackNote = _selectedProvider == OrtProvider.XNNPACK
+        ? ', xnnpackTuned=$_xnnpackTuned'
+        : '';
     setState(() {
       _isRunning = true;
       _progress = 0.0;
@@ -139,7 +148,7 @@ class _TtsBenchmarkScreenState extends State<_TtsBenchmarkScreen> {
           'Starting Kawi TTS Benchmark '
           '(engines=${_selectedEngine.label}, '
           'providers=${activeConfig.providers.map((p) => p.name).join('+')}, '
-          'threads=${_selectedThreads?.toString() ?? 'Auto'})...',
+          'threads=${_selectedThreads?.toString() ?? 'Auto'}$xnnpackNote)...',
         );
     });
 
@@ -263,7 +272,10 @@ class _TtsBenchmarkScreenState extends State<_TtsBenchmarkScreen> {
               },
             ),
             _LabeledDropdown<int?>(
-              label: 'Threads',
+              label:
+                  _selectedProvider == OrtProvider.XNNPACK && _xnnpackTuned
+                      ? 'XNNPACK Threads'
+                      : 'Threads',
               value: _selectedThreads,
               enabled: !_isRunning,
               items: _threadOptions()
@@ -278,6 +290,14 @@ class _TtsBenchmarkScreenState extends State<_TtsBenchmarkScreen> {
                 setState(() => _selectedThreads = v);
               },
             ),
+            if (_selectedProvider == OrtProvider.XNNPACK)
+              FilterChip(
+                label: const Text('Tuned (spin=0, ORT=1)'),
+                selected: _xnnpackTuned,
+                onSelected: _isRunning
+                    ? null
+                    : (v) => setState(() => _xnnpackTuned = v),
+              ),
             FilledButton.icon(
               onPressed: _isRunning ? null : _startBenchmark,
               icon: Icon(

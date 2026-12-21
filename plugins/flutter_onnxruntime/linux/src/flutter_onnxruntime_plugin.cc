@@ -441,6 +441,31 @@ static FlMethodResponse *create_session(PluginState *state, FlValue *args) {
       }
     }
 
+    // Apply session config entries prior to appending execution providers
+    auto config_entries_val = options_map.find("sessionConfigEntries");
+    if (config_entries_val != options_map.end() &&
+        fl_value_get_type(config_entries_val->second) == FL_VALUE_TYPE_MAP) {
+      FlValue *entries_map = config_entries_val->second;
+      size_t num_entries = fl_value_get_length(entries_map);
+      for (size_t i = 0; i < num_entries; i++) {
+        FlValue *entry_key = fl_value_get_map_key(entries_map, i);
+        FlValue *entry_val = fl_value_get_map_value(entries_map, i);
+        if (entry_key != nullptr && entry_val != nullptr &&
+            fl_value_get_type(entry_key) == FL_VALUE_TYPE_STRING &&
+            fl_value_get_type(entry_val) == FL_VALUE_TYPE_STRING) {
+          const char *key_str = fl_value_get_string(entry_key);
+          const char *val_str = fl_value_get_string(entry_val);
+          if (key_str != nullptr && key_str[0] != '\0' && val_str != nullptr) {
+            try {
+              session_options.AddConfigEntry(key_str, val_str);
+            } catch (const Ort::Exception &e) {
+              return FL_METHOD_RESPONSE(fl_method_error_response_new("ORT_ERROR", e.what(), nullptr));
+            }
+          }
+        }
+      }
+    }
+
     // get the device id, if not provided, set to 0
     int device_id = 0;
     auto device_id_val = options_map.find("deviceId");

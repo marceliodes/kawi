@@ -100,8 +100,20 @@ class OrtSessionOptions {
   final bool? useArena;
   // set the device id for the session, default is 0
   final int? deviceId;
+  // per-provider options keyed by OrtProvider enum name, e.g. {'XNNPACK': {'intra_op_num_threads': '2'}}
+  final Map<String, Map<String, String>>? providerOptions;
+  // ORT session config entries, e.g. {'session.intra_op.allow_spinning': '0'}
+  final Map<String, String>? sessionConfigEntries;
 
-  OrtSessionOptions({this.intraOpNumThreads, this.interOpNumThreads, this.providers, this.useArena, this.deviceId});
+  OrtSessionOptions({
+    this.intraOpNumThreads,
+    this.interOpNumThreads,
+    this.providers,
+    this.useArena,
+    this.deviceId,
+    this.providerOptions,
+    this.sessionConfigEntries,
+  });
 
   Map<String, dynamic> toMap() {
     return {
@@ -110,6 +122,12 @@ class OrtSessionOptions {
       if (providers != null && providers!.isNotEmpty) 'providers': providers!.map((p) => p.name).toList(),
       if (useArena != null) 'useArena': useArena,
       if (deviceId != null) 'deviceId': deviceId,
+      if (providerOptions != null && providerOptions!.isNotEmpty)
+        'providerOptions': {
+          for (final entry in providerOptions!.entries) entry.key: Map<String, String>.from(entry.value),
+        },
+      if (sessionConfigEntries != null && sessionConfigEntries!.isNotEmpty)
+        'sessionConfigEntries': Map<String, String>.from(sessionConfigEntries!),
     };
   }
 }

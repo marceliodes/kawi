@@ -95,6 +95,103 @@ void main() {
       expect(updated.providers, [OrtProvider.XNNPACK, OrtProvider.CPU]);
       expect(updated.threadsOverride, isNull);
       expect(updated.runsPerSentence, 3);
+      expect(updated.xnnpackTuned, isTrue);
+
+      final untuned = updated.copyWith(xnnpackTuned: false);
+      expect(untuned.xnnpackTuned, isFalse);
+    });
+
+    test('resolveKokoroSessionConfig handles CPU, tuned XNNPACK (auto/2/4 & provider order), and untuned XNNPACK', () {
+      const androidDefaultThreads = OnnxThreadConfig(
+        intraOpNumThreads: 2,
+        interOpNumThreads: 1,
+        totalProcessors: 8,
+      );
+
+      const base = TtsBenchmarkConfig(
+        engines: [TtsEngineType.kokoro],
+        providers: [OrtProvider.CPU],
+        providersRaw: 'cpu',
+        threadsOverride: null,
+        runsPerSentence: 3,
+        autoExit: false,
+        autoDownload: false,
+        kokoroModelPathOverride: null,
+        piperModelPathOverride: null,
+      );
+
+      // 1. Standard CPU leaves providerOptions and sessionConfigEntries unset.
+      final cpuResolved = resolveKokoroSessionConfig(
+        config: base,
+        defaultThreads: androidDefaultThreads,
+      );
+      expect(cpuResolved.xnnpackTunedActive, isFalse);
+      expect(cpuResolved.providers, [OrtProvider.CPU]);
+      expect(cpuResolved.ortIntraOpThreads, 2);
+      expect(cpuResolved.providerOptions, isNull);
+      expect(cpuResolved.sessionConfigEntries, isNull);
+
+      // 2. Tuned XNNPACK with Auto threads uses defaultThreads (2) for XNNPACK and pins ORT=1.
+      final xnnAuto = resolveKokoroSessionConfig(
+        config: base.copyWith(
+          providers: const [OrtProvider.CPU, OrtProvider.XNNPACK],
+          xnnpackTuned: true,
+        ),
+        defaultThreads: androidDefaultThreads,
+      );
+      expect(xnnAuto.xnnpackTunedActive, isTrue);
+      // Must always place XNNPACK strictly before CPU even if input order was reversed.
+      expect(xnnAuto.providers, [OrtProvider.XNNPACK, OrtProvider.CPU]);
+      expect(xnnAuto.ortIntraOpThreads, 1);
+      expect(xnnAuto.ortInterOpThreads, 1);
+      expect(xnnAuto.providerOptions, {
+        'XNNPACK': {'intra_op_num_threads': '2'},
+      });
+      expect(xnnAuto.sessionConfigEntries, {
+        'session.intra_op.allow_spinning': '0',
+      });
+      expect(xnnAuto.effectiveProviderSummary, 'XNNPACK+CPU (tuned)');
+
+      // 3. Tuned XNNPACK with explicit 4 threads override.
+      final xnn4 = resolveKokoroSessionConfig(
+        config: base.copyWith(
+          providers: const [OrtProvider.XNNPACK],
+          threadsOverride: 4,
+          xnnpackTuned: true,
+        ),
+        defaultThreads: androidDefaultThreads,
+      );
+      expect(xnn4.providers, [OrtProvider.XNNPACK, OrtProvider.CPU]);
+      expect(xnn4.ortIntraOpThreads, 1);
+      expect(xnn4.providerOptions, {
+        'XNNPACK': {'intra_op_num_threads': '4'},
+      });
+      expect(xnn4.sessionConfigEntries, {
+        'session.intra_op.allow_spinning': '0',
+      });
+      expect(
+        xnn4.effectiveThreadSummary,
+        contains('intra_op_num_threads: 4'),
+      );
+      expect(
+        xnn4.effectiveThreadSummary,
+        contains('session.intra_op.allow_spinning: 0'),
+      );
+
+      // 4. Untuned XNNPACK comparison mode leaves options null and passes threads to ORT.
+      final xnnUntuned = resolveKokoroSessionConfig(
+        config: base.copyWith(
+          providers: const [OrtProvider.XNNPACK, OrtProvider.CPU],
+          threadsOverride: 2,
+          xnnpackTuned: false,
+        ),
+        defaultThreads: androidDefaultThreads,
+      );
+      expect(xnnUntuned.xnnpackTunedActive, isFalse);
+      expect(xnnUntuned.ortIntraOpThreads, 2);
+      expect(xnnUntuned.providerOptions, isNull);
+      expect(xnnUntuned.sessionConfigEntries, isNull);
+      expect(xnnUntuned.effectiveProviderSummary, 'XNNPACK+CPU (untuned)');
     });
   });
 
@@ -304,6 +401,61 @@ void main() {
       expect(report, contains('CPU (hardcoded in piper.cpp)'));
       expect(report, contains('PASS (10/10)'));
       expect(report, contains('SKIPPED (no Piper model installed)'));
+      expect(report, contains('providerOptions=`none`'));
+      expect(report, contains('sessionConfigEntries=`none`'));
+
+      const tunedEnv = BenchmarkEnvironmentInfo(
+        timestampUtc: '2026-12-21T00:00:00.000Z',
+        buildMode: 'profile',
+        operatingSystem: 'android',
+        operatingSystemVersion: 'Android 14',
+        architecture: 'android_arm64',
+        cpuCores: 8,
+        availableOrtProviders: ['XNNPACK', 'CPU'],
+        ortPlatformVersion: 'Android 14',
+        detectedOrtBinary: null,
+        requestedProviders: 'XNNPACK, CPU',
+        defaultThreadConfig: OnnxThreadConfig(
+          intraOpNumThreads: 2,
+          interOpNumThreads: 1,
+          totalProcessors: 8,
+        ),
+        threadsOverride: 4,
+        runsPerSentence: 3,
+        kokoroModelSummary: '`model_quantized.onnx` (88.1 MB)',
+        piperModelSummary: 'not installed',
+        xnnpackTuned: true,
+        kokoroProviderOptionsSummary: '{XNNPACK: {intra_op_num_threads: 4}}',
+        kokoroSessionConfigSummary: '{session.intra_op.allow_spinning: 0}',
+      );
+
+      final tunedReport = formatBenchmarkMarkdownReport(
+        environment: tunedEnv,
+        results: const [
+          EngineBenchmarkResult(
+            engineName: 'Kokoro',
+            status: EngineBenchmarkStatus.passed,
+            effectiveProviderSummary: 'XNNPACK+CPU (tuned)',
+            effectiveThreadSummary:
+                'ORT intraOp=1, interOp=1; providerOptions={XNNPACK: {intra_op_num_threads: 4}} (override); sessionConfig={session.intra_op.allow_spinning: 0}',
+            coldInitMs: 900.0,
+            firstInferenceMs: 1200.0,
+            firstInferenceSanityPassed: true,
+          ),
+        ],
+      );
+
+      expect(
+        tunedReport,
+        contains('providerOptions=`{XNNPACK: {intra_op_num_threads: 4}}`'),
+      );
+      expect(
+        tunedReport,
+        contains(
+          'sessionConfigEntries=`{session.intra_op.allow_spinning: 0}`',
+        ),
+      );
+      expect(tunedReport, contains('XNNPACK+CPU (tuned)'));
     });
   });
 }

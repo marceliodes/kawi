@@ -185,6 +185,31 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
         }
     }
 
+    private fun parseStringMap(raw: Any?): Map<String, String> {
+        val map = raw as? Map<*, *> ?: return emptyMap()
+        val result = LinkedHashMap<String, String>()
+        for ((k, v) in map) {
+            val key = k as? String
+            val value = v as? String
+            if (!key.isNullOrEmpty() && value != null) {
+                result[key] = value
+            }
+        }
+        return result
+    }
+
+    private fun parseProviderOptionsMap(raw: Any?): Map<String, Map<String, String>> {
+        val outer = raw as? Map<*, *> ?: return emptyMap()
+        val result = LinkedHashMap<String, Map<String, String>>()
+        for ((providerKey, innerRaw) in outer) {
+            val providerName = providerKey as? String
+            if (!providerName.isNullOrEmpty()) {
+                result[providerName] = parseStringMap(innerRaw)
+            }
+        }
+        return result
+    }
+
     override fun onAttachedToEngine(
         @NonNull flutterPluginBinding: FlutterPlugin.FlutterPluginBinding,
     ) {
@@ -220,107 +245,119 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
                         }
 
                         val ortSessionOptions = OrtSession.SessionOptions()
+                        try {
+                            // Configure session options based on the provided map
+                            if (sessionOptions.containsKey("intraOpNumThreads")) {
+                                ortSessionOptions.setIntraOpNumThreads((sessionOptions["intraOpNumThreads"] as Number).toInt())
+                            }
 
-                        // Configure session options based on the provided map
-                        if (sessionOptions.containsKey("intraOpNumThreads")) {
-                            ortSessionOptions.setIntraOpNumThreads((sessionOptions["intraOpNumThreads"] as Number).toInt())
-                        }
+                            if (sessionOptions.containsKey("interOpNumThreads")) {
+                                ortSessionOptions.setInterOpNumThreads((sessionOptions["interOpNumThreads"] as Number).toInt())
+                            }
 
-                        if (sessionOptions.containsKey("interOpNumThreads")) {
-                            ortSessionOptions.setInterOpNumThreads((sessionOptions["interOpNumThreads"] as Number).toInt())
-                        }
+                            // get list of providers, default is empty list
+                            var providers = emptyList<String>()
+                            if (sessionOptions.containsKey("providers")) {
+                                providers = sessionOptions["providers"] as List<String>
+                            }
+                            // if providers is empty, add CPU provider
+                            if (providers.isEmpty()) {
+                                providers = listOf("CPU")
+                            }
+                            var useArena = true
+                            if (sessionOptions.containsKey("useArena")) {
+                                useArena = sessionOptions["useArena"] as Boolean
+                            }
+                            ortSessionOptions.setCPUArenaAllocator(useArena)
+                            var deviceId = 0
+                            if (sessionOptions.containsKey("deviceId")) {
+                                deviceId = sessionOptions["deviceId"] as Int
+                            }
 
-                        // get list of providers, default is empty list
-                        var providers = emptyList<String>()
-                        if (sessionOptions.containsKey("providers")) {
-                            providers = sessionOptions["providers"] as List<String>
-                        }
-                        // if providers is empty, add CPU provider
-                        if (providers.isEmpty()) {
-                            providers = listOf("CPU")
-                        }
-                        var useArena = true
-                        if (sessionOptions.containsKey("useArena")) {
-                            useArena = sessionOptions["useArena"] as Boolean
-                        }
-                        ortSessionOptions.setCPUArenaAllocator(useArena)
-                        var deviceId = 0
-                        if (sessionOptions.containsKey("deviceId")) {
-                            deviceId = sessionOptions["deviceId"] as Int
-                        }
-                        // loop through the providers and add them to the ortSessionOptions
-                        for (provider in providers) {
-                            // add providers with default parameters
-                            when (provider) {
-                                "ACL" -> {
-                                    ortSessionOptions.addACL(true)
-                                }
-                                "ARM_NN" -> {
-                                    ortSessionOptions.addArmNN(useArena)
-                                }
-                                "CORE_ML" -> {
-                                    ortSessionOptions.addCoreML()
-                                }
-                                "CPU" -> {
-                                    ortSessionOptions.addCPU(useArena)
-                                }
-                                "CUDA" -> {
-                                    ortSessionOptions.addCUDA(deviceId)
-                                }
-                                "DIRECT_ML" -> {
-                                    ortSessionOptions.addDirectML(deviceId)
-                                }
-                                "DNNL" -> {
-                                    ortSessionOptions.addDnnl(useArena)
-                                }
-                                "NNAPI" -> {
-                                    ortSessionOptions.addNnapi()
-                                }
-                                "OPEN_VINO" -> {
-                                    ortSessionOptions.addOpenVINO(deviceId.toString())
-                                }
-                                "QNN" -> {
-                                    ortSessionOptions.addQnn(mapOf())
-                                }
-                                "ROCM" -> {
-                                    ortSessionOptions.addROCM(deviceId)
-                                }
-                                "TENSOR_RT" -> {
-                                    ortSessionOptions.addTensorrt(OrtTensorRTProviderOptions(deviceId))
-                                }
-                                "XNNPACK" -> {
-                                    // use an empty map as the parameter
-                                    ortSessionOptions.addXnnpack(mapOf())
-                                }
-                                else -> {
-                                    result.error("INVALID_PROVIDER", "Provider $provider is not supported", null)
-                                    return
+                            // Apply session config entries prior to appending execution providers
+                            // (required by ONNX Runtime so EP factories and threadpools observe them).
+                            val sessionConfigEntries = parseStringMap(sessionOptions["sessionConfigEntries"])
+                            for ((configKey, configValue) in sessionConfigEntries) {
+                                ortSessionOptions.addConfigEntry(configKey, configValue)
+                            }
+
+                            val providerOptionsMap = parseProviderOptionsMap(sessionOptions["providerOptions"])
+
+                            // loop through the providers and add them to the ortSessionOptions
+                            for (provider in providers) {
+                                // add providers with configured or default parameters
+                                when (provider) {
+                                    "ACL" -> {
+                                        ortSessionOptions.addACL(true)
+                                    }
+                                    "ARM_NN" -> {
+                                        ortSessionOptions.addArmNN(useArena)
+                                    }
+                                    "CORE_ML" -> {
+                                        ortSessionOptions.addCoreML()
+                                    }
+                                    "CPU" -> {
+                                        ortSessionOptions.addCPU(useArena)
+                                    }
+                                    "CUDA" -> {
+                                        ortSessionOptions.addCUDA(deviceId)
+                                    }
+                                    "DIRECT_ML" -> {
+                                        ortSessionOptions.addDirectML(deviceId)
+                                    }
+                                    "DNNL" -> {
+                                        ortSessionOptions.addDnnl(useArena)
+                                    }
+                                    "NNAPI" -> {
+                                        ortSessionOptions.addNnapi()
+                                    }
+                                    "OPEN_VINO" -> {
+                                        ortSessionOptions.addOpenVINO(deviceId.toString())
+                                    }
+                                    "QNN" -> {
+                                        ortSessionOptions.addQnn(providerOptionsMap["QNN"] ?: emptyMap())
+                                    }
+                                    "ROCM" -> {
+                                        ortSessionOptions.addROCM(deviceId)
+                                    }
+                                    "TENSOR_RT" -> {
+                                        ortSessionOptions.addTensorrt(OrtTensorRTProviderOptions(deviceId))
+                                    }
+                                    "XNNPACK" -> {
+                                        ortSessionOptions.addXnnpack(providerOptionsMap["XNNPACK"] ?: emptyMap())
+                                    }
+                                    else -> {
+                                        result.error("INVALID_PROVIDER", "Provider $provider is not supported", null)
+                                        return
+                                    }
                                 }
                             }
+
+                            // Load model from file path
+                            val modelFile = File(modelPath)
+                            if (!modelFile.exists()) {
+                                result.error("FILE_NOT_FOUND", "Model file not found at path: $modelPath", null)
+                                return
+                            }
+
+                            val session = ortEnvironment.createSession(modelPath, ortSessionOptions)
+                            val sessionId = UUID.randomUUID().toString()
+                            sessions[sessionId] = session
+
+                            // Get input and output names
+                            val inputNames = session.inputNames.toList()
+                            val outputNames = session.outputNames.toList()
+
+                            result.success(
+                                mapOf(
+                                    "sessionId" to sessionId,
+                                    "inputNames" to inputNames,
+                                    "outputNames" to outputNames,
+                                ),
+                            )
+                        } finally {
+                            ortSessionOptions.close()
                         }
-
-                        // Load model from file path
-                        val modelFile = File(modelPath)
-                        if (!modelFile.exists()) {
-                            result.error("FILE_NOT_FOUND", "Model file not found at path: $modelPath", null)
-                            return
-                        }
-
-                        val session = ortEnvironment.createSession(modelPath, ortSessionOptions)
-                        val sessionId = UUID.randomUUID().toString()
-                        sessions[sessionId] = session
-
-                        // Get input and output names
-                        val inputNames = session.inputNames.toList()
-                        val outputNames = session.outputNames.toList()
-
-                        result.success(
-                            mapOf(
-                                "sessionId" to sessionId,
-                                "inputNames" to inputNames,
-                                "outputNames" to outputNames,
-                            ),
-                        )
                     } catch (e: OrtException) {
                         result.error("ORT_ERROR", e.message, e.stackTraceToString())
                     } catch (e: Exception) {

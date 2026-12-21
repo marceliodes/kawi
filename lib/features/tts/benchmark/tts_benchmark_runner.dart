@@ -82,6 +82,7 @@ class TtsBenchmarkConfig {
     required this.autoDownload,
     required this.kokoroModelPathOverride,
     required this.piperModelPathOverride,
+    this.xnnpackTuned = true,
   });
 
   factory TtsBenchmarkConfig.fromEnvironment() {
@@ -99,6 +100,10 @@ class TtsBenchmarkConfig {
     const autoDownload = bool.fromEnvironment('BENCH_AUTO_DOWNLOAD');
     const kokoroPath = String.fromEnvironment('BENCH_KOKORO_MODEL_PATH');
     const piperPath = String.fromEnvironment('BENCH_PIPER_MODEL_PATH');
+    const xnnpackTuned = bool.fromEnvironment(
+      'BENCH_XNNPACK_TUNED',
+      defaultValue: true,
+    );
 
     return TtsBenchmarkConfig(
       engines: parseBenchmarkEngines(enginesRaw),
@@ -114,6 +119,8 @@ class TtsBenchmarkConfig {
       piperModelPathOverride: piperPath.trim().isEmpty
           ? null
           : piperPath.trim(),
+      // ignore: avoid_redundant_argument_values
+      xnnpackTuned: xnnpackTuned,
     );
   }
 
@@ -126,6 +133,7 @@ class TtsBenchmarkConfig {
   final bool autoDownload;
   final String? kokoroModelPathOverride;
   final String? piperModelPathOverride;
+  final bool xnnpackTuned;
 
   TtsBenchmarkConfig copyWith({
     List<TtsEngineType>? engines,
@@ -138,6 +146,7 @@ class TtsBenchmarkConfig {
     bool? autoDownload,
     String? kokoroModelPathOverride,
     String? piperModelPathOverride,
+    bool? xnnpackTuned,
   }) {
     return TtsBenchmarkConfig(
       engines: engines ?? this.engines,
@@ -153,8 +162,136 @@ class TtsBenchmarkConfig {
           kokoroModelPathOverride ?? this.kokoroModelPathOverride,
       piperModelPathOverride:
           piperModelPathOverride ?? this.piperModelPathOverride,
+      xnnpackTuned: xnnpackTuned ?? this.xnnpackTuned,
     );
   }
+}
+
+/// Resolved Kokoro ONNX Runtime session configuration for a benchmark run.
+@immutable
+class ResolvedKokoroSessionConfig {
+  const ResolvedKokoroSessionConfig({
+    required this.providers,
+    required this.ortIntraOpThreads,
+    required this.ortInterOpThreads,
+    required this.xnnpackTunedActive,
+    required this.providerOptions,
+    required this.sessionConfigEntries,
+    required this.effectiveProviderSummary,
+    required this.effectiveThreadSummary,
+    required this.providerOptionsSummary,
+    required this.sessionConfigSummary,
+  });
+
+  final List<OrtProvider> providers;
+  final int ortIntraOpThreads;
+  final int ortInterOpThreads;
+  final bool xnnpackTunedActive;
+  final Map<String, Map<String, String>>? providerOptions;
+  final Map<String, String>? sessionConfigEntries;
+  final String effectiveProviderSummary;
+  final String effectiveThreadSummary;
+  final String providerOptionsSummary;
+  final String sessionConfigSummary;
+}
+
+/// Formats nested provider options deterministically for Markdown reports.
+String formatProviderOptionsSummary(
+  Map<String, Map<String, String>>? providerOptions,
+) {
+  if (providerOptions == null || providerOptions.isEmpty) return 'none';
+  final parts = <String>[];
+  for (final entry in providerOptions.entries) {
+    final inner = entry.value.entries
+        .map((kv) => '${kv.key}: ${kv.value}')
+        .join(', ');
+    parts.add('${entry.key}: {$inner}');
+  }
+  return '{${parts.join('; ')}}';
+}
+
+/// Formats session config entries deterministically for Markdown reports.
+String formatSessionConfigSummary(Map<String, String>? sessionConfigEntries) {
+  if (sessionConfigEntries == null || sessionConfigEntries.isEmpty) {
+    return 'none';
+  }
+  final parts = sessionConfigEntries.entries
+      .map((kv) => '${kv.key}: ${kv.value}')
+      .join(', ');
+  return '{$parts}';
+}
+
+/// Resolves the effective ONNX Runtime session options for a Kokoro benchmark.
+///
+/// When [OrtProvider.XNNPACK] is selected and [TtsBenchmarkConfig.xnnpackTuned]
+/// is enabled, orders [OrtProvider.XNNPACK] strictly before [OrtProvider.CPU],
+/// pins ORT `intraOpNumThreads = 1`, disables intra-op spin-waiting
+/// (`session.intra_op.allow_spinning = "0"`), and assigns the selected thread
+/// count to XNNPACK's `intra_op_num_threads` provider option.
+ResolvedKokoroSessionConfig resolveKokoroSessionConfig({
+  required TtsBenchmarkConfig config,
+  required OnnxThreadConfig defaultThreads,
+}) {
+  final targetThreads =
+      config.threadsOverride ?? defaultThreads.intraOpNumThreads;
+  final threadOrigin = config.threadsOverride != null ? 'override' : 'auto';
+  final hasXnnpack = config.providers.contains(OrtProvider.XNNPACK);
+
+  if (hasXnnpack && config.xnnpackTuned) {
+    final orderedProviders = <OrtProvider>[
+      OrtProvider.XNNPACK,
+      for (final p in config.providers)
+        if (p != OrtProvider.XNNPACK && p != OrtProvider.CPU) p,
+      OrtProvider.CPU,
+    ];
+    final providerOptions = <String, Map<String, String>>{
+      OrtProvider.XNNPACK.name: {'intra_op_num_threads': '$targetThreads'},
+    };
+    const sessionConfigEntries = <String, String>{
+      'session.intra_op.allow_spinning': '0',
+    };
+    final providerOptsSummary = formatProviderOptionsSummary(providerOptions);
+    final sessionCfgSummary = formatSessionConfigSummary(sessionConfigEntries);
+
+    return ResolvedKokoroSessionConfig(
+      providers: orderedProviders,
+      ortIntraOpThreads: 1,
+      ortInterOpThreads: 1,
+      xnnpackTunedActive: true,
+      providerOptions: providerOptions,
+      sessionConfigEntries: sessionConfigEntries,
+      effectiveProviderSummary:
+          '${orderedProviders.map((p) => p.name).join('+')} (tuned)',
+      effectiveThreadSummary:
+          'ORT intraOp=1, interOp=1; '
+          'providerOptions=$providerOptsSummary ($threadOrigin); '
+          'sessionConfig=$sessionCfgSummary',
+      providerOptionsSummary: providerOptsSummary,
+      sessionConfigSummary: sessionCfgSummary,
+    );
+  }
+
+  final providerNames = config.providers.map((p) => p.name).join('+');
+  final providerSummary = hasXnnpack
+      ? '$providerNames (untuned)'
+      : providerNames;
+  final threadSummary = hasXnnpack
+      ? 'intraOp=$targetThreads${config.threadsOverride != null ? ' (override)' : ''}, interOp=1; '
+            'providerOptions=none; sessionConfig=none'
+      : 'intraOp=$targetThreads${config.threadsOverride != null ? ' (override)' : ''}, interOp=1';
+
+  return ResolvedKokoroSessionConfig(
+    providers: config.providers,
+    ortIntraOpThreads: targetThreads,
+    ortInterOpThreads: 1,
+    xnnpackTunedActive: false,
+    providerOptions: null,
+    sessionConfigEntries: null,
+    effectiveProviderSummary: providerSummary,
+    effectiveThreadSummary: threadSummary,
+    providerOptionsSummary: 'none',
+    sessionConfigSummary: 'none',
+  );
 }
 
 /// Builds an ONNX Runtime provider fallback chain for a selected primary EP.
@@ -636,6 +773,9 @@ class BenchmarkEnvironmentInfo {
     required this.runsPerSentence,
     required this.kokoroModelSummary,
     required this.piperModelSummary,
+    this.xnnpackTuned = false,
+    this.kokoroProviderOptionsSummary = 'none',
+    this.kokoroSessionConfigSummary = 'none',
   });
 
   final String timestampUtc;
@@ -653,6 +793,9 @@ class BenchmarkEnvironmentInfo {
   final int runsPerSentence;
   final String kokoroModelSummary;
   final String piperModelSummary;
+  final bool xnnpackTuned;
+  final String kokoroProviderOptionsSummary;
+  final String kokoroSessionConfigSummary;
 }
 
 /// Top-level result of a benchmark run.
@@ -700,7 +843,9 @@ String formatBenchmarkMarkdownReport({
     )
     ..writeln(
       '- **Requested Kokoro Config**: providers=`${environment.requestedProviders}`, '
-      'threads=`${environment.threadsOverride != null ? 'intraOp=${environment.threadsOverride} (override), interOp=1' : 'intraOp=${environment.defaultThreadConfig.intraOpNumThreads}, interOp=${environment.defaultThreadConfig.interOpNumThreads} (auto)'}`, '
+      'threads=`${environment.xnnpackTuned ? 'ORT intraOp=1, interOp=1 (xnnpackTuned=true)' : (environment.threadsOverride != null ? 'intraOp=${environment.threadsOverride} (override), interOp=1' : 'intraOp=${environment.defaultThreadConfig.intraOpNumThreads}, interOp=${environment.defaultThreadConfig.interOpNumThreads} (auto)')}`, '
+      'providerOptions=`${environment.kokoroProviderOptionsSummary}`, '
+      'sessionConfigEntries=`${environment.kokoroSessionConfigSummary}`, '
       'runs/sentence=`${environment.runsPerSentence}`',
     )
     ..writeln('- **Kokoro Model**: ${environment.kokoroModelSummary}')
@@ -965,6 +1110,11 @@ Future<void> _benchmarkIsolateEntry(_BenchIsolateArgs args) async {
       onProgress: (msg) => progress(msg, 0.18),
     );
 
+    final resolvedKokoro = resolveKokoroSessionConfig(
+      config: config,
+      defaultThreads: defaultThreads,
+    );
+
     final envInfo = BenchmarkEnvironmentInfo(
       timestampUtc: DateTime.now().toUtc().toIso8601String(),
       buildMode: kReleaseMode
@@ -977,12 +1127,15 @@ Future<void> _benchmarkIsolateEntry(_BenchIsolateArgs args) async {
       availableOrtProviders: availableProviders,
       ortPlatformVersion: ortPlatformVersion,
       detectedOrtBinary: detectedOrtBinary,
-      requestedProviders: config.providers.map((p) => p.name).join(', '),
+      requestedProviders: resolvedKokoro.providers.map((p) => p.name).join(', '),
       defaultThreadConfig: defaultThreads,
       threadsOverride: config.threadsOverride,
       runsPerSentence: config.runsPerSentence,
       kokoroModelSummary: kokoroModel.summary,
       piperModelSummary: piperModel.summary,
+      xnnpackTuned: resolvedKokoro.xnnpackTunedActive,
+      kokoroProviderOptionsSummary: resolvedKokoro.providerOptionsSummary,
+      kokoroSessionConfigSummary: resolvedKokoro.sessionConfigSummary,
     );
 
     final results = <EngineBenchmarkResult>[];
@@ -1266,11 +1419,12 @@ Future<EngineBenchmarkResult> _runKokoroBenchmark({
   required RootIsolateToken? rootIsolateToken,
   required void Function(String status, double fraction) onProgress,
 }) async {
-  final effectiveIntra =
-      config.threadsOverride ?? defaultThreads.intraOpNumThreads;
-  final providerSummary = config.providers.map((p) => p.name).join('+');
-  final threadSummary =
-      'intraOp=$effectiveIntra${config.threadsOverride != null ? ' (override)' : ''}, interOp=1';
+  final resolved = resolveKokoroSessionConfig(
+    config: config,
+    defaultThreads: defaultThreads,
+  );
+  final providerSummary = resolved.effectiveProviderSummary;
+  final threadSummary = resolved.effectiveThreadSummary;
 
   if (discovered.voice == null) {
     onProgress('Skipping Kokoro (${discovered.missingReason})', 1.0);
@@ -1285,9 +1439,11 @@ Future<EngineBenchmarkResult> _runKokoroBenchmark({
 
   Float32List? lastRawSamples;
   final bridge = KokoroEngineBridge(
-    intraOpThreadsOverride: effectiveIntra,
-    interOpThreadsOverride: 1,
-    providersOverride: config.providers,
+    intraOpThreadsOverride: resolved.ortIntraOpThreads,
+    interOpThreadsOverride: resolved.ortInterOpThreads,
+    providersOverride: resolved.providers,
+    providerOptionsOverride: resolved.providerOptions,
+    sessionConfigEntriesOverride: resolved.sessionConfigEntries,
     enablePiperFallback: false,
     onRawSamples: (samples) => lastRawSamples = samples,
   );
