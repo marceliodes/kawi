@@ -39,6 +39,8 @@ class OnnxThreadConfig {
 ///
 /// Reserves CPU cores for Flutter's UI, raster, audio playback, and OS threads
 /// so scrolling and rendering stay at 60fps during background neural synthesis.
+/// Because desktop ONNX Runtime runs on a dedicated native worker thread,
+/// 4-core desktops use `2` intra-op threads (leaving 2 cores for UI/audio).
 /// On Android big.LITTLE SoCs with `> 4` cores, caps intra-op threads to `2`
 /// so inference stays on performance cores instead of stalling on efficiency cores.
 OnnxThreadConfig computeOnnxThreadConfig({
@@ -49,8 +51,10 @@ OnnxThreadConfig computeOnnxThreadConfig({
   final effectiveIsAndroid = isAndroid ?? (!kIsWeb && Platform.isAndroid);
 
   final int intraOp;
-  if (cores <= 4) {
+  if (cores <= 3) {
     intraOp = 1;
+  } else if (cores == 4) {
+    intraOp = effectiveIsAndroid ? 1 : 2;
   } else if (effectiveIsAndroid) {
     intraOp = 2;
   } else if (cores <= 8) {

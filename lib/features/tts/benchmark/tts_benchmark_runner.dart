@@ -96,8 +96,8 @@ class TtsBenchmarkConfig {
     required this.kokoroModelPathOverride,
     required this.piperModelPathOverride,
     this.xnnpackTuned = true,
-    this.piperGraphOptLevel = PiperGraphOptimizationLevel.disableAll,
-    this.piperThreadMode = PiperThreadMode.ortDefault,
+    this.piperGraphOptLevel = PiperGraphOptimizationLevel.extended,
+    this.piperThreadMode = PiperThreadMode.autoProfiled,
     this.piperThreadsOverride,
   });
 
@@ -122,7 +122,7 @@ class TtsBenchmarkConfig {
     );
     const piperOptRaw = String.fromEnvironment(
       'BENCH_PIPER_OPT_LEVEL',
-      defaultValue: 'disable_all',
+      defaultValue: 'extended',
     );
     const piperThreadsRaw = String.fromEnvironment('BENCH_PIPER_THREADS');
 
@@ -360,24 +360,27 @@ class ResolvedPiperSessionConfig {
 
 /// Parses `BENCH_PIPER_OPT_LEVEL` values into [PiperGraphOptimizationLevel].
 ///
-/// Defaults to [PiperGraphOptimizationLevel.disableAll] (`ORT_DISABLE_ALL`) to
-/// match the Phase 0 baseline when omitted or unrecognized.
+/// Defaults to [PiperGraphOptimizationLevel.extended] (`ORT_ENABLE_EXTENDED`)
+/// to match the production Piper default when omitted or unrecognized.
 PiperGraphOptimizationLevel parsePiperOptLevel(String raw) {
   final normalized = raw.trim().toLowerCase().replaceAll('-', '_');
   return switch (normalized) {
+    'disable_all' || 'ort_disable_all' || 'disable' || '0' =>
+      PiperGraphOptimizationLevel.disableAll,
     'basic' || 'enable_basic' || 'ort_enable_basic' || '1' =>
       PiperGraphOptimizationLevel.basic,
-    'extended' || 'enable_extended' || 'ort_enable_extended' || '2' =>
-      PiperGraphOptimizationLevel.extended,
     'all' || 'enable_all' || 'ort_enable_all' || '99' =>
       PiperGraphOptimizationLevel.all,
-    'disable_all' || 'ort_disable_all' || 'disable' || '0' || _ =>
-      PiperGraphOptimizationLevel.disableAll,
+    'extended' || 'enable_extended' || 'ort_enable_extended' || '2' || _ =>
+      PiperGraphOptimizationLevel.extended,
   };
 }
 
 /// Parses `BENCH_PIPER_THREADS` (with fallback to `BENCH_THREADS`) into a
 /// [PiperThreadMode] and optional explicit thread count.
+///
+/// Defaults to [PiperThreadMode.autoProfiled] (`computeOnnxThreadConfig()`)
+/// when neither `BENCH_PIPER_THREADS` nor `BENCH_THREADS` is set.
 ({PiperThreadMode mode, int? explicitThreads}) parsePiperThreadSelection({
   required String piperThreadsRaw,
   required int? globalThreadsOverride,
@@ -403,7 +406,7 @@ PiperGraphOptimizationLevel parsePiperOptLevel(String raw) {
       explicitThreads: globalThreadsOverride,
     );
   }
-  return (mode: PiperThreadMode.ortDefault, explicitThreads: null);
+  return (mode: PiperThreadMode.autoProfiled, explicitThreads: null);
 }
 
 /// Resolves the effective ONNX Runtime session options for a Piper benchmark.
@@ -928,8 +931,8 @@ class BenchmarkEnvironmentInfo {
     this.xnnpackTuned = false,
     this.kokoroProviderOptionsSummary = 'none',
     this.kokoroSessionConfigSummary = 'none',
-    this.piperGraphOptSummary = 'ORT_DISABLE_ALL',
-    this.piperThreadSummary = 'ORT default threads',
+    this.piperGraphOptSummary = 'ORT_ENABLE_EXTENDED',
+    this.piperThreadSummary = 'auto',
   });
 
   final String timestampUtc;

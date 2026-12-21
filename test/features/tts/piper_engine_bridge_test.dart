@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kawi/features/tts/models/tts_models.dart';
+import 'package:kawi/features/tts/services/onnx_thread_profiler.dart';
 import 'package:kawi/features/tts/services/tts_engine_bridge.dart';
 import 'package:piper_tts/piper_tts.dart';
 
@@ -78,9 +79,47 @@ void main() {
       expect(PiperGraphOptimizationLevel.all.ortName, 'ORT_ENABLE_ALL');
     });
 
-    test('default PiperEngineBridge preserves production baseline session options', () {
+    test('default PiperEngineBridge uses computeOnnxThreadConfig and ORT_ENABLE_EXTENDED', () {
       final bridge = PiperEngineBridge();
-      final opts = bridge.buildSessionOptionsForTesting();
+      const fakeThreadConfig = OnnxThreadConfig(
+        intraOpNumThreads: 2,
+        interOpNumThreads: 1,
+        totalProcessors: 4,
+      );
+      final opts = bridge.buildSessionOptionsForTesting(
+        threadConfig: fakeThreadConfig,
+      );
+      expect(opts.intraOpNumThreads, 2);
+      expect(opts.interOpNumThreads, 1);
+      expect(
+        opts.graphOptimizationLevel,
+        PiperGraphOptimizationLevel.extended,
+      );
+
+      final liveConfig = computeOnnxThreadConfig();
+      final liveOpts = bridge.buildSessionOptionsForTesting();
+      expect(liveOpts.intraOpNumThreads, liveConfig.intraOpNumThreads);
+      expect(liveOpts.interOpNumThreads, liveConfig.interOpNumThreads);
+      expect(
+        liveOpts.graphOptimizationLevel,
+        PiperGraphOptimizationLevel.extended,
+      );
+    });
+
+    test('PiperEngineBridge preserves explicit 0 overrides for ORT default threading', () {
+      final bridge = PiperEngineBridge(
+        intraOpThreadsOverride: 0,
+        interOpThreadsOverride: 0,
+        graphOptimizationLevelOverride: PiperGraphOptimizationLevel.disableAll,
+      );
+      const fakeThreadConfig = OnnxThreadConfig(
+        intraOpNumThreads: 5,
+        interOpNumThreads: 1,
+        totalProcessors: 8,
+      );
+      final opts = bridge.buildSessionOptionsForTesting(
+        threadConfig: fakeThreadConfig,
+      );
       expect(opts.intraOpNumThreads, 0);
       expect(opts.interOpNumThreads, 0);
       expect(
@@ -91,12 +130,12 @@ void main() {
 
     test('PiperEngineBridge forwards explicit thread and graph optimization overrides', () {
       final bridge = PiperEngineBridge(
-        intraOpThreadsOverride: 2,
+        intraOpThreadsOverride: 4,
         interOpThreadsOverride: 1,
         graphOptimizationLevelOverride: PiperGraphOptimizationLevel.all,
       );
       final opts = bridge.buildSessionOptionsForTesting();
-      expect(opts.intraOpNumThreads, 2);
+      expect(opts.intraOpNumThreads, 4);
       expect(opts.interOpNumThreads, 1);
       expect(opts.graphOptimizationLevel, PiperGraphOptimizationLevel.all);
     });

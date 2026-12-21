@@ -832,12 +832,17 @@ class PiperEngineBridge implements TtsEngineBridge {
 
   /// Resolves the effective [PiperSessionOptions] passed to [Piper.initModel].
   ///
-  /// Production defaults remain `intraOpNumThreads = 0`, `interOpNumThreads = 0`,
-  /// and [PiperGraphOptimizationLevel.disableAll] unless overrides are supplied.
+  /// Defaults to [computeOnnxThreadConfig] for intra/inter-op threads and
+  /// [PiperGraphOptimizationLevel.extended] (`ORT_ENABLE_EXTENDED`). Explicit
+  /// `0` overrides are preserved so benchmark A/B runs can request ORT's
+  /// built-in default thread counts (`0, 0`).
   @visibleForTesting
-  PiperSessionOptions buildSessionOptionsForTesting() {
-    final intraOp = intraOpThreadsOverride ?? 0;
-    final interOp = interOpThreadsOverride ?? 0;
+  PiperSessionOptions buildSessionOptionsForTesting({
+    OnnxThreadConfig? threadConfig,
+  }) {
+    final config = threadConfig ?? computeOnnxThreadConfig();
+    final intraOp = intraOpThreadsOverride ?? config.intraOpNumThreads;
+    final interOp = interOpThreadsOverride ?? config.interOpNumThreads;
     if (intraOp < 0) {
       throw ArgumentError.value(
         intraOp,
@@ -857,7 +862,7 @@ class PiperEngineBridge implements TtsEngineBridge {
       interOpNumThreads: interOp,
       graphOptimizationLevel:
           graphOptimizationLevelOverride ??
-          PiperGraphOptimizationLevel.disableAll,
+          PiperGraphOptimizationLevel.extended,
     );
   }
 

@@ -461,7 +461,7 @@ void main() {
         tunedReport,
         contains(
           'Requested Piper Config**: provider=`CPU (Piper FFI)`, '
-          'threads=`ORT default threads`, graphOpt=`ORT_DISABLE_ALL`',
+          'threads=`auto`, graphOpt=`ORT_ENABLE_EXTENDED`',
         ),
       );
     });
@@ -489,20 +489,20 @@ void main() {
         parsePiperOptLevel('ORT_ENABLE_ALL'),
         PiperGraphOptimizationLevel.all,
       );
-      expect(parsePiperOptLevel(''), PiperGraphOptimizationLevel.disableAll);
+      expect(parsePiperOptLevel(''), PiperGraphOptimizationLevel.extended);
       expect(
         parsePiperOptLevel('unknown'),
-        PiperGraphOptimizationLevel.disableAll,
+        PiperGraphOptimizationLevel.extended,
       );
     });
 
     test('parsePiperThreadSelection honors BENCH_PIPER_THREADS and BENCH_THREADS fallback', () {
-      final baseline = parsePiperThreadSelection(
+      final defaultSelection = parsePiperThreadSelection(
         piperThreadsRaw: '',
         globalThreadsOverride: null,
       );
-      expect(baseline.mode, PiperThreadMode.ortDefault);
-      expect(baseline.explicitThreads, isNull);
+      expect(defaultSelection.mode, PiperThreadMode.autoProfiled);
+      expect(defaultSelection.explicitThreads, isNull);
 
       final globalFallback = parsePiperThreadSelection(
         piperThreadsRaw: '',
@@ -533,7 +533,7 @@ void main() {
       expect(explicitCount.explicitThreads, 4);
     });
 
-    test('resolvePiperSessionConfig resolves baseline, graph-opt, auto, and explicit modes', () {
+    test('resolvePiperSessionConfig resolves production default, baseline, graph-opt, and explicit modes', () {
       const baseCfg = TtsBenchmarkConfig(
         engines: [TtsEngineType.piper],
         providers: [OrtProvider.CPU],
@@ -546,8 +546,27 @@ void main() {
         piperModelPathOverride: null,
       );
 
-      final baseline = resolvePiperSessionConfig(
+      final productionDefault = resolvePiperSessionConfig(
         config: baseCfg,
+        defaultThreads: defaultThreads,
+      );
+      expect(productionDefault.intraOpThreads, 2);
+      expect(productionDefault.interOpThreads, 1);
+      expect(
+        productionDefault.graphOptimizationLevel,
+        PiperGraphOptimizationLevel.extended,
+      );
+      expect(productionDefault.effectiveProviderSummary, 'CPU (Piper FFI)');
+      expect(
+        productionDefault.effectiveThreadSummary,
+        'intraOp=2 (auto), interOp=1, ORT_ENABLE_EXTENDED',
+      );
+
+      final baseline = resolvePiperSessionConfig(
+        config: baseCfg.copyWith(
+          piperGraphOptLevel: PiperGraphOptimizationLevel.disableAll,
+          piperThreadMode: PiperThreadMode.ortDefault,
+        ),
         defaultThreads: defaultThreads,
       );
       expect(baseline.intraOpThreads, 0);
@@ -556,7 +575,6 @@ void main() {
         baseline.graphOptimizationLevel,
         PiperGraphOptimizationLevel.disableAll,
       );
-      expect(baseline.effectiveProviderSummary, 'CPU (Piper FFI)');
       expect(
         baseline.effectiveThreadSummary,
         'ORT default threads, ORT_DISABLE_ALL',
@@ -565,6 +583,7 @@ void main() {
       final graphOptOnly = resolvePiperSessionConfig(
         config: baseCfg.copyWith(
           piperGraphOptLevel: PiperGraphOptimizationLevel.all,
+          piperThreadMode: PiperThreadMode.ortDefault,
         ),
         defaultThreads: defaultThreads,
       );
@@ -573,20 +592,6 @@ void main() {
       expect(
         graphOptOnly.effectiveThreadSummary,
         'ORT default threads, ORT_ENABLE_ALL',
-      );
-
-      final autoThreads = resolvePiperSessionConfig(
-        config: baseCfg.copyWith(
-          piperGraphOptLevel: PiperGraphOptimizationLevel.all,
-          piperThreadMode: PiperThreadMode.autoProfiled,
-        ),
-        defaultThreads: defaultThreads,
-      );
-      expect(autoThreads.intraOpThreads, 2);
-      expect(autoThreads.interOpThreads, 1);
-      expect(
-        autoThreads.effectiveThreadSummary,
-        'intraOp=2 (auto), interOp=1, ORT_ENABLE_ALL',
       );
 
       final explicitThreads = resolvePiperSessionConfig(

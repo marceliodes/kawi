@@ -3,8 +3,8 @@ import 'package:kawi/features/tts/services/onnx_thread_profiler.dart';
 
 void main() {
   group('computeOnnxThreadConfig', () {
-    test('reserves cores on <= 4 core CPUs (intraOp: 1, interOp: 1)', () {
-      for (final cores in [1, 2, 3, 4]) {
+    test('reserves cores on <= 3 core CPUs (intraOp: 1, interOp: 1)', () {
+      for (final cores in [1, 2, 3]) {
         expect(
           computeOnnxThreadConfig(processorCount: cores, isAndroid: false),
           OnnxThreadConfig(
@@ -22,6 +22,25 @@ void main() {
           ),
         );
       }
+    });
+
+    test('uses intraOp: 2 on 4-core desktops and intraOp: 1 on 4-core Android', () {
+      expect(
+        computeOnnxThreadConfig(processorCount: 4, isAndroid: false),
+        const OnnxThreadConfig(
+          intraOpNumThreads: 2,
+          interOpNumThreads: 1,
+          totalProcessors: 4,
+        ),
+      );
+      expect(
+        computeOnnxThreadConfig(processorCount: 4, isAndroid: true),
+        const OnnxThreadConfig(
+          intraOpNumThreads: 1,
+          interOpNumThreads: 1,
+          totalProcessors: 4,
+        ),
+      );
     });
 
     test('caps intraOp threads at 2 on > 4 core Android big.LITTLE devices', () {
