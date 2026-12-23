@@ -349,9 +349,10 @@ void main() {
       expect(parseKokoroMemPattern('disabled'), isFalse);
       expect(parseKokoroMemPattern('unrecognized'), isNull);
 
-      expect(formatKokoroMemPatternSummary(null), 'default (ON)');
-      expect(formatKokoroMemPatternSummary(true), 'ON');
-      expect(formatKokoroMemPatternSummary(false), 'OFF');
+      expect(formatKokoroMemPatternSummary(null, isAndroid: false), 'default (ON)');
+      expect(formatKokoroMemPatternSummary(null, isAndroid: true), 'default (OFF)');
+      expect(formatKokoroMemPatternSummary(true, isAndroid: false), 'ON');
+      expect(formatKokoroMemPatternSummary(false, isAndroid: true), 'OFF');
 
       const defaultThreads = OnnxThreadConfig(
         intraOpNumThreads: 2,
@@ -375,20 +376,40 @@ void main() {
       final clearedCfg = offCfg.copyWith(clearKokoroMemPattern: true);
       expect(clearedCfg.kokoroMemPattern, isNull);
 
-      // Default null keeps effectiveThreadSummary identical to baseline.
-      final defaultResolved = resolveKokoroSessionConfig(
+      // Default null keeps desktop effectiveThreadSummary identical to baseline.
+      final desktopDefaultResolved = resolveKokoroSessionConfig(
         config: base,
         defaultThreads: defaultThreads,
+        isAndroid: false,
       );
-      expect(defaultResolved.enableMemPattern, isNull);
-      expect(defaultResolved.effectiveThreadSummary, 'intraOp=2, interOp=1');
+      expect(desktopDefaultResolved.enableMemPattern, isNull);
+      expect(desktopDefaultResolved.memPatternSummary, isNull);
+      expect(
+        desktopDefaultResolved.effectiveThreadSummary,
+        'intraOp=2, interOp=1',
+      );
+
+      // Default null reports OFF (auto) on Android while passing null to KokoroEngineBridge.
+      final androidDefaultResolved = resolveKokoroSessionConfig(
+        config: base,
+        defaultThreads: defaultThreads,
+        isAndroid: true,
+      );
+      expect(androidDefaultResolved.enableMemPattern, isNull);
+      expect(androidDefaultResolved.memPatternSummary, 'OFF (auto)');
+      expect(
+        androidDefaultResolved.effectiveThreadSummary,
+        'intraOp=2, interOp=1; memPattern=OFF (auto)',
+      );
 
       // Explicit false appends memPattern=OFF across CPU, WebGPU, and tuned XNNPACK.
       final cpuOff = resolveKokoroSessionConfig(
         config: offCfg,
         defaultThreads: defaultThreads,
+        isAndroid: false,
       );
       expect(cpuOff.enableMemPattern, isFalse);
+      expect(cpuOff.memPatternSummary, 'OFF');
       expect(
         cpuOff.effectiveThreadSummary,
         'intraOp=2, interOp=1; memPattern=OFF',
@@ -397,6 +418,7 @@ void main() {
       final webGpuOff = resolveKokoroSessionConfig(
         config: offCfg.copyWith(providers: const [OrtProvider.WEBGPU]),
         defaultThreads: defaultThreads,
+        isAndroid: false,
       );
       expect(webGpuOff.enableMemPattern, isFalse);
       expect(
@@ -410,16 +432,19 @@ void main() {
           xnnpackTuned: true,
         ),
         defaultThreads: defaultThreads,
+        isAndroid: true,
       );
       expect(xnnOff.enableMemPattern, isFalse);
       expect(xnnOff.effectiveThreadSummary, endsWith('; memPattern=OFF'));
 
-      // Explicit true appends memPattern=ON.
+      // Explicit true appends memPattern=ON on both desktop and Android.
       final cpuOn = resolveKokoroSessionConfig(
         config: base.copyWith(kokoroMemPattern: true),
         defaultThreads: defaultThreads,
+        isAndroid: true,
       );
       expect(cpuOn.enableMemPattern, isTrue);
+      expect(cpuOn.memPatternSummary, 'ON');
       expect(
         cpuOn.effectiveThreadSummary,
         'intraOp=2, interOp=1; memPattern=ON',
@@ -442,6 +467,7 @@ void main() {
         kokoroModelSummary: '`model_quantized.onnx` (88.1 MB)',
         piperModelSummary: 'not installed',
         kokoroMemPattern: cpuOff.enableMemPattern,
+        kokoroMemPatternSummary: cpuOff.memPatternSummary,
       );
       final reportOff = formatBenchmarkMarkdownReport(
         environment: envOff,
@@ -461,6 +487,47 @@ void main() {
       expect(
         reportOff,
         contains('| Kokoro | CPU; intraOp=2, interOp=1; memPattern=OFF |'),
+      );
+
+      final envAndroidAuto = BenchmarkEnvironmentInfo(
+        timestampUtc: '2026-12-24T00:00:00.000Z',
+        buildMode: 'profile',
+        operatingSystem: 'android',
+        operatingSystemVersion: 'Android 14',
+        architecture: 'android_arm64',
+        cpuCores: 8,
+        availableOrtProviders: const ['CPU'],
+        ortPlatformVersion: 'Android 14',
+        detectedOrtBinary: null,
+        requestedProviders: 'CPU',
+        defaultThreadConfig: defaultThreads,
+        threadsOverride: null,
+        runsPerSentence: 3,
+        kokoroModelSummary: '`model_quantized.onnx` (88.1 MB)',
+        piperModelSummary: 'not installed',
+        kokoroMemPattern: androidDefaultResolved.enableMemPattern,
+        kokoroMemPatternSummary: androidDefaultResolved.memPatternSummary,
+      );
+      final reportAndroidAuto = formatBenchmarkMarkdownReport(
+        environment: envAndroidAuto,
+        results: [
+          EngineBenchmarkResult(
+            engineName: 'Kokoro',
+            status: EngineBenchmarkStatus.passed,
+            effectiveProviderSummary:
+                androidDefaultResolved.effectiveProviderSummary,
+            effectiveThreadSummary:
+                androidDefaultResolved.effectiveThreadSummary,
+            coldInitMs: 1510.2,
+            firstInferenceMs: 4105.6,
+            firstInferenceSanityPassed: true,
+          ),
+        ],
+      );
+      expect(reportAndroidAuto, contains('memPattern=`OFF (auto)`'));
+      expect(
+        reportAndroidAuto,
+        contains('| Kokoro | CPU; intraOp=2, interOp=1; memPattern=OFF (auto) |'),
       );
 
       const envDefault = BenchmarkEnvironmentInfo(

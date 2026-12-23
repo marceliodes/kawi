@@ -283,18 +283,49 @@ void main() {
         totalProcessors: 8,
       );
 
-      // Default bridge preserves production CPU defaults untouched.
+      // Default bridge preserves desktop CPU defaults (enableMemPattern omitted)
+      // and defaults to enableMemPattern: false on Android.
       final defaultBridge = KokoroEngineBridge();
-      final defaultOptions = defaultBridge.buildSessionOptionsForTesting(
+      final desktopDefaultOptions = defaultBridge.buildSessionOptionsForTesting(
         threadConfig: threadCfg,
+        isAndroid: false,
       );
-      expect(defaultOptions.intraOpNumThreads, 2);
-      expect(defaultOptions.interOpNumThreads, 1);
-      expect(defaultOptions.useArena, isFalse);
-      expect(defaultOptions.enableMemPattern, isNull);
-      expect(defaultOptions.toMap().containsKey('enableMemPattern'), isFalse);
-      expect(defaultOptions.providerOptions, isNull);
-      expect(defaultOptions.sessionConfigEntries, isNull);
+      expect(desktopDefaultOptions.intraOpNumThreads, 2);
+      expect(desktopDefaultOptions.interOpNumThreads, 1);
+      expect(desktopDefaultOptions.useArena, isFalse);
+      expect(desktopDefaultOptions.enableMemPattern, isNull);
+      expect(
+        desktopDefaultOptions.toMap().containsKey('enableMemPattern'),
+        isFalse,
+      );
+      expect(desktopDefaultOptions.providerOptions, isNull);
+      expect(desktopDefaultOptions.sessionConfigEntries, isNull);
+
+      final androidDefaultOptions = defaultBridge.buildSessionOptionsForTesting(
+        threadConfig: threadCfg,
+        isAndroid: true,
+      );
+      expect(androidDefaultOptions.enableMemPattern, isFalse);
+      expect(androidDefaultOptions.toMap()['enableMemPattern'], isFalse);
+
+      // Explicit overrides win over platform defaults on both Android and desktop.
+      final androidOverrideOn = KokoroEngineBridge(
+        enableMemPatternOverride: true,
+      ).buildSessionOptionsForTesting(
+        threadConfig: threadCfg,
+        isAndroid: true,
+      );
+      expect(androidOverrideOn.enableMemPattern, isTrue);
+      expect(androidOverrideOn.toMap()['enableMemPattern'], isTrue);
+
+      final desktopOverrideOff = KokoroEngineBridge(
+        enableMemPatternOverride: false,
+      ).buildSessionOptionsForTesting(
+        threadConfig: threadCfg,
+        isAndroid: false,
+      );
+      expect(desktopOverrideOff.enableMemPattern, isFalse);
+      expect(desktopOverrideOff.toMap()['enableMemPattern'], isFalse);
 
       // Override bridge plumbs tuned XNNPACK options cleanly through MethodChannel.
       final tunedBridge = KokoroEngineBridge(
@@ -332,7 +363,7 @@ void main() {
         'session.intra_op.allow_spinning': '0',
       });
 
-      // Verify explicit enableMemPattern=false and true serialize over MethodChannel.
+      // Verify live MethodChannel plumbing with explicit enableMemPattern=false and true.
       for (final flag in const [false, true]) {
         capturedArgs = null;
         final memPatternBridge = KokoroEngineBridge(

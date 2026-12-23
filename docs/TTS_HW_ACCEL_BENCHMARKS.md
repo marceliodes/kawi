@@ -101,3 +101,80 @@ This document records the empirical hardware benchmarks, rejected execution prov
 ### Phase 2 Outlook
 - **ONNX Runtime `v1.32.0` Upgrade** (latest Nov 2026 release): Unify desktop and Android onto ONNX Runtime `v1.32.0` to evaluate newer INT8/FP32 CPU kernels and runtime improvements across both Kokoro and Piper.
 - **WebGPU Plugin EP `v0.6.0` Exploration** (matched to ORT `v1.32.0`; minimum ORT core `1.24.4`): Evaluate GPU-accelerated Kokoro synthesis via the ONNX Runtime WebGPU Plugin Execution Provider on supported desktop and mobile GPUs.
+
+---
+
+## Phase 2: Lockstep ONNX Runtime 1.32.0, WebGPU R&D & Android Memory Pattern Tuning
+
+Phase 2 upgraded Linux, Windows, and Android to ONNX Runtime `1.32.0` in lockstep, evaluated WebGPU execution providers on both Android and Linux, and tuned `enableMemPattern` for low-RAM Android devices. All Android Phase 2 measurements used a Poco M5 (4 GB RAM, Helio G99 / Mali-G57 MC2). All Linux measurements used Arch Linux (`linux_x64`, 4 CPU cores, AMD Radeon `0x1002:0x15dd`, Vulkan `1.4.370`).
+
+### Phase 2 Step 1: Lockstep ORT 1.32.0 & 16 KB Android ELF Alignment
+
+All 11 `arm64-v8a` `.so` libraries packaged in Android builds passed 16 KB (`0x4000`) ELF `LOAD` segment alignment checks after the ORT `1.32.0` upgrade.
+
+| Platform / Workload | Cold Init (ms) | First Infer (ms) | Short (ms / RTF) | Medium (ms / RTF) | Long (ms / RTF) | Curr / Peak RSS (MB) | Sanity |
+| :--- | ---: | ---: | :--- | :--- | :--- | ---: | :--- |
+| **Linux Kokoro CPU** (`1.32.0` vs `1.18.1`, `intraOp=2`, `interOp=1`) | 889.5 (-33.7%) | 7,459.1 (-42.3%) | 6,471.5 ms (1.162x, -51.8%) | 14,272.4 ms (1.278x, -43.2%) | 25,710.4 ms (1.218x, -48.2%) | 443.5 / 1,609.5 | PASS (10/10) |
+| **Linux Piper Isolated** (`1.32.0` vs `1.18.1`, `intraOp=2`, `interOp=1`, `ORT_ENABLE_EXTENDED`) | 768.2 (-42.9%) | 573.3 (+5.6%) | 473.1 ms (0.146x, -5.7%) | 1,194.7 ms (0.148x, -12.7%) | 2,360.7 ms (0.156x, -16.1%) | 539.7 / 700.6 | PASS (10/10) |
+| **Android Kokoro CPU** (`1.32.0` vs `1.23.0`, `intraOp=2`, `interOp=1`, `MemPattern ON`, warm run) | 1,191.0 | 4,163.8 | 4,953.2 ms (0.870x) | 9,659.0 ms (0.863x) | 20,089.7 ms (0.948x) | 624.8 / 900.1 | PASS (10/10) |
+| **Android Piper** (`1.32.0`, `intraOp=2`, `interOp=1`, `ORT_ENABLE_EXTENDED`, same-process after Kokoro) | 1,136.7 | 797.6 | 907.4 ms (0.284x) | 1,576.1 ms (0.201x) | 2,677.4 ms (0.181x) | 491.6 / 900.1 | PASS (10/10) |
+
+**Notes**:
+- Upgrading from ORT `1.18.1` to `1.32.0` cut Linux Kokoro CPU latency by 43.2% to 51.8% across Short, Medium, and Long sentences, and cut Linux Piper latency by 5.7% to 16.1% with Cold Init down 42.9%.
+- Android Kokoro CPU moved to sub-realtime (`0.863x` to `0.948x` RTF) on the Poco M5 warm run, though `MemPattern ON` raised Peak RSS to `900.1 MB`.
+- The Android Piper Peak RSS reading (`900.1 MB`) carried over from Kokoro in the same process because `ProcessInfo.maxRss` is monotonic.
+
+### Phase 2 Step 2: WebGPU R&D (INT8 `model_quantized.onnx`)
+
+| Platform / Configuration | Cold Init (ms) | First Infer (ms) | Short (ms / RTF) | Medium (ms / RTF) | Long (ms / RTF) | Curr / Peak RSS (MB) | Verdict |
+| :--- | ---: | ---: | :--- | :--- | :--- | ---: | :--- |
+| **Android `WebGPU+CPU`** (Poco M5, Helio G99 / Mali-G57 MC2) | Init OK | Force-killed | - | - | - | - | **[NO-GO]** |
+| **Linux `WebGPU+CPU` Default** (Plugin EP `v0.6.0`, AMD Radeon `0x1002:0x15dd`) | 1,133.5 | 10,748.2 | 10,223.6 ms (1.788x) | 18,033.3 ms (1.608x) | 29,839.4 ms (1.406x) | 410.6 / 597.9 | **[NO-GO]** |
+| **Linux `WebGPU+CPU` Tuned** (`preferredLayout=NHWC`, `validationMode=disabled`) | 1,173.4 | 9,682.4 | 8,862.0 ms (1.550x) | 16,679.3 ms (1.487x) | 43,386.3 ms (2.045x) | 458.4 / 639.8 | **[NO-GO]** |
+
+**Rejected Paths & Root Causes**:
+- **Android `WebGPU+CPU` (`[NO-GO]`)**: Session initializes and starts inference, then gets force-killed mid-task 3/3 times due to OS-level OOM and upstream ORT Arm Mali Vulkan instability (`microsoft/onnxruntime#34104`).
+- **Linux `WebGPU+CPU` Default (`[NO-GO]`)**: Passed `PASS (10/10)` and cut Peak RSS by 63% (`597.9 MB` vs `1,609.5 MB` on CPU), but ran slower than ORT `1.32.0` CPU due to INT8 dequantize and CPU fallback partitioning.
+- **Linux `WebGPU+CPU` Tuned (`[NO-GO]`)**: Passed `PASS (10/10)` and improved Short and Medium relative to default WebGPU, but regressed Long to `2.045x` RTF (`43,386.3 ms`).
+
+### Phase 2 Step 3: `enableMemPattern` A/B & Linux FP16 / Q4F16 Precision Experiment
+
+#### Linux `enableMemPattern` & Precision Matrix
+
+| Configuration | Cold Init (ms) | First Infer (ms) | Short (ms / RTF) | Medium (ms / RTF) | Long (ms / RTF) | Curr / Peak RSS (MB) | Sanity / Verdict |
+| :--- | ---: | ---: | :--- | :--- | :--- | ---: | :--- |
+| **Linux Kokoro CPU** (`model_quantized.onnx`, `memPattern=OFF`) | 867.5 | 7,100.5 | 7,081.0 ms (1.272x) | 14,406.9 ms (1.290x) | 28,386.4 ms (1.344x) | 364.6 / 1,627.5 | PASS (10/10), keep desktop default ON |
+| **Linux `WebGPU+CPU`** (`model_fp16.onnx`, 155.7 MiB) | 1,421.3 | 7,245.2 | 6,879.2 ms (0.000x) | 14,144.4 ms (0.000x) | 26,928.5 ms (0.000x) | 439.0 / 443.7 | FAIL (0/10) **[NO-GO]** |
+| **Linux `WebGPU+CPU`** (`model_q4f16.onnx`, 147.2 MiB) | 1,519.6 | 6,831.3 | 6,702.2 ms (0.000x) | 15,220.0 ms (0.000x) | 28,102.2 ms (0.000x) | 427.3 / 426.7 | FAIL (0/10) **[NO-GO]** |
+| **Diagnostic Linux CPU** (`model_fp16.onnx`, `MemPattern ON`) | 1,304.0 | 7,382.2 | 7,177.5 ms (1.250x) | 13,705.4 ms (1.214x) | 25,101.8 ms (0.000x) | 674.6 / 1,037.6 | FAIL (7/10) **[NO-GO]** |
+
+**Linux Findings**:
+- On Linux desktop (`glibc`), disabling `enableMemPattern` gave no Peak RSS reduction (`1,627.5 MB` vs `1,609.5 MB` baseline) and cost approximately 6% to 10% RTF. Desktop therefore keeps ORT's default (`null` / `ON`).
+- On Linux `WebGPU+CPU`, both `model_fp16.onnx` (155.7 MiB) and `model_q4f16.onnx` (147.2 MiB) failed `0/10` sanity checks, outputting `65,529` `NaN`/`Inf` samples on every trial at CPU-equivalent wall times (`6.7-6.9 s` Short, `14.1-15.2 s` Medium, `26.9-28.1 s` Long) and `426.7-443.7 MB` Peak RSS.
+- The diagnostic Linux CPU run on `model_fp16.onnx` passed Short (`1.250x`) and Medium (`1.214x`), then overflowed the FP16 dynamic range on Long (`518,800` `NaN`/`Inf` samples, `FAIL 7/10`, `1,037.6 MB` Peak RSS).
+
+#### Android Kokoro CPU `enableMemPattern` A/B (Poco M5, Cool Run, Back-to-Back)
+
+| Configuration | Cold Init (ms) | First Infer (ms) | Short (ms / RTF) | Medium (ms / RTF) | Long (ms / RTF) | Curr / Peak RSS (MB) | Sanity / Verdict |
+| :--- | ---: | ---: | :--- | :--- | :--- | ---: | :--- |
+| **`memPattern=OFF`** | **1,510.2** | **4,105.6** | **4,067.0 ms (0.715x)** | **7,672.4 ms (0.686x)** | **14,936.2 ms (0.705x)** | **218.7 / 779.5** | **PASS (10/10) [NEW ANDROID DEFAULT]** |
+| `memPattern=ON` (same-process re-run) | 1,160.2 | 4,015.2 | 4,028.5 ms (0.708x) | 7,685.6 ms (0.687x) | 14,081.0 ms (0.664x) | 224.8 / 895.0 | PASS (10/10) |
+
+**Key Android Finding**:
+- `memPattern=OFF` cuts Android Peak RSS by **115.5 MB** (`-12.9%`, from `895.0 MB` down to `779.5 MB`, back near ORT `1.23.0`'s `760.0 MB`) while running **58.8% to 60.9% faster** than ORT `1.23.0` (`0.686x-0.715x` vs `1.711x-1.771x` RTF) and cutting steady-state Curr RSS by **57.1%** (`509.3 MB` down to `218.7 MB`).
+
+---
+
+### Final Phase 2 Production Defaults
+
+| Subsystem | Desktop (Linux / Windows) | Android (`arm64`) |
+| :--- | :--- | :--- |
+| **ONNX Runtime Version** | `1.32.0` (lockstep) | `1.32.0` (lockstep, 16 KB ELF alignment across all 11 `.so` libs) |
+| **Kokoro Model** | `model_quantized.onnx` (88.1 MB, INT8) | `model_quantized.onnx` (88.1 MB, INT8) |
+| **Kokoro Execution Provider** | CPU EP | CPU EP (NNAPI, XNNPACK, and WebGPU rejected) |
+| **Kokoro Memory Arena (`useArena`)** | `false` | `false` |
+| **Kokoro Memory Pattern (`enableMemPattern`)** | `null` (ORT default `ON`) | `false` (`OFF` by default) |
+| **Threading (`computeOnnxThreadConfig()`)** | Dedicated native FIFO worker queue; `<= 3` cores: `1`; `4` cores: `2`; `5-8` cores: `cores - 3`; `> 8` cores: `(cores - 4).clamp(4, 6)`; `interOp=1` | Native async executor; `<= 4` cores: `1`; `> 4` cores: `2` (`big.LITTLE` cap); `interOp=1` |
+| **Piper Session Options** | `computeOnnxThreadConfig()`, `DisableCpuMemArena()`, `DisableMemPattern()`, `ORT_ENABLE_EXTENDED` | `computeOnnxThreadConfig()`, `DisableCpuMemArena()`, `DisableMemPattern()`, `ORT_ENABLE_EXTENDED` |
+| **WebGPU Status** | Opt-in R&D only (`ORT_ENABLE_WEBGPU_EP=OFF`, 0 bytes added to release bundles) | Opt-in R&D only (`[NO-GO]` on Mali-G57 MC2; 0 bytes added via plugin EP) |
+| **Benchmark Harness Defaults** | Aligned to production (`Auto` threads, `MemPattern` `Auto (ON)`, Piper `ORT_ENABLE_EXTENDED`); `on`, `off`, and `default` selectable for A/B testing | Aligned to production (`Auto` threads, `MemPattern` `Auto (OFF)`, Piper `ORT_ENABLE_EXTENDED`); `on`, `off`, and `default` selectable for A/B testing |

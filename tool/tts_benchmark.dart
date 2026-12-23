@@ -60,6 +60,28 @@ class _PiperThreadChoice {
   int get hashCode => Object.hash(mode, threads);
 }
 
+enum _KokoroMemPatternChoice {
+  autoDefault(null),
+  off(false),
+  on(true);
+
+  const _KokoroMemPatternChoice(this.value);
+  final bool? value;
+
+  static _KokoroMemPatternChoice fromValue(bool? value) {
+    if (value == false) return _KokoroMemPatternChoice.off;
+    if (value == true) return _KokoroMemPatternChoice.on;
+    return _KokoroMemPatternChoice.autoDefault;
+  }
+
+  String get label {
+    if (value == null) {
+      return Platform.isAndroid ? 'Auto (OFF)' : 'Auto (ON)';
+    }
+    return value! ? 'ON' : 'OFF';
+  }
+}
+
 class _TtsBenchmarkApp extends StatelessWidget {
   const _TtsBenchmarkApp();
 
@@ -195,9 +217,8 @@ class _TtsBenchmarkScreenState extends State<_TtsBenchmarkScreen> {
         ? ', webGpuOptions=${formatProviderOptionsSummary(_webGpuOptions != null && _webGpuOptions!.isNotEmpty ? {'WEBGPU': _webGpuOptions!} : null)}'
         : '';
     final memPatternNote =
-        _selectedEngine.engines.contains(TtsEngineType.kokoro) &&
-            _kokoroMemPattern != null
-        ? ', memPattern=${_kokoroMemPattern! ? 'ON' : 'OFF'}'
+        _selectedEngine.engines.contains(TtsEngineType.kokoro)
+        ? ', memPattern=${formatKokoroMemPatternSummary(_kokoroMemPattern)}'
         : '';
     final piperNote = _selectedEngine.engines.contains(TtsEngineType.piper)
         ? ', piperOpt=${_selectedPiperOptLevel.ortName}, '
@@ -397,12 +418,22 @@ class _TtsBenchmarkScreenState extends State<_TtsBenchmarkScreen> {
                           () => _webGpuOptions = v ? kTunedWebGpuOptions : null,
                         ),
                 ),
-              FilterChip(
-                label: const Text('MemPattern OFF'),
-                selected: _kokoroMemPattern == false,
-                onSelected: _isRunning
-                    ? null
-                    : (v) => setState(() => _kokoroMemPattern = v ? false : null),
+              _LabeledDropdown<_KokoroMemPatternChoice>(
+                label: 'MemPattern',
+                value: _KokoroMemPatternChoice.fromValue(_kokoroMemPattern),
+                enabled: !_isRunning,
+                items: _KokoroMemPatternChoice.values
+                    .map(
+                      (choice) => DropdownMenuItem(
+                        value: choice,
+                        child: Text(choice.label),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (v) {
+                  if (v == null) return;
+                  setState(() => _kokoroMemPattern = v.value);
+                },
               ),
             ],
             if (showPiperControls) ...[

@@ -237,12 +237,17 @@ class KokoroEngineBridge implements TtsEngineBridge {
   @visibleForTesting
   OrtSessionOptions buildSessionOptionsForTesting({
     OnnxThreadConfig? threadConfig,
+    bool? isAndroid,
   }) {
-    final config = threadConfig ?? computeOnnxThreadConfig();
+    final effectiveIsAndroid = isAndroid ?? (!kIsWeb && Platform.isAndroid);
+    final config =
+        threadConfig ?? computeOnnxThreadConfig(isAndroid: effectiveIsAndroid);
     final intraOpThreads =
         intraOpThreadsOverride ?? config.intraOpNumThreads;
     final interOpThreads =
         interOpThreadsOverride ?? config.interOpNumThreads;
+    final effectiveEnableMemPattern =
+        enableMemPatternOverride ?? (effectiveIsAndroid ? false : null);
     return OrtSessionOptions(
       intraOpNumThreads: intraOpThreads,
       interOpNumThreads: interOpThreads,
@@ -250,7 +255,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
       providerOptions: providerOptionsOverride,
       sessionConfigEntries: sessionConfigEntriesOverride,
       useArena: false,
-      enableMemPattern: enableMemPatternOverride,
+      enableMemPattern: effectiveEnableMemPattern,
     );
   }
 
