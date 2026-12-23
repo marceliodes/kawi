@@ -115,6 +115,7 @@ class _TtsBenchmarkScreenState extends State<_TtsBenchmarkScreen> {
   late bool? _kokoroMemPattern;
   late PiperGraphOptimizationLevel _selectedPiperOptLevel;
   late _PiperThreadChoice _selectedPiperThreads;
+  late bool _includeStressSoak;
   List<OrtProvider> _availableProviders = const [OrtProvider.CPU];
   bool _hasCompletedInitialRun = false;
 
@@ -146,6 +147,7 @@ class _TtsBenchmarkScreenState extends State<_TtsBenchmarkScreen> {
         _baseConfig.piperThreadsOverride ?? _baseConfig.threadsOverride ?? 2,
       ),
     };
+    _includeStressSoak = _baseConfig.includeStressSoak;
     _availableProviders = _mergeProviders(
       const [OrtProvider.CPU],
       _selectedProvider,
@@ -204,6 +206,7 @@ class _TtsBenchmarkScreenState extends State<_TtsBenchmarkScreen> {
       piperThreadMode: _selectedPiperThreads.mode,
       piperThreadsOverride: _selectedPiperThreads.threads,
       clearPiperThreadsOverride: _selectedPiperThreads.threads == null,
+      includeStressSoak: _includeStressSoak,
     );
   }
 
@@ -472,6 +475,13 @@ class _TtsBenchmarkScreenState extends State<_TtsBenchmarkScreen> {
                 },
               ),
             ],
+            FilterChip(
+              label: const Text('Stress Soak'),
+              selected: _includeStressSoak,
+              onSelected: _isRunning
+                  ? null
+                  : (v) => setState(() => _includeStressSoak = v),
+            ),
             FilledButton.icon(
               onPressed: _isRunning ? null : _startBenchmark,
               icon: Icon(

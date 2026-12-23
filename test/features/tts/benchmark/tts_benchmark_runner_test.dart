@@ -1059,4 +1059,85 @@ void main() {
       );
     });
   });
+
+  group('Stress & Soak mode', () {
+    test('defines a 135-word multi-clause stress sentence and 30 soak sentences', () {
+      final wordCount = kStressLongSentence.text
+          .trim()
+          .split(RegExp(r'\s+'))
+          .where((w) => RegExp(r'[A-Za-z0-9]').hasMatch(w))
+          .length;
+      expect(wordCount, equals(kStressLongSentence.wordCount));
+      expect(kStressLongSentence.wordCount, equals(135));
+      expect(kStressSoakSentences, hasLength(30));
+    });
+
+    test('formatBenchmarkMarkdownReport renders Stress & Soak section only when present', () {
+      const env = BenchmarkEnvironmentInfo(
+        timestampUtc: '2026-12-24T00:00:00.000Z',
+        buildMode: 'profile',
+        operatingSystem: 'linux',
+        operatingSystemVersion: 'Linux 6.12',
+        architecture: 'linux_x64',
+        cpuCores: 8,
+        availableOrtProviders: ['CPU'],
+        ortPlatformVersion: 'Linux',
+        detectedOrtBinary: 'libonnxruntime.so.1.32.0 (33.2 MB)',
+        requestedProviders: 'CPU',
+        defaultThreadConfig: OnnxThreadConfig(
+          intraOpNumThreads: 5,
+          interOpNumThreads: 1,
+          totalProcessors: 8,
+        ),
+        threadsOverride: null,
+        runsPerSentence: 3,
+        kokoroModelSummary: '`model_quantized.onnx` (88.1 MB)',
+        piperModelSummary: 'not installed',
+      );
+      const soak = StressSoakResult(
+        longSentenceSynthesisMs: 2400.0,
+        longSentenceAudioDurationMs: 32000.0,
+        longSentenceChunkCount: 4,
+        longSentenceSanityPassed: true,
+        longSentenceCurrentRssMb: 420.5,
+        longSentencePeakRssMb: 510.2,
+        soakTotalCount: 30,
+        soakSanityPassedCount: 30,
+        soakSamples: [
+          SoakRssSample(
+            sentenceNumber: 1,
+            currentRssMb: 410.0,
+            peakRssMb: 510.2,
+            chunkCount: 1,
+          ),
+          SoakRssSample(
+            sentenceNumber: 30,
+            currentRssMb: 412.0,
+            peakRssMb: 510.2,
+            chunkCount: 1,
+          ),
+        ],
+        rssAfterDisposeMb: 190.4,
+      );
+      final report = formatBenchmarkMarkdownReport(
+        environment: env,
+        results: const [
+          EngineBenchmarkResult(
+            engineName: 'Kokoro',
+            status: EngineBenchmarkStatus.passed,
+            effectiveProviderSummary: 'CPU',
+            effectiveThreadSummary: 'intraOp=5, interOp=1',
+            firstInferenceSanityPassed: true,
+            stressSoakResult: soak,
+          ),
+        ],
+      );
+      expect(report, contains('## Stress & Soak Results'));
+      expect(report, contains('chunks=`4`'));
+      expect(report, contains('sanity=`30/30`'));
+      expect(report, contains('| S1 | 410.0 | 510.2 | 1 |'));
+      expect(report, contains('| S30 | 412.0 | 510.2 | 1 |'));
+      expect(report, contains('PASS (32/32)'));
+    });
+  });
 }

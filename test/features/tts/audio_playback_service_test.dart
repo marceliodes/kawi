@@ -1001,6 +1001,207 @@ void main() {
       );
       expect(loadingService.currentState.isLoadingAudio, isFalse);
     });
+
+    test('immediate temp WAV cleanup deletes consumed files on completion, stop, and chapter completion', () async {
+      const mockVoice = TtsVoiceModel(
+        id: 'test-cleanup-mock',
+        name: 'Cleanup Mock Voice',
+        engineType: TtsEngineType.mock,
+        isInstalled: true,
+      );
+      service.setActiveVoice(mockVoice);
+      service.loadText('Sentence zero. Sentence one. Sentence two.');
+      await waitForState(service, (s) => s.totalSentences == 3);
+
+      service.play();
+      await waitUntil(
+        () =>
+            fakePlayer.isPlaying &&
+            service.currentState.currentSentenceIndex == 0 &&
+            service.hasPrebufferedAudio,
+      );
+      final file0 = File(fakePlayer.playedDeviceFileSource!.path);
+      expect(file0.existsSync(), isTrue);
+
+      // Complete sentence 0 -> temp file 0 is deleted immediately.
+      fakePlayer.triggerComplete();
+      await waitUntil(
+        () =>
+            service.currentState.currentSentenceIndex == 1 &&
+            !file0.existsSync(),
+      );
+      final file1 = File(fakePlayer.playedDeviceFileSource!.path);
+      expect(file1.existsSync(), isTrue);
+
+      // Complete sentence 1 -> temp file 1 is deleted immediately.
+      fakePlayer.triggerComplete();
+      await waitUntil(
+        () =>
+            service.currentState.currentSentenceIndex == 2 &&
+            !file1.existsSync(),
+      );
+      final file2 = File(fakePlayer.playedDeviceFileSource!.path);
+      expect(file2.existsSync(), isTrue);
+
+      // Complete final sentence 2 -> chapter completes and deletes temp file 2.
+      fakePlayer.triggerComplete();
+      await waitUntil(
+        () =>
+            service.currentState.isCompleted &&
+            !file2.existsSync(),
+      );
+    });
+
+    test('handleMemoryPressure while playing preserves active + awaiting WAVs and deletes strictly greater lookahead WAVs', () async {
+      // Force lookahead depth 3 so sentences 1, 2, 3 are prebuffered on desktop.
+      final mpPlayer = FakeAudioPlayer();
+      final mpService = AudioPlaybackService(
+        audioPlayer: mpPlayer,
+        workerEntryPoint: TtsIsolateWorker.entryPointWithBridge(
+          MockTtsEngineBridge.new,
+          lookaheadDepth: 3,
+          idleUnloadTimeout: const Duration(minutes: 5),
+          memoryPressureCooldownUtterances: 2,
+        ),
+      );
+      await mpService.initialize();
+      addTearDown(mpService.dispose);
+
+      const mockVoice = TtsVoiceModel(
+        id: 'test-mp-mock',
+        name: 'MP Mock Voice',
+        engineType: TtsEngineType.mock,
+        isInstalled: true,
+      );
+      mpService.setActiveVoice(mockVoice);
+      mpService.loadText(
+        'Sentence zero. Sentence one. Sentence two. Sentence three. Sentence four.',
+      );
+      await waitForState(mpService, (s) => s.totalSentences == 5);
+
+      mpService.play();
+      await waitUntil(
+        () =>
+            mpPlayer.isPlaying &&
+            mpService.currentState.currentSentenceIndex == 0 &&
+            mpService.debugPrebufferedCount >= 3,
+      );
+
+      final path0 = mpPlayer.playedDeviceFileSource!.path;
+      final genDir = File(path0).parent;
+      final wav0 = File('${genDir.path}/kawi_tts_temp_0.wav');
+      final wav1 = File('${genDir.path}/kawi_tts_temp_1.wav');
+      final wav2 = File('${genDir.path}/kawi_tts_temp_2.wav');
+      final wav3 = File('${genDir.path}/kawi_tts_temp_3.wav');
+      await waitUntil(
+        () =>
+            wav0.existsSync() &&
+            wav1.existsSync() &&
+            wav2.existsSync() &&
+            wav3.existsSync(),
+      );
+
+      // Trigger memory pressure while sentence 0 is actively playing (awaiting = 1).
+      mpService.handleMemoryPressure();
+
+      expect(mpPlayer.isPlaying, isTrue); // Active playback never killed!
+      expect(mpService.hasPrebufferedAudio, isFalse);
+      await waitUntil(() => !wav2.existsSync() && !wav3.existsSync());
+      // Both _activePlayingIndex (0) and _awaitingSentenceIndex (1) MUST remain intact.
+      expect(wav0.existsSync(), isTrue);
+      expect(wav1.existsSync(), isTrue);
+
+      // Completing sentence 0 seamlessly synthesizes & plays sentence 1 (no deadlock).
+      mpPlayer.triggerComplete();
+      await waitUntil(
+        () =>
+            mpService.currentState.currentSentenceIndex == 1 &&
+            mpPlayer.isPlaying,
+      );
+      expect(mpService.currentState.currentSentenceIndex, equals(1));
+    });
+
+    test('handleMemoryPressure and unloadIdleEngine while paused preserve sentence index and transparently resume on play()', () async {
+      final pausePlayer = FakeAudioPlayer();
+      final pauseService = AudioPlaybackService(
+        audioPlayer: pausePlayer,
+        workerEntryPoint: TtsIsolateWorker.entryPointWithBridge(
+          MockTtsEngineBridge.new,
+          lookaheadDepth: 1,
+          idleUnloadTimeout: const Duration(minutes: 5),
+        ),
+      );
+      await pauseService.initialize();
+      addTearDown(pauseService.dispose);
+
+      // Verify unloadIdleEngine() and handleMemoryPressure() while paused preserve
+      // paused state & sentence index and re-synthesize cleanly on play().
+      const mockVoice = TtsVoiceModel(
+        id: 'test-idle-mock',
+        name: 'Idle Mock Voice',
+        engineType: TtsEngineType.mock,
+        isInstalled: true,
+      );
+      pauseService.setActiveVoice(mockVoice);
+      pauseService.loadText('Zero sentence. One sentence. Two sentence.');
+      await waitForState(pauseService, (s) => s.totalSentences == 3);
+
+      pauseService.play();
+      await waitUntil(
+        () =>
+            pausePlayer.isPlaying &&
+            pauseService.currentState.currentSentenceIndex == 0 &&
+            pauseService.hasPrebufferedAudio,
+      );
+      // Advance to sentence 1 so we test resuming from a non-zero index.
+      pausePlayer.triggerComplete();
+      await waitUntil(
+        () =>
+            pausePlayer.isPlaying &&
+            pauseService.currentState.currentSentenceIndex == 1,
+      );
+      final wav1 = File(pausePlayer.playedDeviceFileSource!.path);
+      expect(wav1.existsSync(), isTrue);
+
+      pauseService.pause();
+      await waitForState(pauseService, (s) => s.isPaused);
+
+      final playsBeforeUnload = pausePlayer.playCount;
+      pauseService.unloadIdleEngine();
+      await waitUntil(() => !wav1.existsSync());
+      expect(pauseService.currentState.isPaused, isTrue);
+      expect(pauseService.currentState.currentSentenceIndex, equals(1));
+      expect(pauseService.hasPrebufferedAudio, isFalse);
+
+      // Play transparently re-initializes and re-synthesizes sentence 1.
+      pauseService.play();
+      await waitUntil(
+        () =>
+            pausePlayer.isPlaying &&
+            pausePlayer.playCount == playsBeforeUnload + 1 &&
+            pauseService.currentState.currentSentenceIndex == 1,
+      );
+      expect(pauseService.currentState.currentSentenceIndex, equals(1));
+      expect(pauseService.currentState.isPlaying, isTrue);
+
+      // Pause again and verify handleMemoryPressure() while paused behaves cleanly too.
+      pauseService.pause();
+      await waitForState(pauseService, (s) => s.isPaused);
+      final wav1Again = File(pausePlayer.playedDeviceFileSource!.path);
+      final playsBeforeMp = pausePlayer.playCount;
+      pauseService.handleMemoryPressure();
+      await waitUntil(() => !wav1Again.existsSync());
+      expect(pauseService.currentState.isPaused, isTrue);
+      expect(pauseService.currentState.currentSentenceIndex, equals(1));
+
+      pauseService.play();
+      await waitUntil(
+        () =>
+            pausePlayer.isPlaying &&
+            pausePlayer.playCount == playsBeforeMp + 1 &&
+            pauseService.currentState.currentSentenceIndex == 1,
+      );
+    });
   });
 }
 

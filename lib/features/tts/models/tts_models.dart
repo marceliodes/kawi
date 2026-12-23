@@ -352,6 +352,17 @@ class UtteranceCompletedCommand extends TtsCommand {
   final int? generation;
 }
 
+class UnloadEngineCommand extends TtsCommand {
+  const UnloadEngineCommand({this.generation});
+  final int? generation;
+}
+
+class MemoryPressureCommand extends TtsCommand {
+  const MemoryPressureCommand({required this.isPlaying, this.generation});
+  final bool isPlaying;
+  final int? generation;
+}
+
 class DisposeCommand extends TtsCommand {
   const DisposeCommand();
 }
@@ -498,6 +509,13 @@ class TtsTelemetryEvent extends TtsEvent {
 class TtsErrorEvent extends TtsEvent {
   const TtsErrorEvent(this.errorMessage);
   final String errorMessage;
+}
+
+/// Emitted by [TtsIsolateWorker] after unloading the native engine session
+/// (idle timeout, explicit unload, stop, or memory pressure while idle/paused).
+class EngineSessionUnloadedEvent extends TtsEvent {
+  const EngineSessionUnloadedEvent({this.generation = 0});
+  final int generation;
 }
 
 /// Log entry forwarded from [TtsIsolateWorker] / [TtsEngineBridge] over the

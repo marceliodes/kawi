@@ -101,13 +101,15 @@ class KawiApp extends ConsumerStatefulWidget {
   ConsumerState<KawiApp> createState() => _KawiAppState();
 }
 
-class _KawiAppState extends ConsumerState<KawiApp> {
+class _KawiAppState extends ConsumerState<KawiApp>
+    with WidgetsBindingObserver {
   StreamSubscription<void>? _notificationClickSub;
   AppLifecycleListener? _lifecycleListener;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _lifecycleListener = AppLifecycleListener(
       onPause: () => unawaited(AppLogger.flush()),
       onDetach: () => unawaited(AppLogger.flush()),
@@ -125,6 +127,15 @@ class _KawiAppState extends ConsumerState<KawiApp> {
     });
   }
 
+  @override
+  void didHaveMemoryPressure() {
+    if (!mounted) return;
+    AppLogger.w(
+      '[KawiApp] OS memory pressure signal received; trimming TTS buffers/session.',
+    );
+    ref.read(ttsServiceProvider).handleMemoryPressure();
+  }
+
   void _handleNotificationTap() {
     final session = ref.read(ttsSessionProvider);
     final doc = session.activeDocument;
@@ -137,6 +148,7 @@ class _KawiAppState extends ConsumerState<KawiApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _lifecycleListener?.dispose();
     _notificationClickSub?.cancel();
     super.dispose();

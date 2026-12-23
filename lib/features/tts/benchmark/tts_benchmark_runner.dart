@@ -70,6 +70,61 @@ const List<BenchmarkSentence> kTtsBenchmarkCorpus = [
   ),
 ];
 
+/// Classic-literature-style 135-word multi-clause stress sentence exercising
+/// semicolon, colon, em-dash, comma, and abbreviation (`Dr.`, `Mr.`) splitting.
+const BenchmarkSentence kStressLongSentence = BenchmarkSentence(
+  id: 'stress_135',
+  label: 'Stress (135 words)',
+  text:
+      'When Dr. Hawthorne finally reached the summit of the old coastal ridge, '
+      'the sea fog had retreated far beyond the stone breakwater; yet down in '
+      'the quiet harbor, where the wooden fishing boats rocked gently beneath '
+      'amber lanterns, Mr. Vance stood beside the weathered quay, listening — '
+      'as he had listened every autumn since his youth — to the slow, measured '
+      'tolling of the chapel bell: a sound neither joyful nor mournful, merely '
+      'patient, as though the town itself understood that the long storm had '
+      'passed, that the sailors who lingered past dusk would find their '
+      'moorings safely by the pale glimmer of the lighthouse, and that '
+      'tomorrow, despite the tattered rigging and the salt-stained shutters '
+      'clinging tightly to the steep gables, warm ordinary morning life would '
+      'quietly return once more to the narrow crooked cobblestone lanes.',
+  wordCount: 135,
+);
+
+/// 30 varied consecutive English sentences for memory-creep soak verification.
+const List<String> kStressSoakSentences = [
+  'The clock on the mantelpiece struck seven with a clear silver note.',
+  'Outside the parlor window, early clouds drifted steadily across the pale winter sky.',
+  'Clara folded her letter twice and slipped it neatly beneath the brass paperweight.',
+  '“Are you certain the coach leaves before noon?” asked Thomas from the doorway.',
+  '“Yes, provided the bridge road is dry,” she answered, reaching for her woolen cloak.',
+  'By the time they stepped into the courtyard, a sharp breeze rattled the ivy.',
+  'Two sparrows darted from the garden wall and vanished into the cedar hedge.',
+  'Across the square, shutters swung open one by one as the baker lit his ovens.',
+  'A faint scent of toasted rye and cedar smoke lingered along the narrow lane.',
+  'Dr. Mercer met them near the fountain, carrying a worn leather satchel under one arm.',
+  'He nodded briefly toward the station road, noting that the morning train ran early.',
+  'The luggage cart creaked past with iron-rimmed wheels echoing against damp cobbles.',
+  'Pigeons scattered upward in a sudden clap of gray wings above the timber arcade.',
+  'When the travelers paused to catch their breath, distant bells rang from the hill.',
+  '“We should keep moving before the mist rolls back,” murmured Thomas quietly.',
+  'They followed the curved embankment where reeds bent low beside the dark canal.',
+  'An old bargeman tipped his cap while guiding his flat boat beneath the stone arch.',
+  'Sunlight broke briefly through the overcast, gilding the rooftops in pale copper.',
+  'Clara smiled and remarked that the weather always relented once bags were packed.',
+  'At the crossing gate, a small boy counted passing timber wagons with earnest focus.',
+  'The station awning smelled of damp canvas, coal dust, and freshly spilled tea.',
+  'Mr. Hale waited by the ticket booth, checking his pocket watch every half minute.',
+  '“Seats are open in the third carriage,” he called, waving toward the platform.',
+  'Steam curled upward in thick white ribbons around the iron pillars of the roof.',
+  'Passengers traded brief farewells before stepping carefully onto the polished boards.',
+  'The whistle sounded twice, bright and insistent against the murmur of the crowd.',
+  'With a gentle shudder of couplings, the engine eased forward past the water tower.',
+  'Brick cottages gave way to wet pastures lined with bare hawthorn hedges.',
+  'Inside the quiet compartment, Clara opened her notebook and began a fresh page.',
+  'The steady rhythm of the rails carried them onward toward the valley by midday.',
+];
+
 /// Threading strategy for Piper ONNX Runtime sessions in the benchmark harness.
 enum PiperThreadMode {
   /// Keep ONNX Runtime's built-in default thread counts (`intraOp=0, interOp=0`).
@@ -101,6 +156,7 @@ class TtsBenchmarkConfig {
     this.piperGraphOptLevel = PiperGraphOptimizationLevel.extended,
     this.piperThreadMode = PiperThreadMode.autoProfiled,
     this.piperThreadsOverride,
+    this.includeStressSoak = false,
   });
 
   factory TtsBenchmarkConfig.fromEnvironment() {
@@ -116,6 +172,7 @@ class TtsBenchmarkConfig {
     const runsRaw = int.fromEnvironment('BENCH_RUNS', defaultValue: 3);
     const autoExit = bool.fromEnvironment('BENCH_AUTO_EXIT');
     const autoDownload = bool.fromEnvironment('BENCH_AUTO_DOWNLOAD');
+    const includeStressSoak = bool.fromEnvironment('BENCH_STRESS_SOAK');
     const kokoroPath = String.fromEnvironment('BENCH_KOKORO_MODEL_PATH');
     const piperPath = String.fromEnvironment('BENCH_PIPER_MODEL_PATH');
     const xnnpackTuned = bool.fromEnvironment(
@@ -159,6 +216,7 @@ class TtsBenchmarkConfig {
       piperGraphOptLevel: parsePiperOptLevel(piperOptRaw),
       piperThreadMode: piperThreads.mode,
       piperThreadsOverride: piperThreads.explicitThreads,
+      includeStressSoak: includeStressSoak,
     );
   }
 
@@ -177,6 +235,7 @@ class TtsBenchmarkConfig {
   final PiperGraphOptimizationLevel piperGraphOptLevel;
   final PiperThreadMode piperThreadMode;
   final int? piperThreadsOverride;
+  final bool includeStressSoak;
 
   TtsBenchmarkConfig copyWith({
     List<TtsEngineType>? engines,
@@ -198,6 +257,7 @@ class TtsBenchmarkConfig {
     PiperThreadMode? piperThreadMode,
     int? piperThreadsOverride,
     bool clearPiperThreadsOverride = false,
+    bool? includeStressSoak,
   }) {
     return TtsBenchmarkConfig(
       engines: engines ?? this.engines,
@@ -225,6 +285,7 @@ class TtsBenchmarkConfig {
       piperThreadsOverride: clearPiperThreadsOverride
           ? null
           : (piperThreadsOverride ?? this.piperThreadsOverride),
+      includeStressSoak: includeStressSoak ?? this.includeStressSoak,
     );
   }
 }
@@ -982,6 +1043,66 @@ class SentenceBenchmarkResult {
   final List<String> sanityFailures;
 }
 
+/// RSS sample recorded at a checkpoint during the 30-sentence soak loop.
+@immutable
+class SoakRssSample {
+  const SoakRssSample({
+    required this.sentenceNumber,
+    required this.currentRssMb,
+    required this.peakRssMb,
+    required this.chunkCount,
+  });
+
+  final int sentenceNumber;
+  final double currentRssMb;
+  final double peakRssMb;
+  final int chunkCount;
+}
+
+/// Results from the optional 135-word stress sentence + 30-sentence soak test.
+@immutable
+class StressSoakResult {
+  const StressSoakResult({
+    required this.longSentenceSynthesisMs,
+    required this.longSentenceAudioDurationMs,
+    required this.longSentenceChunkCount,
+    required this.longSentenceSanityPassed,
+    this.longSentenceSanityError,
+    required this.longSentenceCurrentRssMb,
+    required this.longSentencePeakRssMb,
+    required this.soakTotalCount,
+    required this.soakSanityPassedCount,
+    this.soakSanityFailures = const [],
+    required this.soakSamples,
+    required this.rssAfterDisposeMb,
+  });
+
+  final double longSentenceSynthesisMs;
+  final double longSentenceAudioDurationMs;
+  final int longSentenceChunkCount;
+  final bool longSentenceSanityPassed;
+  final String? longSentenceSanityError;
+  final double longSentenceCurrentRssMb;
+  final double longSentencePeakRssMb;
+  final int soakTotalCount;
+  final int soakSanityPassedCount;
+  final List<String> soakSanityFailures;
+  final List<SoakRssSample> soakSamples;
+  final double rssAfterDisposeMb;
+
+  double get longSentenceRtf => computeBenchmarkRtf(
+    synthesisMs: longSentenceSynthesisMs,
+    audioDurationMs: longSentenceAudioDurationMs,
+  );
+
+  int get totalSanityPassed =>
+      (longSentenceSanityPassed ? 1 : 0) + soakSanityPassedCount;
+
+  int get totalSanityChecks => 1 + soakTotalCount;
+
+  bool get allPassed => totalSanityPassed == totalSanityChecks;
+}
+
 /// Execution status of a single engine benchmark.
 enum EngineBenchmarkStatus { passed, failed, skipped }
 
@@ -1005,6 +1126,7 @@ class EngineBenchmarkResult {
     this.currentRssAfterRunMb,
     this.currentRssAfterDisposeMb,
     this.peakRssMb,
+    this.stressSoakResult,
   });
 
   final String engineName;
@@ -1023,11 +1145,16 @@ class EngineBenchmarkResult {
   final double? currentRssAfterRunMb;
   final double? currentRssAfterDisposeMb;
   final double? peakRssMb;
+  final StressSoakResult? stressSoakResult;
 
   int get totalSanityPassed {
     var count = (firstInferenceSanityPassed ?? false) ? 1 : 0;
     for (final s in sentences) {
       count += s.sanityPassedCount;
+    }
+    final soak = stressSoakResult;
+    if (soak != null) {
+      count += soak.totalSanityPassed;
     }
     return count;
   }
@@ -1036,6 +1163,10 @@ class EngineBenchmarkResult {
     var count = firstInferenceSanityPassed != null ? 1 : 0;
     for (final s in sentences) {
       count += s.sanityTotalCount;
+    }
+    final soak = stressSoakResult;
+    if (soak != null) {
+      count += soak.totalSanityChecks;
     }
     return count;
   }
@@ -1225,6 +1356,18 @@ String formatBenchmarkMarkdownReport({
         details.add('- **${r.engineName} (${s.label})**: $err');
       }
     }
+    final soak = r.stressSoakResult;
+    if (soak != null) {
+      if (!soak.longSentenceSanityPassed &&
+          soak.longSentenceSanityError != null) {
+        details.add(
+          '- **${r.engineName} (Stress 135w)**: ${soak.longSentenceSanityError}',
+        );
+      }
+      for (final err in soak.soakSanityFailures) {
+        details.add('- **${r.engineName} (Soak)**: $err');
+      }
+    }
   }
   if (details.isNotEmpty) {
     buf
@@ -1232,6 +1375,42 @@ String formatBenchmarkMarkdownReport({
       ..writeln('### Sanity Check Failures');
     for (final line in details) {
       buf.writeln(line);
+    }
+  }
+
+  final soakResults = results.where((r) => r.stressSoakResult != null).toList();
+  if (soakResults.isNotEmpty) {
+    buf
+      ..writeln()
+      ..writeln('## Stress & Soak Results')
+      ..writeln();
+    for (final r in soakResults) {
+      final soak = r.stressSoakResult!;
+      buf
+        ..writeln('### ${r.engineName}')
+        ..writeln(
+          '- **135-word multi-clause sentence**: '
+          'chunks=`${soak.longSentenceChunkCount}`, '
+          'synth=`${soak.longSentenceSynthesisMs.toStringAsFixed(1)} ms`, '
+          'dur=`${soak.longSentenceAudioDurationMs.toStringAsFixed(0)} ms`, '
+          'RTF=`${soak.longSentenceRtf.toStringAsFixed(3)}x`, '
+          'RSS=`${soak.longSentenceCurrentRssMb.toStringAsFixed(1)} / ${soak.longSentencePeakRssMb.toStringAsFixed(1)} MB`, '
+          'sanity=`${soak.longSentenceSanityPassed ? 'PASS' : 'FAIL'}`',
+        )
+        ..writeln(
+          '- **30-sentence soak**: '
+          'sanity=`${soak.soakSanityPassedCount}/${soak.soakTotalCount}`, '
+          'after_dispose_RSS=`${soak.rssAfterDisposeMb.toStringAsFixed(1)} MB`',
+        )
+        ..writeln()
+        ..writeln('| Checkpoint | Curr RSS (MB) | Peak RSS (MB) | Chunks |')
+        ..writeln('| :--- | ---: | ---: | ---: |');
+      for (final sample in soak.soakSamples) {
+        buf.writeln(
+          '| S${sample.sentenceNumber} | ${sample.currentRssMb.toStringAsFixed(1)} | ${sample.peakRssMb.toStringAsFixed(1)} | ${sample.chunkCount} |',
+        );
+      }
+      buf.writeln();
     }
   }
 
@@ -1854,12 +2033,45 @@ Future<EngineBenchmarkResult> _runKokoroBenchmark({
       );
     }
 
+    StressSoakResult? stressSoak;
+    if (config.includeStressSoak) {
+      stressSoak = await _runStressSoak(
+        engineLabel: 'Kokoro',
+        bridge: bridge,
+        chunkCountGetter: () => bridge.lastChunkCount,
+        takeRawSamples: () {
+          final s = lastRawSamples;
+          lastRawSamples = null;
+          return s;
+        },
+        onProgress: onProgress,
+        progressStart: 0.85,
+        progressSpan: 0.12,
+      );
+    }
+
     final rssAfterRunMb = _bytesToMb(ProcessInfo.currentRss);
     final peakRssMb = _bytesToMb(ProcessInfo.maxRss);
 
     onProgress('Kokoro: Disposing session...', 0.98);
     await bridge.dispose();
     final rssAfterDisposeMb = _bytesToMb(ProcessInfo.currentRss);
+    if (stressSoak != null) {
+      stressSoak = StressSoakResult(
+        longSentenceSynthesisMs: stressSoak.longSentenceSynthesisMs,
+        longSentenceAudioDurationMs: stressSoak.longSentenceAudioDurationMs,
+        longSentenceChunkCount: stressSoak.longSentenceChunkCount,
+        longSentenceSanityPassed: stressSoak.longSentenceSanityPassed,
+        longSentenceSanityError: stressSoak.longSentenceSanityError,
+        longSentenceCurrentRssMb: stressSoak.longSentenceCurrentRssMb,
+        longSentencePeakRssMb: stressSoak.longSentencePeakRssMb,
+        soakTotalCount: stressSoak.soakTotalCount,
+        soakSanityPassedCount: stressSoak.soakSanityPassedCount,
+        soakSanityFailures: stressSoak.soakSanityFailures,
+        soakSamples: stressSoak.soakSamples,
+        rssAfterDisposeMb: rssAfterDisposeMb,
+      );
+    }
 
     return EngineBenchmarkResult(
       engineName: 'Kokoro',
@@ -1877,6 +2089,7 @@ Future<EngineBenchmarkResult> _runKokoroBenchmark({
       currentRssAfterRunMb: rssAfterRunMb,
       currentRssAfterDisposeMb: rssAfterDisposeMb,
       peakRssMb: peakRssMb,
+      stressSoakResult: stressSoak,
     );
   } catch (e) {
     final rssAfterRunMb = _bytesToMb(ProcessInfo.currentRss);
@@ -2015,12 +2228,41 @@ Future<EngineBenchmarkResult> _runPiperBenchmark({
       );
     }
 
+    StressSoakResult? stressSoak;
+    if (config.includeStressSoak) {
+      stressSoak = await _runStressSoak(
+        engineLabel: 'Piper',
+        bridge: bridge,
+        chunkCountGetter: () => 1,
+        takeRawSamples: null,
+        onProgress: onProgress,
+        progressStart: 0.85,
+        progressSpan: 0.12,
+      );
+    }
+
     final rssAfterRunMb = _bytesToMb(ProcessInfo.currentRss);
     final peakRssMb = _bytesToMb(ProcessInfo.maxRss);
 
     onProgress('Piper: Disposing session...', 0.98);
     await bridge.dispose();
     final rssAfterDisposeMb = _bytesToMb(ProcessInfo.currentRss);
+    if (stressSoak != null) {
+      stressSoak = StressSoakResult(
+        longSentenceSynthesisMs: stressSoak.longSentenceSynthesisMs,
+        longSentenceAudioDurationMs: stressSoak.longSentenceAudioDurationMs,
+        longSentenceChunkCount: stressSoak.longSentenceChunkCount,
+        longSentenceSanityPassed: stressSoak.longSentenceSanityPassed,
+        longSentenceSanityError: stressSoak.longSentenceSanityError,
+        longSentenceCurrentRssMb: stressSoak.longSentenceCurrentRssMb,
+        longSentencePeakRssMb: stressSoak.longSentencePeakRssMb,
+        soakTotalCount: stressSoak.soakTotalCount,
+        soakSanityPassedCount: stressSoak.soakSanityPassedCount,
+        soakSanityFailures: stressSoak.soakSanityFailures,
+        soakSamples: stressSoak.soakSamples,
+        rssAfterDisposeMb: rssAfterDisposeMb,
+      );
+    }
 
     return EngineBenchmarkResult(
       engineName: 'Piper',
@@ -2038,6 +2280,7 @@ Future<EngineBenchmarkResult> _runPiperBenchmark({
       currentRssAfterRunMb: rssAfterRunMb,
       currentRssAfterDisposeMb: rssAfterDisposeMb,
       peakRssMb: peakRssMb,
+      stressSoakResult: stressSoak,
     );
   } catch (e) {
     final rssAfterRunMb = _bytesToMb(ProcessInfo.currentRss);
@@ -2061,6 +2304,77 @@ Future<EngineBenchmarkResult> _runPiperBenchmark({
       peakRssMb: peakRssMb,
     );
   }
+}
+
+Future<StressSoakResult> _runStressSoak({
+  required String engineLabel,
+  required TtsEngineBridge bridge,
+  required int Function() chunkCountGetter,
+  required Float32List? Function()? takeRawSamples,
+  required void Function(String status, double fraction) onProgress,
+  required double progressStart,
+  required double progressSpan,
+}) async {
+  onProgress(
+    '$engineLabel: Stress test (135-word multi-clause sentence)...',
+    progressStart,
+  );
+  final longRes = await _timeSingleSpeak(
+    bridge: bridge,
+    text: kStressLongSentence.text,
+    takeRawSamples: takeRawSamples,
+  );
+  final longChunks = chunkCountGetter();
+  final longCurrRss = _bytesToMb(ProcessInfo.currentRss);
+  final longPeakRss = _bytesToMb(ProcessInfo.maxRss);
+
+  final total = kStressSoakSentences.length;
+  var passed = 0;
+  final failures = <String>[];
+  final samples = <SoakRssSample>[];
+
+  for (var i = 0; i < total; i++) {
+    final num = i + 1;
+    onProgress(
+      '$engineLabel: Soak sentence $num/$total...',
+      progressStart + progressSpan * (num / (total + 1)),
+    );
+    final res = await _timeSingleSpeak(
+      bridge: bridge,
+      text: kStressSoakSentences[i],
+      takeRawSamples: takeRawSamples,
+    );
+    if (res.sanity.passed) {
+      passed++;
+    } else {
+      failures.add('S$num: ${res.sanity.failureReason ?? 'failed'}');
+    }
+    if (num == 1 || num % 5 == 0 || num == total) {
+      samples.add(
+        SoakRssSample(
+          sentenceNumber: num,
+          currentRssMb: _bytesToMb(ProcessInfo.currentRss),
+          peakRssMb: _bytesToMb(ProcessInfo.maxRss),
+          chunkCount: chunkCountGetter(),
+        ),
+      );
+    }
+  }
+
+  return StressSoakResult(
+    longSentenceSynthesisMs: longRes.elapsedMs,
+    longSentenceAudioDurationMs: longRes.sanity.speechDurationMs.toDouble(),
+    longSentenceChunkCount: longChunks,
+    longSentenceSanityPassed: longRes.sanity.passed,
+    longSentenceSanityError: longRes.sanity.failureReason,
+    longSentenceCurrentRssMb: longCurrRss,
+    longSentencePeakRssMb: longPeakRss,
+    soakTotalCount: total,
+    soakSanityPassedCount: passed,
+    soakSanityFailures: failures,
+    soakSamples: samples,
+    rssAfterDisposeMb: 0.0,
+  );
 }
 
 class _SingleSpeakTiming {

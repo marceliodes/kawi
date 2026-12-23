@@ -88,13 +88,23 @@ void main() {
   });
 
   group('computeLookaheadDepth', () {
-    test('uses 1 on <= 4 core CPUs and 3 on higher-core CPUs', () {
-      expect(computeLookaheadDepth(processorCount: 1), equals(1));
-      expect(computeLookaheadDepth(processorCount: 2), equals(1));
-      expect(computeLookaheadDepth(processorCount: 4), equals(1));
-      expect(computeLookaheadDepth(processorCount: 5), equals(3));
-      expect(computeLookaheadDepth(processorCount: 8), equals(3));
-      expect(computeLookaheadDepth(processorCount: 16), equals(3));
+    test('always uses 1 on Android including 8-core big.LITTLE devices', () {
+      for (final cores in [1, 2, 4, 5, 8, 12, 16]) {
+        expect(
+          computeLookaheadDepth(processorCount: cores, isAndroid: true),
+          equals(1),
+          reason: 'Expected lookahead 1 on Android with $cores cores',
+        );
+      }
+    });
+
+    test('uses 1 on <= 4 core desktops and 3 on higher-core desktops', () {
+      expect(computeLookaheadDepth(processorCount: 1, isAndroid: false), equals(1));
+      expect(computeLookaheadDepth(processorCount: 2, isAndroid: false), equals(1));
+      expect(computeLookaheadDepth(processorCount: 4, isAndroid: false), equals(1));
+      expect(computeLookaheadDepth(processorCount: 5, isAndroid: false), equals(3));
+      expect(computeLookaheadDepth(processorCount: 8, isAndroid: false), equals(3));
+      expect(computeLookaheadDepth(processorCount: 16, isAndroid: false), equals(3));
     });
   });
 

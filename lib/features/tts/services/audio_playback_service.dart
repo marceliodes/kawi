@@ -17,6 +17,10 @@ import 'media_session_bridge.dart';
 import 'tts_isolate_worker.dart';
 import 'tts_text_normalizer.dart';
 
+class _ChunkEvictionFlag {
+  bool evicted = false;
+}
+
 class _ReadyAudioChunk {
   final int sentenceIndex;
   final Uint8List wavBytes;
@@ -25,6 +29,10 @@ class _ReadyAudioChunk {
   final ReadingAnchor? startAnchor;
   final ReadingAnchor? endAnchor;
   final Future<String>? filePathFuture;
+  final _ChunkEvictionFlag _evictionFlag;
+
+  bool get evicted => _evictionFlag.evicted;
+  set evicted(bool value) => _evictionFlag.evicted = value;
 
   _ReadyAudioChunk({
     required this.sentenceIndex,
@@ -34,7 +42,8 @@ class _ReadyAudioChunk {
     required this.startAnchor,
     required this.endAnchor,
     this.filePathFuture,
-  });
+    _ChunkEvictionFlag? evictionFlag,
+  }) : _evictionFlag = evictionFlag ?? _ChunkEvictionFlag();
 }
 
 /// Coordinator service managing the TTS isolate, voice configuration,
@@ -123,15 +132,112 @@ class AudioPlaybackService {
   Future<Directory>? _tempRootDirFuture;
   int? _ensuredGeneration;
   Future<Directory>? _ensuredGenerationDirFuture;
+  Future<void>? _pendingFullCleanupFuture;
 
   bool get hasPrebufferedAudio => _prebufferedQueue.isNotEmpty;
   int? get prebufferedSentenceIndex => _prebufferedQueue.isEmpty
       ? null
       : _prebufferedQueue.keys.reduce((a, b) => a < b ? a : b);
 
+  void _clearPrebufferedQueue({Set<int> preserveTempFileIndices = const {}}) {
+    for (final entry in _prebufferedQueue.entries) {
+      if (!preserveTempFileIndices.contains(entry.key)) {
+        entry.value.evicted = true;
+      }
+    }
+    _prebufferedQueue.clear();
+  }
+
+  /// Handles OS memory-pressure notifications (`didHaveMemoryPressure()` /
+  /// Android `onTrimMemory`).
+  ///
+  /// - While actively playing or waiting for audio: NEVER kills playback or
+  ///   unloads the active ORT session; evicts queued lookahead buffers,
+  ///   preserves temp WAV files for both `_activePlayingIndex` and
+  ///   `_awaitingSentenceIndex` (transition safety), deletes strictly greater
+  ///   or stale lookahead temp files, and instructs the worker to cap lookahead
+  ///   depth to `0` temporarily.
+  /// - While paused, stopped, or completed: evicts all buffers/temp WAVs,
+  ///   stops/releases `_audioPlayer`, marks paused state for transparent
+  ///   re-synthesis on resume, and immediately unloads the native ORT session.
+  void handleMemoryPressure() {
+    if (_isDisposed) return;
+    final isActivelyPlaying =
+        currentState.isPlaying || _isAudioPlaying || _isWaitingForAudio;
+    if (isActivelyPlaying) {
+      final keepIndices = <int>{
+        ?_activePlayingIndex,
+        _awaitingSentenceIndex,
+      };
+      _clearPrebufferedQueue(preserveTempFileIndices: keepIndices);
+      unawaited(
+        _cleanupTempFiles(
+          keepGeneration: _playbackGeneration,
+          keepSentenceIndices: keepIndices,
+        ),
+      );
+      if (_toIsolatePort != null) {
+        _toIsolatePort!.send(
+          MemoryPressureCommand(
+            isPlaying: true,
+            generation: _playbackGeneration,
+          ),
+        );
+      }
+      return;
+    }
+
+    _clearPrebufferedQueue();
+    unawaited(_cleanupTempFiles());
+    _cancelCompletionWatchdog();
+    _armedPlayToken = null;
+    if (currentState.isPaused) {
+      _pausedAtSentenceBoundary = true;
+    }
+    if (_isInitialized || _toIsolatePort != null || _activePlayingIndex != null) {
+      _enqueuePlayerOpSafe(() => _audioPlayer.stop());
+    }
+    if (_toIsolatePort != null) {
+      _toIsolatePort!.send(
+        MemoryPressureCommand(
+          isPlaying: false,
+          generation: _playbackGeneration,
+        ),
+      );
+    }
+  }
+
+  /// Unloads the native TTS engine session immediately when idle/paused
+  /// (e.g., when leaving `ReaderScreen` while not playing). No-op during
+  /// active foreground or background playback.
+  void unloadIdleEngine() {
+    if (_isDisposed) return;
+    if (currentState.isPlaying || _isAudioPlaying || _isWaitingForAudio) {
+      return;
+    }
+    _clearPrebufferedQueue();
+    unawaited(_cleanupTempFiles());
+    _cancelCompletionWatchdog();
+    _armedPlayToken = null;
+    if (currentState.isPaused) {
+      _pausedAtSentenceBoundary = true;
+    }
+    if (_isInitialized || _toIsolatePort != null || _activePlayingIndex != null) {
+      _enqueuePlayerOpSafe(() => _audioPlayer.stop());
+    }
+    if (_toIsolatePort != null) {
+      _toIsolatePort!.send(
+        UnloadEngineCommand(generation: _playbackGeneration),
+      );
+    }
+  }
+
   @visibleForTesting
   int get debugPrebufferedRetainedWavBytes =>
       _prebufferedQueue.values.fold<int>(0, (sum, c) => sum + c.wavBytes.length);
+
+  @visibleForTesting
+  int get debugPrebufferedCount => _prebufferedQueue.length;
 
   AudioPlayer get audioPlayer => _audioPlayer;
   MediaSessionBridge get mediaSessionBridge => _mediaSessionBridge;
@@ -381,7 +487,24 @@ class AudioPlaybackService {
         _armedPlayToken = null;
         _cancelCompletionWatchdog();
         _activePlayToken++;
-        _prebufferedQueue.clear();
+        _clearPrebufferedQueue();
+        unawaited(_cleanupTempFiles());
+        _enqueuePlayerOpSafe(() => _audioPlayer.stop());
+      } else if (message is EngineSessionUnloadedEvent) {
+        if (message.generation != 0 &&
+            message.generation != _playbackGeneration) {
+          return;
+        }
+        if (currentState.isPlaying || _isAudioPlaying || _isWaitingForAudio) {
+          return;
+        }
+        _clearPrebufferedQueue();
+        unawaited(_cleanupTempFiles());
+        _cancelCompletionWatchdog();
+        _armedPlayToken = null;
+        if (currentState.isPaused) {
+          _pausedAtSentenceBoundary = true;
+        }
         _enqueuePlayerOpSafe(() => _audioPlayer.stop());
       } else if (message is TtsWorkerLogEvent) {
         final level = switch (message.levelName) {
@@ -463,7 +586,8 @@ class AudioPlaybackService {
     _activePlayingIndex = null;
     _armedPlayToken = null;
     _cancelCompletionWatchdog();
-    _prebufferedQueue.clear();
+    _clearPrebufferedQueue();
+    unawaited(_cleanupTempFiles());
     _enqueuePlayerOpSafe(() => _audioPlayer.stop());
 
     if (!_isDisposed) {
@@ -543,8 +667,14 @@ class AudioPlaybackService {
       return _ensuredGenerationDirFuture!;
     }
     _ensuredGeneration = generation;
+    final pendingCleanup = _pendingFullCleanupFuture;
     late final Future<Directory> future;
     future = () async {
+      if (pendingCleanup != null) {
+        try {
+          await pendingCleanup;
+        } catch (_) {}
+      }
       final tempDir = await _getTempRootDir();
       final genDir = Directory('${tempDir.path}/kawi_tts_g$generation');
       return genDir.create(recursive: true);
@@ -673,29 +803,14 @@ class AudioPlaybackService {
     return File('${genDir.path}/kawi_tts_temp_$sentenceIndex.wav');
   }
 
-  Future<void> _cleanupOldTempFiles(int completedIndex, int generation) async {
-    final cutoff = completedIndex - 2;
-    if (cutoff < 0) return;
+  Future<void> _deleteTempWavFile(int sentenceIndex, int generation) async {
     try {
       final tempDir = await _getTempRootDir();
-      final genDir = Directory('${tempDir.path}/kawi_tts_g$generation');
-      if (!await genDir.exists()) return;
-      await for (final entity in genDir.list(followLinks: false)) {
-        if (entity is! File) continue;
-        final name = entity.path.split(Platform.pathSeparator).last;
-        if (!name.startsWith('kawi_tts_temp_') || !name.endsWith('.wav')) {
-          continue;
-        }
-        final idxStr = name.substring(
-          'kawi_tts_temp_'.length,
-          name.length - '.wav'.length,
-        );
-        final idx = int.tryParse(idxStr);
-        if (idx != null && idx <= cutoff) {
-          try {
-            await entity.delete();
-          } catch (_) {}
-        }
+      final file = File(
+        '${tempDir.path}/kawi_tts_g$generation/kawi_tts_temp_$sentenceIndex.wav',
+      );
+      if (await file.exists()) {
+        await file.delete();
       }
     } catch (_) {}
   }
@@ -713,34 +828,79 @@ class AudioPlaybackService {
     _awaitingIndexPinned = false;
     _ensuredGeneration = null;
     _ensuredGenerationDirFuture = null;
-    _prebufferedQueue.clear();
+    _clearPrebufferedQueue();
     unawaited(_cleanupTempFiles(keepGeneration: _playbackGeneration));
   }
 
-  Future<void> _cleanupTempFiles({int? keepGeneration}) async {
-    try {
-      final tempDir = await _getTempRootDir();
-      if (!await tempDir.exists()) return;
-      await for (final entity in tempDir.list(followLinks: false)) {
-        final name = entity.path.split(Platform.pathSeparator).last;
-        if (entity is Directory && name.startsWith('kawi_tts_g')) {
-          final genStr = name.substring('kawi_tts_g'.length);
-          final gen = int.tryParse(genStr);
-          if (keepGeneration == null ||
-              (gen != null && gen != keepGeneration)) {
+  Future<void> _cleanupTempFiles({
+    int? keepGeneration,
+    Set<int>? keepSentenceIndices,
+  }) async {
+    final isFullCleanup = keepGeneration == null;
+    if (isFullCleanup) {
+      _ensuredGeneration = null;
+      _ensuredGenerationDirFuture = null;
+    }
+    final prevCleanup = _pendingFullCleanupFuture;
+    late final Future<void> runCleanup;
+    runCleanup = () async {
+      if (isFullCleanup && prevCleanup != null) {
+        try {
+          await prevCleanup;
+        } catch (_) {}
+      }
+      try {
+        final tempDir = await _getTempRootDir();
+        if (!await tempDir.exists()) return;
+        await for (final entity in tempDir.list(followLinks: false)) {
+          final name = entity.path.split(Platform.pathSeparator).last;
+          if (entity is Directory && name.startsWith('kawi_tts_g')) {
+            final genStr = name.substring('kawi_tts_g'.length);
+            final gen = int.tryParse(genStr);
+            if (keepGeneration == null ||
+                (gen != null && gen != keepGeneration)) {
+              try {
+                await entity.delete(recursive: true);
+              } catch (_) {}
+            } else if (keepSentenceIndices != null && gen == keepGeneration) {
+              await for (final child in entity.list(followLinks: false)) {
+                if (child is! File) continue;
+                final childName = child.path.split(Platform.pathSeparator).last;
+                if (!childName.startsWith('kawi_tts_temp_') ||
+                    !childName.endsWith('.wav')) {
+                  continue;
+                }
+                final idxStr = childName.substring(
+                  'kawi_tts_temp_'.length,
+                  childName.length - '.wav'.length,
+                );
+                final idx = int.tryParse(idxStr);
+                if (idx == null || !keepSentenceIndices.contains(idx)) {
+                  try {
+                    await child.delete();
+                  } catch (_) {}
+                }
+              }
+            }
+          } else if (entity is File &&
+              name.startsWith('kawi_tts_temp_') &&
+              name.endsWith('.wav')) {
             try {
-              await entity.delete(recursive: true);
+              await entity.delete();
             } catch (_) {}
           }
-        } else if (entity is File &&
-            name.startsWith('kawi_tts_temp_') &&
-            name.endsWith('.wav')) {
-          try {
-            await entity.delete();
-          } catch (_) {}
         }
-      }
-    } catch (_) {}
+      } catch (_) {}
+    }();
+    if (isFullCleanup) {
+      _pendingFullCleanupFuture = runCleanup;
+      runCleanup.whenComplete(() {
+        if (identical(_pendingFullCleanupFuture, runCleanup)) {
+          _pendingFullCleanupFuture = null;
+        }
+      });
+    }
+    return runCleanup;
   }
 
   void _enqueueOrPlayChunk(_ReadyAudioChunk chunk, {bool isPrebuffer = false}) {
@@ -781,15 +941,31 @@ class AudioPlaybackService {
     final effectiveDurationMs = chunk.durationMs > 0
         ? chunk.durationMs
         : estimateWavDurationMs(bytesToWrite);
+
+    final evictionFlag = _ChunkEvictionFlag();
     final fileFuture = () async {
+      if (_isDisposed || gen != _playbackGeneration || evictionFlag.evicted) {
+        return '';
+      }
       final tempFile = await _getTempWavFile(chunk.sentenceIndex, gen);
+      if (_isDisposed || gen != _playbackGeneration || evictionFlag.evicted) {
+        return '';
+      }
       await tempFile.writeAsBytes(bytesToWrite);
+      if (_isDisposed || gen != _playbackGeneration || evictionFlag.evicted) {
+        try {
+          if (await tempFile.exists()) {
+            await tempFile.delete();
+          }
+        } catch (_) {}
+        return '';
+      }
       return tempFile.path;
     }();
     // Prevent unhandled async errors if disk write fails before the chunk is awaited.
     fileFuture.catchError((Object _) => '');
 
-    _prebufferedQueue[chunk.sentenceIndex] = _ReadyAudioChunk(
+    final readyChunk = _ReadyAudioChunk(
       sentenceIndex: chunk.sentenceIndex,
       wavBytes: Uint8List(0),
       durationMs: effectiveDurationMs,
@@ -797,7 +973,11 @@ class AudioPlaybackService {
       startAnchor: chunk.startAnchor,
       endAnchor: chunk.endAnchor,
       filePathFuture: fileFuture,
+      evictionFlag: evictionFlag,
     );
+    final previous = _prebufferedQueue.remove(chunk.sentenceIndex);
+    previous?.evicted = true;
+    _prebufferedQueue[chunk.sentenceIndex] = readyChunk;
   }
 
   Future<void> _startPlayingChunk(_ReadyAudioChunk chunk) async {
@@ -844,6 +1024,9 @@ class AudioPlaybackService {
       }
 
       if (_isDisposed || gen != _playbackGeneration || token != _activePlayToken) {
+        return;
+      }
+      if (filePath.isEmpty) {
         return;
       }
 
@@ -928,8 +1111,6 @@ class AudioPlaybackService {
         _activePlayingIndex ?? currentState.currentSentenceIndex;
     final nextIndex = completedIndex + 1;
 
-    unawaited(_cleanupOldTempFiles(completedIndex, completionGen));
-
     if (fromWatchdog) {
       try {
         await _enqueuePlayerOp(() async {
@@ -939,6 +1120,7 @@ class AudioPlaybackService {
           } catch (_) {}
         });
       } catch (_) {}
+      unawaited(_deleteTempWavFile(completedIndex, completionGen));
       if (completionGen != _playbackGeneration) return;
     } else if (!kIsWeb &&
         Platform.isWindows &&
@@ -949,7 +1131,10 @@ class AudioPlaybackService {
         await _enqueuePlayerOp(() => _audioPlayer.stop());
       } catch (_) {}
       await Future<void>.delayed(const Duration(milliseconds: 25));
+      unawaited(_deleteTempWavFile(completedIndex, completionGen));
       if (completionGen != _playbackGeneration) return;
+    } else {
+      unawaited(_deleteTempWavFile(completedIndex, completionGen));
     }
 
     if (currentState.totalSentences > 0 &&
@@ -957,6 +1142,8 @@ class AudioPlaybackService {
       _pauseAfterCurrentSentence = false;
       _activePlayingIndex = null;
       _isWaitingForAudio = false;
+      _clearPrebufferedQueue();
+      unawaited(_cleanupTempFiles());
       stateNotifier.value = currentState.copyWith(
         playbackState: TtsPlaybackState.completed,
         isLoadingAudio: false,
@@ -1220,7 +1407,7 @@ class AudioPlaybackService {
     _mediaSessionBridge.clearTransientInterruption();
     unawaited(_mediaSessionBridge.releaseAudioSession());
     _bumpGenerationAndCleanupTempFiles();
-    _awaitingSentenceIndex = 0;
+    _awaitingSentenceIndex = currentState.currentSentenceIndex;
     if (currentState.isLoadingAudio) {
       stateNotifier.value = currentState.copyWith(isLoadingAudio: false);
     }
@@ -1328,7 +1515,7 @@ class AudioPlaybackService {
     _tempRootDirFuture = null;
     _ensuredGeneration = null;
     _ensuredGenerationDirFuture = null;
-    _prebufferedQueue.clear();
+    _clearPrebufferedQueue();
     _playerCompleteSubscription?.cancel();
     _playerCompleteSubscription = null;
     try {

@@ -43,6 +43,7 @@ import '../../tts/providers/tts_session_provider.dart';
 import '../../tts/providers/tts_sleep_timer_provider.dart';
 import '../../tts/providers/voice_manager_provider.dart';
 import '../../tts/screens/voice_manager_screen.dart';
+import '../../tts/services/audio_playback_service.dart';
 import '../../tts/services/tts_text_normalizer.dart';
 
 /// Intent to toggle in-book search HUD.
@@ -179,6 +180,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   double? _currentColumnHeight;
   late final AppDatabase _db;
   late final BookSearchController _searchNotifier;
+  late final AudioPlaybackService _ttsService;
   late final TtsSessionNotifier _ttsSessionNotifier;
   late final TtsSleepTimerNotifier _sleepTimerNotifier;
 
@@ -192,6 +194,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     _db = ref.read(databaseProvider);
     _effectivePageCount = widget.document.pageCount;
     _searchNotifier = ref.read(searchControllerProvider.notifier);
+    _ttsService = ref.read(ttsServiceProvider);
     _ttsSessionNotifier = ref.read(ttsSessionProvider.notifier);
     _sleepTimerNotifier = ref.read(ttsSleepTimerProvider.notifier);
     WidgetsBinding.instance.addObserver(this);
@@ -542,6 +545,12 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   void dispose() {
     try {
       _sleepTimerNotifier.cancelOnReaderExit(widget.document.id);
+      if (!_ttsService.currentState.isPlaying) {
+        unawaited(
+          _ttsSessionNotifier.persistIfActiveDocument(widget.document.id),
+        );
+        _ttsService.unloadIdleEngine();
+      }
       _ttsSessionNotifier.markReaderMounted(widget.document.id, false);
     } catch (_) {}
     WidgetsBinding.instance.removeObserver(this);
@@ -1215,11 +1224,6 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     String? fromSentence,
     ReadingAnchor? fromAnchor,
   }) async {
-    final currentTts = ref.read(ttsStateProvider);
-    if (!currentTts.isStopped) {
-      ref.read(ttsStateProvider.notifier).stop();
-    }
-
     if (fromSentence == null && fromAnchor == null) {
       final visibleSnippet = _canvasKey.currentState
           ?.getFirstVisibleTextSnippet();
@@ -1677,6 +1681,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         AppLogger.w(
           '[ReaderScreen] PDF page $_currentPageIndex text layer is corrupted/unreadable; skipping TTS.',
         );
+        if (!ref.read(ttsStateProvider).isStopped) {
+          ref.read(ttsStateProvider.notifier).stop();
+        }
         _showUnreadablePdfTtsNotice();
         return;
       }
@@ -1688,6 +1695,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       textToRead = sanitization.sanitizedText;
 
       if (textToRead.isEmpty || !TtsTextNormalizer.hasAlphanumeric(textToRead)) {
+        if (!ref.read(ttsStateProvider).isStopped) {
+          ref.read(ttsStateProvider.notifier).stop();
+        }
         _showNoExtractableTtsTextNotice();
         return;
       }

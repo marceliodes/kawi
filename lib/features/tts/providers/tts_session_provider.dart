@@ -204,6 +204,14 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
     );
   }
 
+  /// Persists progress if [documentId] matches the currently active session.
+  /// Safe to call from `ReaderScreen.dispose()` because it checks `ref.mounted`.
+  Future<void> persistIfActiveDocument(String documentId) async {
+    if (!ref.mounted) return;
+    if (state.activeDocument?.id != documentId) return;
+    await persistCurrentProgress();
+  }
+
   Future<void> advanceToNextChapter() async {
     final doc = state.activeDocument;
     if (doc == null || _isAdvancingChapter) return;

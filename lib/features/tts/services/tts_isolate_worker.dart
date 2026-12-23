@@ -20,11 +20,16 @@ class TtsIsolateWorker {
     this._engineBridge,
     int? lookaheadDepth,
     Duration? idleUnloadTimeout,
+    int? memoryPressureCooldownUtterances,
   ]) : _hasInjectedBridge = _engineBridge != null,
        _lookaheadDepth = lookaheadDepth ?? computeLookaheadDepth(),
-       _idleUnloadTimeout = idleUnloadTimeout ?? defaultIdleUnloadTimeout;
+       _idleUnloadTimeout = idleUnloadTimeout ?? defaultIdleUnloadTimeout,
+       _memoryPressureCooldownUtterances =
+           memoryPressureCooldownUtterances ??
+           defaultMemoryPressureCooldownUtterances;
 
   static const Duration defaultIdleUnloadTimeout = Duration(minutes: 3);
+  static const int defaultMemoryPressureCooldownUtterances = 3;
   static int get defaultLookaheadDepth => computeLookaheadDepth();
 
   final SendPort _toMainPort;
@@ -32,6 +37,7 @@ class TtsIsolateWorker {
   final bool _hasInjectedBridge;
   final int _lookaheadDepth;
   final Duration _idleUnloadTimeout;
+  final int _memoryPressureCooldownUtterances;
 
   TtsEngineBridge? _engineBridge;
   RootIsolateToken? _rootIsolateToken;
@@ -47,11 +53,17 @@ class TtsIsolateWorker {
   String? _lastInitError;
 
   int _playbackGeneration = 0;
+  int _lookaheadGeneration = 0;
   int? _synthesizingIndex;
+  Future<void>? _activeSynthesisFuture;
+  int _memoryPressureCooldownRemaining = 0;
   final Set<int> _dispatchedIndices = {};
   final TtsTelemetryTracker _telemetry = TtsTelemetryTracker();
   Timer? _idleUnloadTimer;
   Future<void>? _unloadingBridgeFuture;
+
+  int get _effectiveLookaheadDepth =>
+      _memoryPressureCooldownRemaining > 0 ? 0 : _lookaheadDepth;
 
   /// Entry point called by [Isolate.spawn].
   static void entryPoint(SendPort mainSendPort) {
@@ -60,11 +72,13 @@ class TtsIsolateWorker {
   }
 
   /// Entry point factory for testing with a custom [TtsEngineBridge],
-  /// optional [lookaheadDepth], and optional [idleUnloadTimeout].
+  /// optional [lookaheadDepth], [idleUnloadTimeout], and
+  /// [memoryPressureCooldownUtterances].
   static void Function(SendPort) entryPointWithBridge(
     TtsEngineBridge Function() createBridge, {
     int? lookaheadDepth,
     Duration? idleUnloadTimeout,
+    int? memoryPressureCooldownUtterances,
   }) {
     return (SendPort mainSendPort) {
       final worker = TtsIsolateWorker(
@@ -72,6 +86,7 @@ class TtsIsolateWorker {
         createBridge(),
         lookaheadDepth,
         idleUnloadTimeout,
+        memoryPressureCooldownUtterances,
       );
       worker._init();
     };
@@ -104,8 +119,32 @@ class TtsIsolateWorker {
     } else {
       _playbackGeneration++;
     }
+    _lookaheadGeneration++;
     _synthesizingIndex = null;
     _dispatchedIndices.clear();
+  }
+
+  Future<void> _startTrackedSynthesis(Future<void> Function() task) {
+    final prev = _activeSynthesisFuture;
+    late final Future<void> current;
+    current = () async {
+      if (prev != null) {
+        try {
+          await prev;
+        } catch (_) {}
+      }
+      await task();
+    }();
+    _activeSynthesisFuture = current;
+    current.whenComplete(() {
+      if (identical(_activeSynthesisFuture, current)) {
+        _activeSynthesisFuture = null;
+        if (_state.isPlaying && _synthesizingIndex == null) {
+          _pumpLookahead();
+        }
+      }
+    });
+    return current;
   }
 
   void _handleCommand(TtsCommand command) {
@@ -220,6 +259,45 @@ class TtsIsolateWorker {
           nextIndex: nextIndex,
         );
 
+      case UnloadEngineCommand(:final generation):
+        _cancelIdleUnloadTimer();
+        if (generation != null && generation > _playbackGeneration) {
+          _playbackGeneration = generation;
+        }
+        if (!_state.isPlaying) {
+          _lookaheadGeneration++;
+          _synthesizingIndex = null;
+          _dispatchedIndices.clear();
+          unawaited(
+            _unloadEngineSession(
+              expectedStates: const {
+                TtsPlaybackState.paused,
+                TtsPlaybackState.stopped,
+                TtsPlaybackState.completed,
+              },
+            ),
+          );
+        }
+
+      case MemoryPressureCommand(:final isPlaying):
+        if (isPlaying || _state.isPlaying) {
+          _handleMemoryPressureWhilePlaying();
+        } else {
+          _cancelIdleUnloadTimer();
+          _lookaheadGeneration++;
+          _synthesizingIndex = null;
+          _dispatchedIndices.clear();
+          unawaited(
+            _unloadEngineSession(
+              expectedStates: const {
+                TtsPlaybackState.paused,
+                TtsPlaybackState.stopped,
+                TtsPlaybackState.completed,
+              },
+            ),
+          );
+        }
+
       case DisposeCommand():
         AppLogger.setIsolateForwarder(null);
         _cancelIdleUnloadTimer();
@@ -326,6 +404,13 @@ class TtsIsolateWorker {
     try {
       if (!_hasInjectedBridge) {
         if (_engineBridge != null) {
+          await _engineBridge!.stop();
+          final pendingSynth = _activeSynthesisFuture;
+          if (pendingSynth != null) {
+            try {
+              await pendingSynth;
+            } catch (_) {}
+          }
           await _engineBridge!.dispose();
           _engineBridge = null;
         }
@@ -364,6 +449,7 @@ class TtsIsolateWorker {
     int? generation,
   }) {
     _invalidateLookahead(generation);
+    _engineBridge?.stop();
     _sentences = chunks;
 
     _currentIndex = _sentences.isEmpty
@@ -474,72 +560,81 @@ class TtsIsolateWorker {
       _synthesizingIndex = targetIndex;
       final synthWatch = kReleaseMode ? null : (Stopwatch()..start());
       var didCallOnDone = false;
-      try {
-        await _engineBridge!.speak(
-          currentSentence.text,
-          rate: _state.speechRate,
-          pitch: _state.pitch,
-          isCancelled: () =>
-              _playbackGeneration != activeGen || !_state.isPlaying,
-          onDone: () {
-            didCallOnDone = true;
-          },
-          onAudioBytes: (wavBytes, durationMs) {
-            if (_playbackGeneration != activeGen) return;
+      final bridge = _engineBridge!;
+      await _startTrackedSynthesis(() async {
+        if (_playbackGeneration != activeGen || !_state.isPlaying) {
+          if (_synthesizingIndex == targetIndex) {
+            _synthesizingIndex = null;
+          }
+          return;
+        }
+        try {
+          await bridge.speak(
+            currentSentence.text,
+            rate: _state.speechRate,
+            pitch: _state.pitch,
+            isCancelled: () =>
+                _playbackGeneration != activeGen || !_state.isPlaying,
+            onDone: () {
+              didCallOnDone = true;
+            },
+            onAudioBytes: (wavBytes, durationMs) {
+              if (_playbackGeneration != activeGen) return;
+              if (_synthesizingIndex == targetIndex) {
+                _synthesizingIndex = null;
+              }
+              _dispatchedIndices.add(targetIndex);
+              synthWatch?.stop();
+              _emitTelemetry(
+                synthesisMs: synthWatch?.elapsedMilliseconds ?? 0,
+                audioDurationMs: durationMs,
+                isFirstAudio: true,
+              );
+              AppLogger.d(
+                '>>> [TTS ISOLATE] onAudioBytes: ${wavBytes.length} bytes, ${durationMs}ms for sentence index $targetIndex <<<',
+              );
+              _toMainPort.send(
+                PlayAudioBytesEvent(
+                  sentenceIndex: targetIndex,
+                  transferableWav: TransferableTypedData.fromList([wavBytes]),
+                  durationMs: durationMs,
+                  sentenceText: currentSentence.text,
+                  startAnchor: currentSentence.startAnchor,
+                  endAnchor: currentSentence.endAnchor,
+                  generation: activeGen,
+                ),
+              );
+              _pumpLookahead();
+            },
+          );
+          if (_playbackGeneration == activeGen &&
+              _state.isPlaying &&
+              !didCallOnDone &&
+              !_dispatchedIndices.contains(targetIndex)) {
             if (_synthesizingIndex == targetIndex) {
               _synthesizingIndex = null;
             }
-            _dispatchedIndices.add(targetIndex);
-            synthWatch?.stop();
-            _emitTelemetry(
-              synthesisMs: synthWatch?.elapsedMilliseconds ?? 0,
-              audioDurationMs: durationMs,
-              isFirstAudio: true,
-            );
-            AppLogger.d(
-              '>>> [TTS ISOLATE] onAudioBytes: ${wavBytes.length} bytes, ${durationMs}ms for sentence index $targetIndex <<<',
-            );
+            _state = _state.copyWith(playbackState: TtsPlaybackState.stopped);
+            AppLogger.w('[TTS Worker] TTS synthesis produced no audio.');
             _toMainPort.send(
-              PlayAudioBytesEvent(
-                sentenceIndex: targetIndex,
-                transferableWav: TransferableTypedData.fromList([wavBytes]),
-                durationMs: durationMs,
-                sentenceText: currentSentence.text,
-                startAnchor: currentSentence.startAnchor,
-                endAnchor: currentSentence.endAnchor,
-                generation: activeGen,
-              ),
+              const TtsErrorEvent('TTS synthesis produced no audio.'),
             );
-            _pumpLookahead();
-          },
-        );
-        if (_playbackGeneration == activeGen &&
-            _state.isPlaying &&
-            !didCallOnDone &&
-            !_dispatchedIndices.contains(targetIndex)) {
-          if (_synthesizingIndex == targetIndex) {
-            _synthesizingIndex = null;
           }
-          _state = _state.copyWith(playbackState: TtsPlaybackState.stopped);
-          AppLogger.w('[TTS Worker] TTS synthesis produced no audio.');
-          _toMainPort.send(
-            const TtsErrorEvent('TTS synthesis produced no audio.'),
-          );
-        }
-      } catch (e, st) {
-        if (_playbackGeneration == activeGen) {
-          if (_synthesizingIndex == targetIndex) {
-            _synthesizingIndex = null;
+        } catch (e, st) {
+          if (_playbackGeneration == activeGen) {
+            if (_synthesizingIndex == targetIndex) {
+              _synthesizingIndex = null;
+            }
+            _state = _state.copyWith(playbackState: TtsPlaybackState.stopped);
+            AppLogger.e(
+              '>>> [TTS ISOLATE] ERROR in _engineBridge.speak(): $e <<<',
+              e,
+              st,
+            );
+            _toMainPort.send(TtsErrorEvent('TTS synthesis failed: $e'));
           }
-          _state = _state.copyWith(playbackState: TtsPlaybackState.stopped);
-          AppLogger.e(
-            '>>> [TTS ISOLATE] ERROR in _engineBridge.speak(): $e <<<',
-            e,
-            st,
-          );
-          _toMainPort.send(TtsErrorEvent('TTS synthesis failed: $e'));
         }
-      }
+      });
     } else {
       AppLogger.w(
         '>>> [TTS ISOLATE] _engineBridge is null, no synthesis performed <<<',
@@ -547,16 +642,19 @@ class TtsIsolateWorker {
     }
   }
 
-  /// Pumps the lookahead window up to [_lookaheadDepth] chunks ahead of [_currentIndex].
+  /// Pumps the lookahead window up to [_effectiveLookaheadDepth] chunks ahead of [_currentIndex].
   ///
-  /// Each chunk is synthesized and dispatched to the main thread **at most once**
-  /// per generation, preventing duplicate writes or underrun double-advancement.
+  /// Strictly serialized via [_activeSynthesisFuture] so two native synthesis
+  /// calls never overlap. Each chunk is synthesized and dispatched to the main
+  /// thread **at most once** per generation.
   void _pumpLookahead() {
     if (!_state.isPlaying || _engineBridge == null) return;
-    if (_synthesizingIndex != null) return;
+    if (_synthesizingIndex != null || _activeSynthesisFuture != null) return;
+    final depth = _effectiveLookaheadDepth;
+    if (depth <= 0) return;
 
     int? targetIndex;
-    final maxTarget = (_currentIndex + _lookaheadDepth).clamp(
+    final maxTarget = (_currentIndex + depth).clamp(
       0,
       _sentences.length - 1,
     );
@@ -571,72 +669,88 @@ class TtsIsolateWorker {
     final nextIndex = targetIndex;
     _synthesizingIndex = nextIndex;
     final activeGen = _playbackGeneration;
+    final activeLookaheadGen = _lookaheadGeneration;
     final nextSentence = _sentences[nextIndex];
     final synthWatch = kReleaseMode ? null : (Stopwatch()..start());
+    final bridge = _engineBridge!;
 
     AppLogger.d(
       '>>> [TTS ISOLATE] Lookahead: Pre-buffering sentence [${nextIndex + 1}/${_sentences.length}]: "${nextSentence.text}" <<<',
     );
 
-    _engineBridge!
-        .speak(
-          nextSentence.text,
-          rate: _state.speechRate,
-          pitch: _state.pitch,
-          isCancelled: () =>
-              _playbackGeneration != activeGen || !_state.isPlaying,
-          onDone: () {},
-          onAudioBytes: (wavBytes, durationMs) {
-            if (_playbackGeneration != activeGen) {
-              return;
-            }
-            if (_synthesizingIndex == nextIndex) {
-              _synthesizingIndex = null;
-            }
-            _dispatchedIndices.add(nextIndex);
-            synthWatch?.stop();
-            _emitTelemetry(
-              synthesisMs: synthWatch?.elapsedMilliseconds ?? 0,
-              audioDurationMs: durationMs,
-              isFirstAudio: false,
-            );
-
-            AppLogger.d(
-              '>>> [TTS ISOLATE] Lookahead: Pre-buffering COMPLETE for sentence [${nextIndex + 1}/${_sentences.length}] (${wavBytes.length} bytes, ${durationMs}ms) <<<',
-            );
-
-            final transferable = TransferableTypedData.fromList([wavBytes]);
-            if (_currentIndex == nextIndex) {
-              _toMainPort.send(
-                PlayAudioBytesEvent(
-                  sentenceIndex: nextIndex,
-                  transferableWav: transferable,
-                  durationMs: durationMs,
-                  sentenceText: nextSentence.text,
-                  startAnchor: nextSentence.startAnchor,
-                  endAnchor: nextSentence.endAnchor,
-                  generation: activeGen,
-                ),
+    unawaited(
+      _startTrackedSynthesis(() async {
+        if (_playbackGeneration != activeGen ||
+            _lookaheadGeneration != activeLookaheadGen ||
+            !_state.isPlaying) {
+          if (_synthesizingIndex == nextIndex) {
+            _synthesizingIndex = null;
+          }
+          return;
+        }
+        try {
+          await bridge.speak(
+            nextSentence.text,
+            rate: _state.speechRate,
+            pitch: _state.pitch,
+            isCancelled: () =>
+                _playbackGeneration != activeGen ||
+                _lookaheadGeneration != activeLookaheadGen ||
+                !_state.isPlaying,
+            onDone: () {},
+            onAudioBytes: (wavBytes, durationMs) {
+              if (_playbackGeneration != activeGen ||
+                  _lookaheadGeneration != activeLookaheadGen) {
+                return;
+              }
+              if (_synthesizingIndex == nextIndex) {
+                _synthesizingIndex = null;
+              }
+              _dispatchedIndices.add(nextIndex);
+              synthWatch?.stop();
+              _emitTelemetry(
+                synthesisMs: synthWatch?.elapsedMilliseconds ?? 0,
+                audioDurationMs: durationMs,
+                isFirstAudio: false,
               );
-            } else {
-              _toMainPort.send(
-                PrebufferedAudioBytesEvent(
-                  sentenceIndex: nextIndex,
-                  transferableWav: transferable,
-                  durationMs: durationMs,
-                  sentenceText: nextSentence.text,
-                  startAnchor: nextSentence.startAnchor,
-                  endAnchor: nextSentence.endAnchor,
-                  generation: activeGen,
-                ),
-              );
-            }
 
-            _pumpLookahead();
-          },
-        )
-        .catchError((e, st) {
-          if (_playbackGeneration == activeGen) {
+              AppLogger.d(
+                '>>> [TTS ISOLATE] Lookahead: Pre-buffering COMPLETE for sentence [${nextIndex + 1}/${_sentences.length}] (${wavBytes.length} bytes, ${durationMs}ms) <<<',
+              );
+
+              final transferable = TransferableTypedData.fromList([wavBytes]);
+              if (_currentIndex == nextIndex) {
+                _toMainPort.send(
+                  PlayAudioBytesEvent(
+                    sentenceIndex: nextIndex,
+                    transferableWav: transferable,
+                    durationMs: durationMs,
+                    sentenceText: nextSentence.text,
+                    startAnchor: nextSentence.startAnchor,
+                    endAnchor: nextSentence.endAnchor,
+                    generation: activeGen,
+                  ),
+                );
+              } else {
+                _toMainPort.send(
+                  PrebufferedAudioBytesEvent(
+                    sentenceIndex: nextIndex,
+                    transferableWav: transferable,
+                    durationMs: durationMs,
+                    sentenceText: nextSentence.text,
+                    startAnchor: nextSentence.startAnchor,
+                    endAnchor: nextSentence.endAnchor,
+                    generation: activeGen,
+                  ),
+                );
+              }
+
+              _pumpLookahead();
+            },
+          );
+        } catch (e, st) {
+          if (_playbackGeneration == activeGen &&
+              _lookaheadGeneration == activeLookaheadGen) {
             if (_synthesizingIndex == nextIndex) {
               _synthesizingIndex = null;
             }
@@ -646,7 +760,22 @@ class TtsIsolateWorker {
               st,
             );
           }
-        });
+        }
+      }),
+    );
+  }
+
+  void _handleMemoryPressureWhilePlaying() {
+    AppLogger.w(
+      '>>> [TTS ISOLATE] Memory pressure during playback; evicting lookahead and capping depth to 0 for $_memoryPressureCooldownUtterances utterance(s) <<<',
+    );
+    _lookaheadGeneration++;
+    _dispatchedIndices.removeWhere((idx) => idx > _currentIndex);
+    _memoryPressureCooldownRemaining = _memoryPressureCooldownUtterances;
+    if (_synthesizingIndex != null && _synthesizingIndex! > _currentIndex) {
+      _synthesizingIndex = null;
+      _engineBridge?.stop();
+    }
   }
 
   void _emitTelemetry({
@@ -684,6 +813,7 @@ class TtsIsolateWorker {
     _state = _state.copyWith(playbackState: TtsPlaybackState.paused);
     _emitState();
     _toMainPort.send(PauseAudioEvent(generation: _playbackGeneration));
+    _scheduleIdleUnloadTimer();
   }
 
   void _pauseAtSentence(int sentenceIndex, {int? generation}) {
@@ -692,6 +822,7 @@ class TtsIsolateWorker {
     if (_sentences.isEmpty) {
       _state = _state.copyWith(playbackState: TtsPlaybackState.paused);
       _emitState();
+      _scheduleIdleUnloadTimer();
       return;
     }
     _currentIndex = sentenceIndex.clamp(0, _sentences.length - 1);
@@ -706,6 +837,7 @@ class TtsIsolateWorker {
       clearSentenceAnchors: chunk.startAnchor == null,
     );
     _emitState();
+    _scheduleIdleUnloadTimer();
   }
 
   void _cancelIdleUnloadTimer() {
@@ -715,52 +847,86 @@ class TtsIsolateWorker {
 
   void _scheduleIdleUnloadTimer() {
     _cancelIdleUnloadTimer();
-    if (_state.isPaused || _state.isPlaying) return;
-    if (_engineBridge == null && _initializingBridgeFuture == null) return;
+    if (_state.isPlaying) return;
+    if (_engineBridge == null &&
+        _initializingBridgeFuture == null &&
+        _activeSynthesisFuture == null) {
+      return;
+    }
     _idleUnloadTimer = Timer(_idleUnloadTimeout, () {
       _idleUnloadTimer = null;
-      unawaited(_unloadIdleSession());
+      unawaited(
+        _unloadEngineSession(
+          expectedStates: const {
+            TtsPlaybackState.paused,
+            TtsPlaybackState.stopped,
+            TtsPlaybackState.completed,
+          },
+          reason: 'idle timeout (${_idleUnloadTimeout.inMilliseconds}ms)',
+        ),
+      );
     });
   }
 
-  Future<void> _unloadIdleSession() async {
-    if (!_state.isStopped && !_state.isCompleted) return;
-    if (_synthesizingIndex != null) return;
-
-    if (_initializingBridgeFuture != null) {
-      try {
-        await _initializingBridgeFuture;
-      } catch (_) {}
-      if ((!_state.isStopped && !_state.isCompleted) ||
-          _synthesizingIndex != null) {
-        return;
-      }
+  Future<void> _unloadEngineSession({
+    required Set<TtsPlaybackState> expectedStates,
+    String reason = 'explicit unload',
+  }) async {
+    if (_unloadingBridgeFuture != null) {
+      return _unloadingBridgeFuture!;
     }
-
-    final bridge = _engineBridge;
-    if (bridge == null || !bridge.isInitialized) return;
-
-    AppLogger.d(
-      '>>> [TTS ISOLATE] Idle timeout (${_idleUnloadTimeout.inMilliseconds}ms) reached; unloading TTS engine session <<<',
-    );
-
-    if (!_hasInjectedBridge) {
-      _engineBridge = null;
-    }
-    _activeVoiceId = null;
-    _activeEngineType = null;
+    if (!expectedStates.contains(_state.playbackState)) return;
 
     final unloadFuture = () async {
+      if (_synthesizingIndex != null || _activeSynthesisFuture != null) {
+        await _engineBridge?.stop();
+      }
+      final pendingSynth = _activeSynthesisFuture;
+      if (pendingSynth != null) {
+        try {
+          await pendingSynth;
+        } catch (_) {}
+      }
+      final pendingInit = _initializingBridgeFuture;
+      if (pendingInit != null) {
+        try {
+          await pendingInit;
+        } catch (_) {}
+      }
+      if (!expectedStates.contains(_state.playbackState)) {
+        return;
+      }
+
+      _dispatchedIndices.clear();
+      _synthesizingIndex = null;
+
+      final bridge = _engineBridge;
+      if (bridge == null || !bridge.isInitialized) return;
+
+      AppLogger.d(
+        '>>> [TTS ISOLATE] Unloading TTS engine session ($reason) <<<',
+      );
+
+      if (!_hasInjectedBridge) {
+        _engineBridge = null;
+      }
+      _activeVoiceId = null;
+      _activeEngineType = null;
+
       try {
         await bridge.dispose();
       } catch (e, st) {
         AppLogger.w(
-          '>>> [TTS ISOLATE] Error unloading idle TTS session: $e <<<',
+          '>>> [TTS ISOLATE] Error unloading TTS session: $e <<<',
           e,
           st,
         );
       }
+      _toMainPort.send(
+        EngineSessionUnloadedEvent(generation: _playbackGeneration),
+      );
     }();
+
     _unloadingBridgeFuture = unloadFuture;
     try {
       await unloadFuture;
@@ -772,6 +938,7 @@ class TtsIsolateWorker {
   }
 
   void _stop({int? generation}) {
+    _cancelIdleUnloadTimer();
     _invalidateLookahead(generation);
     _engineBridge?.stop();
     _state = _state.copyWith(
@@ -779,7 +946,12 @@ class TtsIsolateWorker {
     );
     _emitState();
     _toMainPort.send(StopAudioEvent(generation: _playbackGeneration));
-    _scheduleIdleUnloadTimer();
+    unawaited(
+      _unloadEngineSession(
+        expectedStates: const {TtsPlaybackState.stopped},
+        reason: 'explicit stop',
+      ),
+    );
   }
 
   void _nextSentence({int? generation}) {
@@ -834,6 +1006,10 @@ class TtsIsolateWorker {
     final targetIndex = nextIndex ?? (_currentIndex + 1);
     if (targetIndex < _sentences.length) {
       _currentIndex = targetIndex;
+      _dispatchedIndices.removeWhere((idx) => idx < _currentIndex);
+      if (_memoryPressureCooldownRemaining > 0) {
+        _memoryPressureCooldownRemaining--;
+      }
       final chunk = _sentences[_currentIndex];
       AppLogger.d(
         '[TTS Worker] Utterance completed. Advancing to sentence [${_currentIndex + 1}/${_sentences.length}] (alreadyPlaying: $alreadyPlaying)',

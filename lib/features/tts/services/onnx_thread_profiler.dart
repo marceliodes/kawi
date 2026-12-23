@@ -71,11 +71,15 @@ OnnxThreadConfig computeOnnxThreadConfig({
 }
 
 /// Computes adaptive lookahead synthesis depth based on [processorCount]
-/// (defaulting to [Platform.numberOfProcessors]).
+/// (defaulting to [Platform.numberOfProcessors]) and [isAndroid] (defaulting
+/// to `!kIsWeb && Platform.isAndroid`).
 ///
-/// Uses 1 on `<= 4` core machines so low-end laptops don't stay pegged at
-/// 100% CPU pre-synthesizing 3 sentences ahead, and 3 on higher-core CPUs.
-int computeLookaheadDepth({int? processorCount}) {
+/// Always uses `1` on Android so 8-core big.LITTLE 4 GB phones (e.g., Poco M5)
+/// never pre-synthesize 3 sentences ahead. On desktop, uses `1` on `<= 4` core
+/// machines and `3` on higher-core CPUs.
+int computeLookaheadDepth({int? processorCount, bool? isAndroid}) {
+  final effectiveIsAndroid = isAndroid ?? (!kIsWeb && Platform.isAndroid);
+  if (effectiveIsAndroid) return 1;
   final cores = (processorCount ?? Platform.numberOfProcessors).clamp(1, 128);
   return cores <= 4 ? 1 : 3;
 }

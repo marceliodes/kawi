@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:isolate';
 
 import 'package:flutter/services.dart';
@@ -12,6 +13,8 @@ class _SpyIdleBridge extends MockTtsEngineBridge {
   _SpyIdleBridge(this.spyPort);
 
   final SendPort spyPort;
+  bool _disposing = false;
+  int _activeCalls = 0;
 
   @override
   Future<void> initialize({
@@ -19,24 +22,120 @@ class _SpyIdleBridge extends MockTtsEngineBridge {
     RootIsolateToken? rootIsolateToken,
   }) async {
     await super.initialize(voice: voice, rootIsolateToken: rootIsolateToken);
-    spyPort.send('init');
+    spyPort.send('init:${voice.id}');
+  }
+
+  @override
+  Future<void> speak(
+    String text, {
+    double rate = 1.0,
+    double pitch = 1.0,
+    bool Function()? isCancelled,
+    required UtteranceDoneCallback onDone,
+    AudioBytesCallback? onAudioBytes,
+  }) async {
+    _activeCalls++;
+    if (_activeCalls > 1) {
+      spyPort.send('overlap:$_activeCalls');
+    }
+    spyPort.send('speak_start:$text');
+    try {
+      return await super.speak(
+        text,
+        rate: rate,
+        pitch: pitch,
+        isCancelled: isCancelled,
+        onDone: onDone,
+        onAudioBytes: onAudioBytes,
+      );
+    } finally {
+      _activeCalls--;
+      spyPort.send('speak_end:$text');
+    }
   }
 
   @override
   Future<void> dispose() async {
+    if (_activeCalls > 0 || _disposing) {
+      spyPort.send('dispose_race:$_activeCalls');
+    }
+    _disposing = true;
     await super.dispose();
+    _disposing = false;
     spyPort.send('dispose');
+  }
+}
+
+class _GatedSpyBridge extends _SpyIdleBridge {
+  _GatedSpyBridge(super.spyPort, this.gateFilePath, this.enteredFilePath);
+
+  final String gateFilePath;
+  final String enteredFilePath;
+
+  @override
+  Future<void> speak(
+    String text, {
+    double rate = 1.0,
+    double pitch = 1.0,
+    bool Function()? isCancelled,
+    required UtteranceDoneCallback onDone,
+    AudioBytesCallback? onAudioBytes,
+  }) async {
+    _activeCalls++;
+    if (_activeCalls > 1) {
+      spyPort.send('overlap:$_activeCalls');
+    }
+    spyPort.send('speak_start:$text');
+    try {
+      final gateFile = File(gateFilePath);
+      if (gateFile.existsSync()) {
+        File(enteredFilePath).writeAsStringSync(text);
+        final deadline = DateTime.now().add(const Duration(seconds: 5));
+        while (gateFile.existsSync() && DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+      }
+      if (isCancelled?.call() == true) {
+        return;
+      }
+      return await super.speak(
+        text,
+        rate: rate,
+        pitch: pitch,
+        isCancelled: isCancelled,
+        onDone: onDone,
+        onAudioBytes: onAudioBytes,
+      );
+    } finally {
+      _activeCalls--;
+      spyPort.send('speak_end:$text');
+    }
   }
 }
 
 void Function(SendPort) _spyIdleEntryPoint(
   SendPort spySendPort,
-  Duration idleTimeout,
-) {
+  Duration idleTimeout, {
+  int lookaheadDepth = 1,
+  int memoryPressureCooldownUtterances = 3,
+}) {
   return TtsIsolateWorker.entryPointWithBridge(
     () => _SpyIdleBridge(spySendPort),
-    lookaheadDepth: 1,
+    lookaheadDepth: lookaheadDepth,
     idleUnloadTimeout: idleTimeout,
+    memoryPressureCooldownUtterances: memoryPressureCooldownUtterances,
+  );
+}
+
+void Function(SendPort) _gatedSpyEntryPoint(
+  SendPort spySendPort,
+  String gatePath,
+  String enteredPath,
+) {
+  return TtsIsolateWorker.entryPointWithBridge(
+    () => _GatedSpyBridge(spySendPort, gatePath, enteredPath),
+    lookaheadDepth: 1,
+    idleUnloadTimeout: const Duration(minutes: 5),
   );
 }
 
@@ -564,7 +663,7 @@ void main() {
       expect(identical(preFirst, preSecond), isTrue);
     });
 
-    test('idle session unload disposes engine after StopCommand and transparently reloads on next PlayCommand', () async {
+    test('StopCommand unloads engine immediately and PlayCommand transparently reloads from exact saved sentence index', () async {
       final workerPort = ReceivePort();
       final workerStream = StreamController<dynamic>.broadcast();
       workerPort.listen(workerStream.add);
@@ -576,16 +675,23 @@ void main() {
 
       final readyCompleter = Completer<SendPort>();
       final playedEvents = <PlayAudioBytesEvent>[];
+      final unloadedEvents = <EngineSessionUnloadedEvent>[];
+      var latestIndex = 0;
       workerStream.stream.listen((message) {
         if (message is IsolateReadyEvent && !readyCompleter.isCompleted) {
           readyCompleter.complete(message.isolateSendPort);
         } else if (message is PlayAudioBytesEvent) {
           playedEvents.add(message);
+        } else if (message is EngineSessionUnloadedEvent) {
+          unloadedEvents.add(message);
+        } else if (message is StateUpdatedEvent) {
+          latestIndex = message.state.currentSentenceIndex;
         }
       });
 
       final idleIsolate = await Isolate.spawn(
-        _spyIdleEntryPoint(spyPort.sendPort, const Duration(milliseconds: 80)),
+        // Use long timeout to prove StopCommand unloads immediately rather than waiting.
+        _spyIdleEntryPoint(spyPort.sendPort, const Duration(minutes: 5)),
         workerPort.sendPort,
       );
       addTearDown(() {
@@ -604,26 +710,37 @@ void main() {
       );
 
       port.send(const ConfigureVoiceCommand(voice: voice));
-      port.send(const LoadTextCommand('First sentence. Second sentence.'));
+      port.send(const LoadTextCommand('First sentence. Second sentence. Third sentence.'));
       port.send(const PlayCommand());
 
       await waitUntil(() => playedEvents.length == 1);
+      expect(playedEvents.first.sentenceIndex, equals(0));
       expect(playedEvents.first.materializeWavBytes(), isNotEmpty);
-      expect(spyEvents.where((e) => e == 'init').length, equals(1));
+      expect(spyEvents.where((e) => e.startsWith('init:')).length, equals(1));
       expect(spyEvents.where((e) => e == 'dispose').length, equals(0));
 
-      // Stop playback -> idle timer triggers session unload
-      port.send(const StopCommand());
-      await waitUntil(() => spyEvents.where((e) => e == 'dispose').length == 1);
+      // Advance to sentence 1 before stopping.
+      port.send(const UtteranceCompletedCommand(nextIndex: 1));
+      await waitUntil(() => latestIndex == 1);
 
-      // Next PlayCommand transparently re-initializes the bridge and plays
+      // Explicit StopCommand unloads IMMEDIATELY and emits EngineSessionUnloadedEvent.
+      port.send(const StopCommand());
+      await waitUntil(
+        () =>
+            spyEvents.where((e) => e == 'dispose').length == 1 &&
+            unloadedEvents.length == 1,
+      );
+
+      // Next PlayCommand transparently re-initializes the bridge and resumes at sentence 1.
+      playedEvents.clear();
       port.send(const PlayCommand());
-      await waitUntil(() => playedEvents.length == 2);
-      expect(spyEvents.where((e) => e == 'init').length, equals(2));
-      expect(playedEvents.last.wavBytes, isNotEmpty);
+      await waitUntil(() => playedEvents.length == 1);
+      expect(spyEvents.where((e) => e.startsWith('init:')).length, equals(2));
+      expect(playedEvents.single.sentenceIndex, equals(1));
+      expect(playedEvents.single.wavBytes, isNotEmpty);
     });
 
-    test('idle session unload triggers after completed, does NOT trigger while paused, and cancels on new command', () async {
+    test('paused and completed states unload after idleUnloadTimeout and cancel on new command', () async {
       final workerPort = ReceivePort();
       final workerStream = StreamController<dynamic>.broadcast();
       workerPort.listen(workerStream.add);
@@ -634,15 +751,17 @@ void main() {
       });
 
       final readyCompleter = Completer<SendPort>();
-      var playCount = 0;
+      final playedEvents = <PlayAudioBytesEvent>[];
       TtsPlaybackState latestState = TtsPlaybackState.stopped;
+      var latestIndex = 0;
       workerStream.stream.listen((message) {
         if (message is IsolateReadyEvent && !readyCompleter.isCompleted) {
           readyCompleter.complete(message.isolateSendPort);
         } else if (message is PlayAudioBytesEvent) {
-          playCount++;
+          playedEvents.add(message);
         } else if (message is StateUpdatedEvent) {
           latestState = message.state.playbackState;
+          latestIndex = message.state.currentSentenceIndex;
         }
       });
 
@@ -666,30 +785,197 @@ void main() {
       );
 
       port.send(const ConfigureVoiceCommand(voice: voice));
-      port.send(const LoadTextCommand('Only one sentence.'));
+      port.send(const LoadTextCommand('Sentence zero. Sentence one.'));
       port.send(const PlayCommand());
-      await waitUntil(() => playCount == 1);
+      await waitUntil(() => playedEvents.length == 1);
 
-      // 1) While paused, idle unload MUST NOT fire even past timeout
+      // 1) Pause starts idle timer; a PlayCommand before timeout cancels unload.
       port.send(const PauseCommand());
       await waitUntil(() => latestState == TtsPlaybackState.paused);
-      await Future<void>.delayed(const Duration(milliseconds: 180));
-      expect(spyEvents.where((e) => e == 'dispose').length, equals(0));
-
-      // 2) Stop starts idle timer, but a new LoadTextCommand before timeout cancels it
-      port.send(const StopCommand());
-      await waitUntil(() => latestState == TtsPlaybackState.stopped);
       await Future<void>.delayed(const Duration(milliseconds: 30));
-      port.send(const LoadTextCommand('Fresh sentence after cancel.'));
+      port.send(const PlayCommand());
       await Future<void>.delayed(const Duration(milliseconds: 140));
       expect(spyEvents.where((e) => e == 'dispose').length, equals(0));
 
-      // 3) Reaching completed triggers idle session unload after timeout
-      port.send(const PlayCommand());
-      await waitUntil(() => playCount == 2);
+      // 2) Staying paused past idleUnloadTimeout unloads the native session,
+      //    and PlayCommand transparently re-inits from the exact paused sentence.
       port.send(const UtteranceCompletedCommand(nextIndex: 1));
-      await waitUntil(() => latestState == TtsPlaybackState.completed);
+      await waitUntil(() => latestIndex == 1);
+      port.send(const PauseCommand());
+      await waitUntil(() => latestState == TtsPlaybackState.paused);
       await waitUntil(() => spyEvents.where((e) => e == 'dispose').length == 1);
+
+      playedEvents.clear();
+      port.send(const PlayCommand());
+      await waitUntil(() => playedEvents.length == 1);
+      expect(playedEvents.single.sentenceIndex, equals(1));
+      expect(spyEvents.where((e) => e.startsWith('init:')).length, equals(2));
+
+      // 3) Reaching completed triggers idle session unload after timeout.
+      port.send(const UtteranceCompletedCommand(nextIndex: 2));
+      await waitUntil(() => latestState == TtsPlaybackState.completed);
+      await waitUntil(() => spyEvents.where((e) => e == 'dispose').length == 2);
+    });
+
+    test('MemoryPressureCommand keeps active playback alive, caps lookahead for cooldown, and unloads when paused', () async {
+      final workerPort = ReceivePort();
+      final workerStream = StreamController<dynamic>.broadcast();
+      workerPort.listen(workerStream.add);
+      final spyPort = ReceivePort();
+      final spyEvents = <String>[];
+      spyPort.listen((msg) {
+        if (msg is String) spyEvents.add(msg);
+      });
+
+      final readyCompleter = Completer<SendPort>();
+      final playedIndices = <int>[];
+      final prebufferedIndices = <int>[];
+      workerStream.stream.listen((message) {
+        if (message is IsolateReadyEvent && !readyCompleter.isCompleted) {
+          readyCompleter.complete(message.isolateSendPort);
+        } else if (message is PlayAudioBytesEvent) {
+          playedIndices.add(message.sentenceIndex);
+        } else if (message is PrebufferedAudioBytesEvent) {
+          prebufferedIndices.add(message.sentenceIndex);
+        }
+      });
+
+      final mpIsolate = await Isolate.spawn(
+        _spyIdleEntryPoint(
+          spyPort.sendPort,
+          const Duration(minutes: 5),
+          lookaheadDepth: 1,
+          memoryPressureCooldownUtterances: 2,
+        ),
+        workerPort.sendPort,
+      );
+      addTearDown(() {
+        mpIsolate.kill(priority: Isolate.immediate);
+        workerPort.close();
+        workerStream.close();
+        spyPort.close();
+      });
+
+      final port = await readyCompleter.future;
+      const voice = TtsVoiceModel(
+        id: 'mp-voice',
+        name: 'MP Voice',
+        engineType: TtsEngineType.mock,
+        isInstalled: true,
+      );
+      port.send(const ConfigureVoiceCommand(voice: voice));
+      port.send(
+        const LoadTextCommand(
+          'Zero sentence. One sentence. Two sentence. Three sentence. Four sentence.',
+        ),
+      );
+      port.send(const PlayCommand());
+      await waitUntil(
+        () => playedIndices.contains(0) && prebufferedIndices.contains(1),
+      );
+
+      // Memory pressure while playing MUST NOT dispose engine and MUST suppress lookahead.
+      prebufferedIndices.clear();
+      port.send(const MemoryPressureCommand(isPlaying: true));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(spyEvents.where((e) => e == 'dispose').length, equals(0));
+
+      // Sentence 1 (cooldown 2 -> 1): re-synthesized cleanly, NO lookahead for sentence 2.
+      port.send(const UtteranceCompletedCommand(nextIndex: 1));
+      await waitUntil(() => playedIndices.contains(1));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(prebufferedIndices, isEmpty);
+
+      // Sentence 2 (cooldown 1 -> 0): cooldown finishes, lookahead resumes for sentence 3.
+      port.send(const UtteranceCompletedCommand(nextIndex: 2));
+      await waitUntil(
+        () => playedIndices.contains(2) && prebufferedIndices.contains(3),
+      );
+      expect(spyEvents.where((e) => e == 'dispose').length, equals(0));
+
+      // Pause + MemoryPressureCommand(isPlaying: false) unloads immediately.
+      port.send(const PauseCommand());
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      port.send(const MemoryPressureCommand(isPlaying: false));
+      await waitUntil(() => spyEvents.where((e) => e == 'dispose').length == 1);
+    });
+
+    test('unload, memory pressure, and voice switch while speak is in flight never overlap or race dispose', () async {
+      final gateFile = File(
+        '${Directory.systemTemp.path}/kawi_worker_race_gate_$pid',
+      );
+      final enteredFile = File(
+        '${Directory.systemTemp.path}/kawi_worker_race_entered_$pid',
+      );
+      if (enteredFile.existsSync()) enteredFile.deleteSync();
+      gateFile.writeAsStringSync('hold');
+      addTearDown(() {
+        if (gateFile.existsSync()) gateFile.deleteSync();
+        if (enteredFile.existsSync()) enteredFile.deleteSync();
+      });
+
+      final workerPort = ReceivePort();
+      final workerStream = StreamController<dynamic>.broadcast();
+      workerPort.listen(workerStream.add);
+      final spyPort = ReceivePort();
+      final spyEvents = <String>[];
+      spyPort.listen((msg) {
+        if (msg is String) spyEvents.add(msg);
+      });
+
+      final readyCompleter = Completer<SendPort>();
+      workerStream.stream.listen((message) {
+        if (message is IsolateReadyEvent && !readyCompleter.isCompleted) {
+          readyCompleter.complete(message.isolateSendPort);
+        }
+      });
+
+      final raceIsolate = await Isolate.spawn(
+        _gatedSpyEntryPoint(spyPort.sendPort, gateFile.path, enteredFile.path),
+        workerPort.sendPort,
+      );
+      addTearDown(() {
+        raceIsolate.kill(priority: Isolate.immediate);
+        workerPort.close();
+        workerStream.close();
+        spyPort.close();
+      });
+
+      final port = await readyCompleter.future;
+      const v1 = TtsVoiceModel(
+        id: 'race-v1',
+        name: 'Race V1',
+        engineType: TtsEngineType.mock,
+        isInstalled: true,
+      );
+      port.send(const ConfigureVoiceCommand(voice: v1));
+      port.send(const LoadTextCommand('Gated zero. Gated one.'));
+      port.send(const PlayCommand());
+
+      await waitUntil(() => enteredFile.existsSync());
+
+      // While speak() is blocked inside the bridge, issue pause + UnloadEngineCommand +
+      // MemoryPressureCommand(isPlaying: false).
+      port.send(const PauseCommand());
+      port.send(const UnloadEngineCommand());
+      port.send(const MemoryPressureCommand(isPlaying: false));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      // Bridge must NOT have been disposed while speak() is still active.
+      expect(spyEvents.where((e) => e == 'dispose'), isEmpty);
+      expect(spyEvents.where((e) => e.startsWith('dispose_race:')), isEmpty);
+      expect(spyEvents.where((e) => e.startsWith('overlap:')), isEmpty);
+
+      // Release gate -> speak exits cleanly, THEN dispose runs strictly afterwards.
+      gateFile.deleteSync();
+      await waitUntil(() => spyEvents.contains('dispose'));
+
+      expect(spyEvents.where((e) => e.startsWith('dispose_race:')), isEmpty);
+      expect(spyEvents.where((e) => e.startsWith('overlap:')), isEmpty);
+      final speakEndIdx = spyEvents.indexWhere((e) => e.startsWith('speak_end:'));
+      final disposeIdx = spyEvents.indexOf('dispose');
+      expect(speakEndIdx, greaterThanOrEqualTo(0));
+      expect(disposeIdx, greaterThan(speakEndIdx));
     });
   });
 }
