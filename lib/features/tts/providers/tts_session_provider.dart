@@ -68,12 +68,24 @@ class TtsSessionState {
 /// Headless coordinator that owns chapter-to-chapter TTS continuation,
 /// Android MediaSession metadata, and background progress persistence.
 class TtsSessionNotifier extends Notifier<TtsSessionState> {
+  static const Duration midChapterPersistInterval = Duration(seconds: 10);
+  static const int midChapterPersistSentenceStep = 5;
+
   AudioPlaybackService? _service;
   TtsPlaybackState _lastPlaybackState = TtsPlaybackState.stopped;
   bool _isAdvancingChapter = false;
   int _sessionGeneration = 0;
+  int? _lastPersistedSentenceIndex;
+  int? _lastPersistedChapterIndex;
+  DateTime? _lastProgressPersistTime;
 
   bool get isAdvancingChapter => _isAdvancingChapter;
+
+  void _resetPersistThrottle() {
+    _lastPersistedSentenceIndex = null;
+    _lastPersistedChapterIndex = null;
+    _lastProgressPersistTime = null;
+  }
 
   @override
   TtsSessionState build() {
@@ -133,12 +145,15 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
     String? fromSentence,
     ReadingAnchor? fromAnchor,
     String? preExtractedText,
+    int startSentenceIndex = 0,
   }) async {
     final generation = ++_sessionGeneration;
     _isAdvancingChapter = false;
+    _resetPersistThrottle();
 
     final effectiveTotal = totalChapters > 0 ? totalChapters : 1;
     final clampedChapter = chapterIndex.clamp(0, effectiveTotal - 1);
+    final safeStartSentence = startSentenceIndex < 0 ? 0 : startSentenceIndex;
 
     state = state.copyWith(
       activeDocument: document,
@@ -151,9 +166,25 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
       final fallbackTitle = _fallbackChapterTitle(document, clampedChapter);
       state = state.copyWith(activeChapterTitle: fallbackTitle);
       _updateMediaMetadata(document, clampedChapter, fallbackTitle);
-      unawaited(_persistProgress(document, clampedChapter, fallbackTitle));
-      ref.read(ttsStateProvider.notifier).speak(preExtractedText);
-      unawaited(_resolveAndSyncMetadata(document, clampedChapter, generation));
+      unawaited(
+        _persistProgress(
+          document,
+          clampedChapter,
+          fallbackTitle,
+          sentenceIndex: safeStartSentence,
+        ),
+      );
+      ref
+          .read(ttsStateProvider.notifier)
+          .speak(preExtractedText, startSentenceIndex: safeStartSentence);
+      unawaited(
+        _resolveAndSyncMetadata(
+          document,
+          clampedChapter,
+          generation,
+          initialSentenceIndex: safeStartSentence,
+        ),
+      );
       return true;
     }
 
@@ -181,6 +212,7 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
     }
 
     ref.read(ttsSleepTimerProvider.notifier).cancel();
+    _resetPersistThrottle();
 
     state = state.copyWith(
       clearActiveDocument: true,
@@ -222,6 +254,38 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
     final prevPlayback = _lastPlaybackState;
     _lastPlaybackState = next.playbackState;
 
+    if (next.playbackState == TtsPlaybackState.playing &&
+        state.activeDocument != null &&
+        !_isAdvancingChapter) {
+      final doc = state.activeDocument!;
+      final chapterChanged =
+          _lastPersistedChapterIndex != state.activeChapterIndex;
+      final sentenceChanged =
+          _lastPersistedSentenceIndex != next.currentSentenceIndex;
+      if (chapterChanged || sentenceChanged) {
+        final now = DateTime.now();
+        final lastTime = _lastProgressPersistTime;
+        final elapsedOk =
+            lastTime == null ||
+            now.difference(lastTime) >= midChapterPersistInterval;
+        final sentenceStepOk =
+            _lastPersistedSentenceIndex != null &&
+            (next.currentSentenceIndex - _lastPersistedSentenceIndex!).abs() >=
+                midChapterPersistSentenceStep;
+        if (chapterChanged || elapsedOk || sentenceStepOk) {
+          unawaited(
+            _persistProgress(
+              doc,
+              state.activeChapterIndex,
+              state.activeChapterTitle,
+              sentenceIndex: next.currentSentenceIndex,
+              anchorOverride: next.currentSentenceStartAnchor,
+            ),
+          );
+        }
+      }
+    }
+
     if (prevPlayback != TtsPlaybackState.paused &&
         next.playbackState == TtsPlaybackState.paused) {
       final doc = state.activeDocument;
@@ -232,6 +296,7 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
             state.activeChapterIndex,
             state.activeChapterTitle,
             sentenceIndex: next.currentSentenceIndex,
+            anchorOverride: next.currentSentenceStartAnchor,
           ),
         );
       }
@@ -250,8 +315,10 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
           chapter,
           title,
           sentenceIndex: next.currentSentenceIndex,
+          anchorOverride: next.currentSentenceStartAnchor,
         ),
       );
+      _resetPersistThrottle();
       state = state.copyWith(
         clearActiveDocument: true,
         clearChapterTitle: true,
@@ -282,8 +349,12 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
             savedChapter,
             savedTitle,
             sentenceIndex: savedSentence,
+            anchorOverride: hasNextUnit
+                ? null
+                : next.currentSentenceStartAnchor,
           ),
         );
+        _resetPersistThrottle();
         state = state.copyWith(
           clearActiveDocument: true,
           clearChapterTitle: true,
@@ -405,18 +476,35 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
         final fallbackTitle = _fallbackChapterTitle(document, chapterIndex);
         if (!ref.mounted || generation != _sessionGeneration) return false;
 
+        final startAnchor = chunks[startIndex].startAnchor;
         state = state.copyWith(
           activeDocument: document,
           activeChapterIndex: chapterIndex,
           activeChapterTitle: fallbackTitle,
         );
         _updateMediaMetadata(document, chapterIndex, fallbackTitle);
-        unawaited(_persistProgress(document, chapterIndex, fallbackTitle));
+        unawaited(
+          _persistProgress(
+            document,
+            chapterIndex,
+            fallbackTitle,
+            sentenceIndex: startIndex,
+            anchorOverride: startAnchor,
+          ),
+        );
 
         ref
             .read(ttsStateProvider.notifier)
             .speakChunks(chunks, startSentenceIndex: startIndex);
-        unawaited(_resolveAndSyncMetadata(document, chapterIndex, generation));
+        unawaited(
+          _resolveAndSyncMetadata(
+            document,
+            chapterIndex,
+            generation,
+            initialSentenceIndex: startIndex,
+            initialAnchor: startAnchor,
+          ),
+        );
         return true;
       }
 
@@ -533,8 +621,10 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
   Future<void> _resolveAndSyncMetadata(
     DocumentEntry document,
     int chapterIndex,
-    int generation,
-  ) async {
+    int generation, {
+    int? initialSentenceIndex,
+    ReadingAnchor? initialAnchor,
+  }) async {
     final title = await _resolveChapterTitle(document, chapterIndex);
     if (!ref.mounted || generation != _sessionGeneration) return;
     if (state.activeDocument?.id != document.id ||
@@ -543,7 +633,28 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
     }
     state = state.copyWith(activeChapterTitle: title);
     _updateMediaMetadata(document, chapterIndex, title);
-    unawaited(_persistProgress(document, chapterIndex, title));
+    final liveState = _service?.currentState;
+    final liveAnchor = liveState?.currentSentenceStartAnchor;
+    final hasLiveChapterState =
+        liveState != null &&
+        ((liveAnchor != null && liveAnchor.chapterIndex == chapterIndex) ||
+            (!document.isReflowable && liveState.totalSentences > 0));
+    final resolvedSentence = hasLiveChapterState
+        ? liveState.currentSentenceIndex
+        : (initialSentenceIndex ?? 0);
+    final resolvedAnchor =
+        (liveAnchor != null && liveAnchor.chapterIndex == chapterIndex)
+        ? liveAnchor
+        : initialAnchor;
+    unawaited(
+      _persistProgress(
+        document,
+        chapterIndex,
+        title,
+        sentenceIndex: resolvedSentence,
+        anchorOverride: resolvedAnchor,
+      ),
+    );
   }
 
   Future<String> _resolveChapterTitle(
@@ -624,11 +735,16 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
     int chapterIndex,
     String? chapterTitle, {
     int sentenceIndex = 0,
+    ReadingAnchor? anchorOverride,
   }) async {
+    _lastPersistedChapterIndex = chapterIndex;
+    _lastPersistedSentenceIndex = sentenceIndex;
+    _lastProgressPersistTime = DateTime.now();
+    final totalChaptersSnapshot = ref.mounted ? state.totalChapters : 0;
     try {
       final db = ref.read(databaseProvider);
       final ttsState = ref.read(ttsStateProvider);
-      final ttsAnchor = ttsState.currentSentenceStartAnchor;
+      final ttsAnchor = anchorOverride ?? ttsState.currentSentenceStartAnchor;
       final matchingAnchor =
           (ttsAnchor != null && ttsAnchor.chapterIndex == chapterIndex)
           ? ttsAnchor
@@ -657,7 +773,7 @@ class TtsSessionNotifier extends Notifier<TtsSessionState> {
           intraFraction =
               (sentenceIndex / ttsState.totalSentences).clamp(0.0, 1.0);
         }
-        final total = weights.isNotEmpty ? weights.length : state.totalChapters;
+        final total = weights.isNotEmpty ? weights.length : totalChaptersSnapshot;
         if (total > 0) {
           progressFraction =
               ReadingProgressCalculator.computeWeightedBookProgress(

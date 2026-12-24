@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kawi/core/database/app_database.dart';
 import 'package:kawi/core/database/database_provider.dart';
+import 'package:kawi/core/utils/wav_encoder.dart';
 import 'package:kawi/features/reader/models/document_models.dart';
 import 'package:kawi/features/reader/providers/document_content_provider.dart';
 import 'package:kawi/features/reader/services/document_extractor.dart';
@@ -44,7 +45,14 @@ class _FullSpyMediaSessionBridge implements MediaSessionBridge {
     ({String id, String title, String album, String? artist, Uri? artUri})
   >
   metadataUpdates = [];
-  final List<({TtsPlaybackState playbackState, int sentenceIndex, int total})>
+  final List<
+    ({
+      TtsPlaybackState playbackState,
+      int sentenceIndex,
+      int total,
+      bool isLoadingAudio,
+    })
+  >
   playbackStateUpdates = [];
 
   int prepareCount = 0;
@@ -93,11 +101,13 @@ class _FullSpyMediaSessionBridge implements MediaSessionBridge {
     required TtsPlaybackState playbackState,
     required int sentenceIndex,
     required int totalSentences,
+    bool isLoadingAudio = false,
   }) {
     playbackStateUpdates.add((
       playbackState: playbackState,
       sentenceIndex: sentenceIndex,
       total: totalSentences,
+      isLoadingAudio: isLoadingAudio,
     ));
   }
 
@@ -203,6 +213,91 @@ void main() {
       expect(nextCount, equals(1));
       expect(prevCount, equals(1));
     });
+
+    test(
+      'KawiAudioHandler stops on notification delete and paused task removal, but keeps playing on active task removal',
+      () async {
+        var playing = false;
+        var stopCount = 0;
+        final handler = KawiAudioHandler(
+          callbacks: MediaSessionCallbacks(
+            isPlaying: () => playing,
+            onPlay: () => playing = true,
+            onPause: () => playing = false,
+            onStop: () {
+              playing = false;
+              stopCount++;
+            },
+            onNext: () {},
+            onPrevious: () {},
+          ),
+        );
+
+        // Active playback + task removed -> keep playing
+        playing = true;
+        await handler.onTaskRemoved();
+        expect(stopCount, equals(0));
+        expect(playing, isTrue);
+
+        // Paused + task removed -> stop & unload
+        playing = false;
+        await handler.onTaskRemoved();
+        expect(stopCount, equals(1));
+
+        // Notification swipe-dismiss -> always stop & unload
+        playing = true;
+        await handler.onNotificationDeleted();
+        expect(stopCount, equals(2));
+        expect(playing, isFalse);
+      },
+    );
+
+    test(
+      'AudioFocusPolicyHandler uses explicit onTransientPause without relying on post-callback ordering',
+      () {
+        var playing = true;
+        var manualPauseCalls = 0;
+        var transientPauseCalls = 0;
+        var playCalls = 0;
+        late final AudioFocusPolicyHandler policy;
+        policy = AudioFocusPolicyHandler(
+          getCallbacks: () => MediaSessionCallbacks(
+            isPlaying: () => playing,
+            onPlay: () {
+              playing = true;
+              playCalls++;
+            },
+            onPause: () {
+              playing = false;
+              manualPauseCalls++;
+              policy.clearTransientInterruption();
+            },
+            onTransientPause: () {
+              playing = false;
+              transientPauseCalls++;
+            },
+            onStop: () => playing = false,
+            onNext: () {},
+            onPrevious: () {},
+          ),
+        );
+
+        policy.handleInterruption(
+          AudioInterruptionEvent(true, AudioInterruptionType.pause),
+        );
+        expect(transientPauseCalls, equals(1));
+        expect(manualPauseCalls, equals(0));
+        expect(policy.pausedByTransientInterruption, isTrue);
+        expect(playing, isFalse);
+
+        policy.handleInterruption(
+          AudioInterruptionEvent(false, AudioInterruptionType.pause),
+        );
+        expect(playCalls, equals(1));
+        expect(playing, isTrue);
+        expect(policy.pausedByTransientInterruption, isFalse);
+      },
+    );
   });
 
   group('Android Lock-Screen & Bluetooth Media Controls integration', () {
@@ -566,6 +661,229 @@ void main() {
         platformBridge.clearTransientInterruption();
         await platformBridge.releaseAudioSession();
         await platformBridge.dispose();
+      },
+    );
+
+    test(
+      'becoming noisy during loading pauses synchronously, ignores stale in-flight playing/audio events, and resumes cleanly',
+      () async {
+        final sessionNotifier = container.read(ttsSessionProvider.notifier);
+
+        await sessionNotifier.startSession(
+          document: epubDoc,
+          chapterIndex: 0,
+          totalChapters: 2,
+        );
+
+        // Immediately treat as becoming noisy before audio starts outputting
+        expect(bridge.callbacks!.isPlaying(), isTrue);
+        bridge.focusPolicyHandler.handleBecomingNoisy();
+
+        // Synchronous local pause immediately flips state & isPlaying()
+        expect(service.currentState.isPaused, isTrue);
+        expect(service.currentState.isLoadingAudio, isFalse);
+        expect(bridge.callbacks!.isPlaying(), isFalse);
+        expect(service.debugPausedAtSentenceBoundary, isTrue);
+
+        // Simulate stale in-flight StateUpdatedEvent(playing) & PlayAudioBytesEvent
+        final wavBytes = encodeWav(
+          samples: const [0.1, -0.1, 0.2, -0.2],
+          sampleRate: 24000,
+        );
+        service.debugHandleWorkerEvent(
+          StateUpdatedEvent(
+            service.currentState.copyWith(
+              playbackState: TtsPlaybackState.playing,
+              currentSentenceIndex: 0,
+              totalSentences: 3,
+            ),
+          ),
+        );
+        service.debugHandleWorkerEvent(
+          PlayAudioBytesEvent(
+            sentenceIndex: 0,
+            wavBytes: wavBytes,
+            durationMs: 200,
+            sentenceText: 'First sentence.',
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+
+        expect(service.currentState.isPaused, isTrue);
+        expect(player.playCount, equals(0));
+        expect(player.isPlaying, isFalse);
+
+        // Resuming afterward transparently re-synthesizes sentence 0
+        bridge.callbacks!.onPlay();
+        await waitUntil(
+          () => service.currentState.isPlaying && player.isPlaying,
+        );
+        expect(service.currentState.currentSentenceIndex, equals(0));
+        expect(player.playCount, equals(1));
+      },
+    );
+
+    test(
+      'lock-screen Play after paused unload and duplicate pause re-synthesizes exact sentence and reports buffering state',
+      () async {
+        final sessionNotifier = container.read(ttsSessionProvider.notifier);
+
+        await sessionNotifier.startSession(
+          document: epubDoc,
+          chapterIndex: 0,
+          totalChapters: 2,
+        );
+        await waitUntil(
+          () => service.currentState.isPlaying && player.isPlaying,
+        );
+
+        // Advance to sentence 1 and pause
+        bridge.callbacks!.onNext();
+        await waitUntil(
+          () =>
+              service.currentState.isPlaying &&
+              service.currentState.currentSentenceIndex == 1 &&
+              player.isPlaying,
+        );
+        final playsBeforePause = player.playCount;
+
+        bridge.callbacks!.onPause();
+        expect(service.currentState.isPaused, isTrue);
+        expect(service.currentState.currentSentenceIndex, equals(1));
+
+        // Simulate idle ORT session unload + duplicate pause while unloaded
+        service.debugHandleWorkerEvent(const EngineSessionUnloadedEvent());
+        expect(service.debugPausedAtSentenceBoundary, isTrue);
+        service.pause();
+        expect(service.debugPausedAtSentenceBoundary, isTrue);
+
+        // Mid-sentence stale PlayAudioBytesEvent must never play while paused
+        final wavBytes = encodeWav(
+          samples: const [0.1, -0.1, 0.2, -0.2],
+          sampleRate: 24000,
+        );
+        service.debugHandleWorkerEvent(
+          PlayAudioBytesEvent(
+            sentenceIndex: 1,
+            wavBytes: wavBytes,
+            durationMs: 200,
+            sentenceText: 'Second sentence.',
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        expect(player.playCount, equals(playsBeforePause));
+
+        // Lock-screen Play reports buffering state and re-synthesizes sentence 1
+        bridge.playbackStateUpdates.clear();
+        bridge.callbacks!.onPlay();
+        expect(
+          bridge.playbackStateUpdates.any(
+            (u) =>
+                u.playbackState == TtsPlaybackState.playing && u.isLoadingAudio,
+          ),
+          isTrue,
+        );
+        await waitUntil(
+          () =>
+              service.currentState.isPlaying &&
+              player.isPlaying &&
+              player.playCount > playsBeforePause,
+        );
+        expect(service.currentState.currentSentenceIndex, equals(1));
+      },
+    );
+
+    test(
+      'lock-screen Next and Previous while paused keep session alive and synthesize selected sentence on Play',
+      () async {
+        final sessionNotifier = container.read(ttsSessionProvider.notifier);
+
+        await sessionNotifier.startSession(
+          document: epubDoc,
+          chapterIndex: 0,
+          totalChapters: 2,
+        );
+        await waitUntil(
+          () => service.currentState.isPlaying && player.isPlaying,
+        );
+
+        bridge.callbacks!.onPause();
+        expect(service.currentState.isPaused, isTrue);
+
+        // Tap Next on lock-screen while paused -> stays paused, moves to sentence 1
+        bridge.callbacks!.onNext();
+        await waitUntil(
+          () =>
+              service.currentState.isPaused &&
+              service.currentState.currentSentenceIndex == 1,
+        );
+        expect(container.read(ttsSessionProvider).isActive, isTrue);
+        expect(service.debugPausedAtSentenceBoundary, isTrue);
+
+        // Tap Previous while paused -> stays paused, moves back to sentence 0
+        bridge.callbacks!.onPrevious();
+        await waitUntil(
+          () =>
+              service.currentState.isPaused &&
+              service.currentState.currentSentenceIndex == 0,
+        );
+        expect(container.read(ttsSessionProvider).isActive, isTrue);
+
+        // Move to sentence 1 and press Play -> synthesizes sentence 1 cleanly
+        bridge.callbacks!.onNext();
+        await waitUntil(
+          () =>
+              service.currentState.isPaused &&
+              service.currentState.currentSentenceIndex == 1,
+        );
+        final playsBeforePlay = player.playCount;
+        bridge.callbacks!.onPlay();
+        await waitUntil(
+          () =>
+              service.currentState.isPlaying &&
+              player.isPlaying &&
+              player.playCount > playsBeforePlay,
+        );
+        expect(service.currentState.currentSentenceIndex, equals(1));
+      },
+    );
+
+    test(
+      'mid-sentence pause caches in-flight PrebufferedAudioBytesEvent without playing it',
+      () async {
+        final sessionNotifier = container.read(ttsSessionProvider.notifier);
+
+        await sessionNotifier.startSession(
+          document: epubDoc,
+          chapterIndex: 0,
+          totalChapters: 2,
+        );
+        await waitUntil(
+          () => service.currentState.isPlaying && player.isPlaying,
+        );
+        final playsBeforePause = player.playCount;
+
+        bridge.callbacks!.onPause();
+        expect(service.currentState.isPaused, isTrue);
+        expect(service.debugPausedAtSentenceBoundary, isFalse);
+
+        final wavBytes = encodeWav(
+          samples: const [0.1, -0.1, 0.2, -0.2],
+          sampleRate: 24000,
+        );
+        service.debugHandleWorkerEvent(
+          PrebufferedAudioBytesEvent(
+            sentenceIndex: 1,
+            wavBytes: wavBytes,
+            durationMs: 200,
+            sentenceText: 'Second sentence.',
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+
+        expect(player.playCount, equals(playsBeforePause));
+        expect(service.currentState.isPaused, isTrue);
+        expect(service.prebufferedSentenceIndex, equals(1));
       },
     );
   });

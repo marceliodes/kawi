@@ -65,7 +65,8 @@ class AudioPlaybackService {
     stateNotifier.addListener(_syncMediaSessionState);
     _mediaSessionBridge.bindCallbacks(
       MediaSessionCallbacks(
-        isPlaying: () => currentState.isPlaying,
+        isPlaying: () =>
+            currentState.isPlaying || _isAudioPlaying || _isWaitingForAudio,
         onPlay: () {
           if (_onExternalPlay != null) {
             _onExternalPlay!();
@@ -74,6 +75,7 @@ class AudioPlaybackService {
           }
         },
         onPause: pause,
+        onTransientPause: () => pause(clearTransientInterruption: false),
         onStop: () {
           if (_onExternalStop != null) {
             _onExternalStop!();
@@ -114,6 +116,7 @@ class AudioPlaybackService {
   bool _isWaitingForAudio = false;
   bool _pauseAfterCurrentSentence = false;
   bool _pausedAtSentenceBoundary = false;
+  bool _hasPendingLoad = false;
   int? _activePlayingIndex;
   int _awaitingSentenceIndex = 0;
   bool _awaitingIndexPinned = false;
@@ -286,6 +289,7 @@ class AudioPlaybackService {
       playbackState: s.playbackState,
       sentenceIndex: s.currentSentenceIndex,
       totalSentences: s.totalSentences,
+      isLoadingAudio: s.isLoadingAudio,
     );
   }
 
@@ -622,6 +626,11 @@ class AudioPlaybackService {
 
   void _handleWorkerStateUpdate(TtsState workerState) {
     if (_isDisposed) return;
+    // Guard against stale in-flight playing events arriving after a
+    // synchronous local pause() before the worker acknowledges PauseCommand.
+    if (currentState.isPaused && workerState.isPlaying) {
+      return;
+    }
     // During active playback or underrun recovery, AudioPlaybackService owns
     // sentenceIndex / sentenceText / sentenceAnchors so stale worker state
     // cannot overwrite or jump ahead of actual audio playback.
@@ -641,6 +650,66 @@ class AudioPlaybackService {
     stateNotifier.value = workerState.copyWith(isLoadingAudio: false);
   }
 
+  /// Injects a worker [TtsEvent] directly for unit testing stale in-flight
+  /// event guards without racing an isolate.
+  @visibleForTesting
+  void debugHandleWorkerEvent(TtsEvent event) {
+    if (_isDisposed) return;
+    if (event is StateUpdatedEvent) {
+      if (event.generation != 0 && event.generation != _playbackGeneration) {
+        return;
+      }
+      _handleWorkerStateUpdate(event.state);
+    } else if (event is PlayAudioBytesEvent) {
+      if (event.generation != 0 && event.generation != _playbackGeneration) {
+        return;
+      }
+      _enqueueOrPlayChunk(
+        _ReadyAudioChunk(
+          sentenceIndex: event.sentenceIndex,
+          wavBytes: event.materializeWavBytes(),
+          durationMs: event.durationMs,
+          sentenceText: event.sentenceText,
+          startAnchor: event.startAnchor,
+          endAnchor: event.endAnchor,
+        ),
+      );
+    } else if (event is PrebufferedAudioBytesEvent) {
+      if (event.generation != 0 && event.generation != _playbackGeneration) {
+        return;
+      }
+      _enqueueOrPlayChunk(
+        _ReadyAudioChunk(
+          sentenceIndex: event.sentenceIndex,
+          wavBytes: event.materializeWavBytes(),
+          durationMs: event.durationMs,
+          sentenceText: event.sentenceText,
+          startAnchor: event.startAnchor,
+          endAnchor: event.endAnchor,
+        ),
+        isPrebuffer: true,
+      );
+    } else if (event is EngineSessionUnloadedEvent) {
+      if (event.generation != 0 && event.generation != _playbackGeneration) {
+        return;
+      }
+      if (currentState.isPlaying || _isAudioPlaying || _isWaitingForAudio) {
+        return;
+      }
+      _clearPrebufferedQueue();
+      unawaited(_cleanupTempFiles());
+      _cancelCompletionWatchdog();
+      _armedPlayToken = null;
+      if (currentState.isPaused) {
+        _pausedAtSentenceBoundary = true;
+      }
+      _enqueuePlayerOpSafe(() => _audioPlayer.stop());
+    }
+  }
+
+  @visibleForTesting
+  bool get debugPausedAtSentenceBoundary => _pausedAtSentenceBoundary;
+
   Future<Directory> _getTempRootDir() {
     final existing = _tempRootDirFuture;
     if (existing != null) return existing;
@@ -649,6 +718,15 @@ class AudioPlaybackService {
       try {
         return await getTemporaryDirectory();
       } catch (_) {
+        if (!kIsWeb && Platform.environment.containsKey('FLUTTER_TEST')) {
+          final testTemp = Directory(
+            '${Directory.systemTemp.path}/kawi_tts_test_${pid}_${identityHashCode(this)}',
+          );
+          if (!await testTemp.exists()) {
+            await testTemp.create(recursive: true);
+          }
+          return testTemp;
+        }
         return Directory.systemTemp;
       }
     }().catchError((Object e, StackTrace st) {
@@ -826,6 +904,7 @@ class AudioPlaybackService {
     _isWaitingForAudio = false;
     _activePlayingIndex = null;
     _awaitingIndexPinned = false;
+    _hasPendingLoad = false;
     _ensuredGeneration = null;
     _ensuredGenerationDirFuture = null;
     _clearPrebufferedQueue();
@@ -905,10 +984,20 @@ class AudioPlaybackService {
 
   void _enqueueOrPlayChunk(_ReadyAudioChunk chunk, {bool isPrebuffer = false}) {
     if (chunk.wavBytes.isEmpty) {
-      if (!isPrebuffer) {
+      if (!isPrebuffer && !currentState.isPaused) {
         stop();
       }
       return;
+    }
+
+    // Never start audio playback while locally paused (e.g., stale in-flight
+    // PlayAudioBytesEvent arriving before PauseCommand is acknowledged).
+    // Prebuffered lookahead chunks received during a mid-sentence pause are
+    // still cached so resuming does not miss a dispatched sentence.
+    if (currentState.isPaused) {
+      if (!isPrebuffer || _pausedAtSentenceBoundary) {
+        return;
+      }
     }
 
     // Drop already-played chunks
@@ -920,14 +1009,16 @@ class AudioPlaybackService {
     }
 
     // If waiting for this exact sentence (startup or underrun recovery), play immediately
-    if (_isWaitingForAudio && chunk.sentenceIndex == _awaitingSentenceIndex) {
+    if (!currentState.isPaused &&
+        _isWaitingForAudio &&
+        chunk.sentenceIndex == _awaitingSentenceIndex) {
       _prebufferedQueue.remove(chunk.sentenceIndex);
       unawaited(_startPlayingChunk(chunk));
       return;
     }
 
     // Direct PlayAudioBytesEvent when not currently playing or waiting
-    if (!isPrebuffer && !_isAudioPlaying) {
+    if (!currentState.isPaused && !isPrebuffer && !_isAudioPlaying) {
       _prebufferedQueue.remove(chunk.sentenceIndex);
       unawaited(_startPlayingChunk(chunk));
       return;
@@ -981,6 +1072,9 @@ class AudioPlaybackService {
   }
 
   Future<void> _startPlayingChunk(_ReadyAudioChunk chunk) async {
+    if (_isDisposed || currentState.isPaused) {
+      return;
+    }
     if (_pauseAfterCurrentSentence || (_shouldGracefullyPauseNow?.call() ?? false)) {
       _completeGracefulPauseAtSentence(chunk.sentenceIndex);
       return;
@@ -1023,7 +1117,10 @@ class AudioPlaybackService {
         filePath = tempFile.path;
       }
 
-      if (_isDisposed || gen != _playbackGeneration || token != _activePlayToken) {
+      if (_isDisposed ||
+          gen != _playbackGeneration ||
+          token != _activePlayToken ||
+          currentState.isPaused) {
         return;
       }
       if (filePath.isEmpty) {
@@ -1032,7 +1129,10 @@ class AudioPlaybackService {
 
       await _enqueuePlayerOp(() => _audioPlayer.play(DeviceFileSource(filePath)));
 
-      if (_isDisposed || gen != _playbackGeneration || token != _activePlayToken) {
+      if (_isDisposed ||
+          gen != _playbackGeneration ||
+          token != _activePlayToken ||
+          currentState.isPaused) {
         return;
       }
 
@@ -1278,6 +1378,7 @@ class AudioPlaybackService {
     _pauseAfterCurrentSentence = false;
     _pausedAtSentenceBoundary = false;
     _bumpGenerationAndCleanupTempFiles();
+    _hasPendingLoad = true;
     _awaitingSentenceIndex = startSentenceIndex;
     _awaitingIndexPinned = true;
     final normalized = TtsTextNormalizer.normalizeParagraphWhitespace(text);
@@ -1298,6 +1399,7 @@ class AudioPlaybackService {
     _pauseAfterCurrentSentence = false;
     _pausedAtSentenceBoundary = false;
     _bumpGenerationAndCleanupTempFiles();
+    _hasPendingLoad = true;
     _awaitingSentenceIndex = startSentenceIndex;
     _awaitingIndexPinned = true;
     AppLogger.d(
@@ -1345,12 +1447,14 @@ class AudioPlaybackService {
     unawaited(_mediaSessionBridge.prepareForPlayback());
     _mediaSessionBridge.clearTransientInterruption();
 
-    if (currentState.isPaused) {
+    if (currentState.isPaused && !_hasPendingLoad) {
       if (_pausedAtSentenceBoundary) {
         _pausedAtSentenceBoundary = false;
         _isAudioPlaying = false;
         _isWaitingForAudio = true;
-        _awaitingSentenceIndex = currentState.currentSentenceIndex;
+        if (!_awaitingIndexPinned) {
+          _awaitingSentenceIndex = currentState.currentSentenceIndex;
+        }
         stateNotifier.value = currentState.copyWith(
           playbackState: TtsPlaybackState.playing,
           isLoadingAudio: true,
@@ -1371,13 +1475,19 @@ class AudioPlaybackService {
         _enqueuePlayerOpSafe(() => _audioPlayer.resume());
       }
     } else if (!_isAudioPlaying) {
+      _hasPendingLoad = false;
       _pausedAtSentenceBoundary = false;
       _isWaitingForAudio = true;
       if (!_awaitingIndexPinned) {
         _awaitingSentenceIndex = currentState.currentSentenceIndex;
       }
-      if (!currentState.isLoadingAudio) {
-        stateNotifier.value = currentState.copyWith(isLoadingAudio: true);
+      if (!currentState.isLoadingAudio || currentState.isPaused) {
+        stateNotifier.value = currentState.copyWith(
+          playbackState: currentState.isPaused
+              ? TtsPlaybackState.playing
+              : currentState.playbackState,
+          isLoadingAudio: true,
+        );
       }
     }
 
@@ -1385,16 +1495,69 @@ class AudioPlaybackService {
   }
 
   /// Pauses playback on the main thread and instructs the isolate.
-  void pause() {
+  ///
+  /// Pass [clearTransientInterruption] as `false` when pausing for a transient
+  /// OS audio-focus interruption so auto-resume remains armed; manual user
+  /// pauses keep the default `true` to cancel pending auto-resume.
+  void pause({bool clearTransientInterruption = true}) {
     _pauseAfterCurrentSentence = false;
-    _pausedAtSentenceBoundary = false;
-    _mediaSessionBridge.clearTransientInterruption();
-    _cancelCompletionWatchdog(recordElapsed: true);
+    if (clearTransientInterruption) {
+      _mediaSessionBridge.clearTransientInterruption();
+    }
+    final wasAudioPlaying = _isAudioPlaying;
+    final wasWaitingForAudio = _isWaitingForAudio;
+    final wasLoadingOrPlaying =
+        currentState.isPlaying || wasAudioPlaying || wasWaitingForAudio;
+
+    if (!wasLoadingOrPlaying && !currentState.isPaused) {
+      if (currentState.isLoadingAudio) {
+        stateNotifier.value = currentState.copyWith(isLoadingAudio: false);
+      }
+      _enqueuePlayerOpSafe(() => _audioPlayer.pause());
+      return;
+    }
+
+    if (currentState.isPaused &&
+        _pausedAtSentenceBoundary &&
+        !wasLoadingOrPlaying) {
+      return;
+    }
+
+    final shouldMarkSentenceBoundary =
+        _pausedAtSentenceBoundary ||
+        (!wasAudioPlaying && (wasWaitingForAudio || !currentState.isPaused));
+    _pausedAtSentenceBoundary = shouldMarkSentenceBoundary;
+
+    _cancelCompletionWatchdog(recordElapsed: wasAudioPlaying);
     _isAudioPlaying = false;
     _isWaitingForAudio = false;
     _armedPlayToken = null;
-    if (currentState.isLoadingAudio) {
-      stateNotifier.value = currentState.copyWith(isLoadingAudio: false);
+    _activePlayToken++;
+
+    if (!wasAudioPlaying && (wasWaitingForAudio || currentState.isPlaying)) {
+      final targetIndex = _awaitingIndexPinned || wasWaitingForAudio
+          ? _awaitingSentenceIndex
+          : (_activePlayingIndex ?? currentState.currentSentenceIndex);
+      _bumpGenerationAndCleanupTempFiles();
+      _awaitingSentenceIndex = targetIndex;
+      _awaitingIndexPinned = true;
+      stateNotifier.value = currentState.copyWith(
+        playbackState: TtsPlaybackState.paused,
+        isLoadingAudio: false,
+        currentSentenceIndex: targetIndex,
+      );
+      _enqueuePlayerOpSafe(() => _audioPlayer.stop());
+      _sendCommand(
+        PauseAtSentenceCommand(targetIndex, generation: _playbackGeneration),
+      );
+      return;
+    }
+
+    if (wasLoadingOrPlaying || currentState.isLoadingAudio) {
+      stateNotifier.value = currentState.copyWith(
+        playbackState: TtsPlaybackState.paused,
+        isLoadingAudio: false,
+      );
     }
     _enqueuePlayerOpSafe(() => _audioPlayer.pause());
     _sendCommand(PauseCommand(generation: _playbackGeneration));
@@ -1418,13 +1581,15 @@ class AudioPlaybackService {
   /// Advances to the next sentence chunk.
   void nextSentence() {
     _pauseAfterCurrentSentence = false;
-    _pausedAtSentenceBoundary = false;
+    final wasPaused = currentState.isPaused;
+    _pausedAtSentenceBoundary = wasPaused;
     _bumpGenerationAndCleanupTempFiles();
     final target = (currentState.currentSentenceIndex + 1).clamp(
       0,
       currentState.totalSentences > 0 ? currentState.totalSentences - 1 : 0,
     );
     _awaitingSentenceIndex = target;
+    _awaitingIndexPinned = wasPaused;
     if (currentState.isPlaying) {
       _isWaitingForAudio = true;
       if (!currentState.isLoadingAudio) {
@@ -1438,13 +1603,15 @@ class AudioPlaybackService {
   /// Rewinds to the previous sentence chunk.
   void previousSentence() {
     _pauseAfterCurrentSentence = false;
-    _pausedAtSentenceBoundary = false;
+    final wasPaused = currentState.isPaused;
+    _pausedAtSentenceBoundary = wasPaused;
     _bumpGenerationAndCleanupTempFiles();
     final target = (currentState.currentSentenceIndex - 1).clamp(
       0,
       currentState.totalSentences > 0 ? currentState.totalSentences - 1 : 0,
     );
     _awaitingSentenceIndex = target;
+    _awaitingIndexPinned = wasPaused;
     if (currentState.isPlaying) {
       _isWaitingForAudio = true;
       if (!currentState.isLoadingAudio) {
@@ -1458,9 +1625,11 @@ class AudioPlaybackService {
   /// Seeks to a specific sentence chunk by index.
   void seekSentence(int sentenceIndex) {
     _pauseAfterCurrentSentence = false;
-    _pausedAtSentenceBoundary = false;
+    final wasPaused = currentState.isPaused;
+    _pausedAtSentenceBoundary = wasPaused;
     _bumpGenerationAndCleanupTempFiles();
     _awaitingSentenceIndex = sentenceIndex;
+    _awaitingIndexPinned = wasPaused;
     if (currentState.isPlaying) {
       _isWaitingForAudio = true;
       if (!currentState.isLoadingAudio) {

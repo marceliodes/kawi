@@ -402,17 +402,31 @@ jobs:
           }
 
           # Bundle VC++ Redistributable runtime DLLs if available
-          $RedistRoot = "${env:VCToolsRedistDir}x64\Microsoft.VC143.CRT"
-          if (-not (Test-Path $RedistRoot)) {
-            $RedistRoot = Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2022\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+          $RedistRoot = $null
+          if ($env:VCToolsRedistDir) {
+            $RedistRoot = Get-ChildItem (Join-Path $env:VCToolsRedistDir "x64\Microsoft.VC*.CRT") -Directory -ErrorAction SilentlyContinue |
+              Sort-Object FullName -Descending |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $RedistRoot) {
+            $SearchGlobs = @(
+              "${env:ProgramFiles}\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT",
+              "${env:ProgramFiles(x86)}\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT"
+            )
+            $RedistRoot = Get-ChildItem $SearchGlobs -Directory -ErrorAction SilentlyContinue |
+              Sort-Object FullName -Descending |
+              Select-Object -First 1 -ExpandProperty FullName
           }
           if ($RedistRoot -and (Test-Path $RedistRoot)) {
+            Write-Host "Bundling VC++ CRT DLLs from: $RedistRoot"
             foreach ($dll in @("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")) {
               $src = Join-Path $RedistRoot $dll
               if (Test-Path $src) {
                 Copy-Item $src (Join-Path $ReleaseDir $dll) -Force
               }
             }
+          } else {
+            Write-Warning "VC++ Redistributable CRT directory not found; skipping CRT DLL bundling."
           }
 
           foreach ($required in @("kawi.exe", "mupdf.dll", "piper.dll", "onnxruntime.dll", "espeak-ng.dll")) {

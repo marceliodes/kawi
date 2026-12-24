@@ -1028,6 +1028,7 @@ void main() {
       await waitUntil(
         () =>
             service.currentState.currentSentenceIndex == 1 &&
+            fakePlayer.isPlaying &&
             !file0.existsSync(),
       );
       final file1 = File(fakePlayer.playedDeviceFileSource!.path);
@@ -1038,6 +1039,7 @@ void main() {
       await waitUntil(
         () =>
             service.currentState.currentSentenceIndex == 2 &&
+            fakePlayer.isPlaying &&
             !file1.existsSync(),
       );
       final file2 = File(fakePlayer.playedDeviceFileSource!.path);
@@ -1245,6 +1247,7 @@ class _FakeMediaSessionBridge implements MediaSessionBridge {
     required TtsPlaybackState playbackState,
     required int sentenceIndex,
     required int totalSentences,
+    bool isLoadingAudio = false,
   }) {
     recordedStates.add(playbackState);
   }

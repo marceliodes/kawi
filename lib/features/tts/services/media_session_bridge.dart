@@ -15,6 +15,7 @@ class MediaSessionCallbacks {
     required this.isPlaying,
     required this.onPlay,
     required this.onPause,
+    this.onTransientPause,
     required this.onStop,
     required this.onNext,
     required this.onPrevious,
@@ -23,6 +24,7 @@ class MediaSessionCallbacks {
   final bool Function() isPlaying;
   final VoidCallback onPlay;
   final VoidCallback onPause;
+  final VoidCallback? onTransientPause;
   final VoidCallback onStop;
   final VoidCallback onNext;
   final VoidCallback onPrevious;
@@ -53,6 +55,7 @@ abstract interface class MediaSessionBridge {
     required TtsPlaybackState playbackState,
     required int sentenceIndex,
     required int totalSentences,
+    bool isLoadingAudio = false,
   });
 
   /// Emits when the user taps the persistent media notification.
@@ -104,6 +107,7 @@ class NoopMediaSessionBridge implements MediaSessionBridge {
     required TtsPlaybackState playbackState,
     required int sentenceIndex,
     required int totalSentences,
+    bool isLoadingAudio = false,
   }) {}
 
   @override
@@ -211,8 +215,13 @@ class AudioFocusPolicyHandler {
         case AudioInterruptionType.duck:
         case AudioInterruptionType.pause:
           if (wasPlaying) {
-            cb.onPause();
             _pausedByTransientInterruption = true;
+            final transientPause = cb.onTransientPause;
+            if (transientPause != null) {
+              transientPause();
+            } else {
+              cb.onPause();
+            }
           }
         case AudioInterruptionType.unknown:
           _pausedByTransientInterruption = false;
@@ -243,7 +252,7 @@ class AndroidMediaSessionBridge implements MediaSessionBridge {
     'id.web.marcelio.kawi/permissions',
   );
 
-  _KawiAudioHandler? _handler;
+  KawiAudioHandler? _handler;
   AudioSession? _audioSession;
   MediaSessionCallbacks? _callbacks;
   late final MediaButtonClickHandler _buttonClickHandler =
@@ -284,7 +293,7 @@ class AndroidMediaSessionBridge implements MediaSessionBridge {
   Future<void> _doInitialize() async {
     try {
       _handler = await AudioService.init(
-        builder: () => _KawiAudioHandler(
+        builder: () => KawiAudioHandler(
           callbacks: _callbacks,
           buttonClickHandler: _buttonClickHandler,
         ),
@@ -362,7 +371,12 @@ class AndroidMediaSessionBridge implements MediaSessionBridge {
     }
 
     try {
-      await _audioSession?.setActive(true);
+      final activated = await _audioSession?.setActive(true);
+      if (activated == false) {
+        AppLogger.w(
+          '[AndroidMediaSessionBridge] Audio focus activation denied by system',
+        );
+      }
     } catch (e) {
       AppLogger.w('[AndroidMediaSessionBridge] Failed to activate session: $e');
     }
@@ -412,11 +426,15 @@ class AndroidMediaSessionBridge implements MediaSessionBridge {
     required TtsPlaybackState playbackState,
     required int sentenceIndex,
     required int totalSentences,
+    bool isLoadingAudio = false,
   }) {
     final isPlaying = playbackState == TtsPlaybackState.playing;
     final processingState = switch (playbackState) {
       TtsPlaybackState.stopped => AudioProcessingState.idle,
-      TtsPlaybackState.playing => AudioProcessingState.ready,
+      TtsPlaybackState.playing =>
+        isLoadingAudio
+            ? AudioProcessingState.buffering
+            : AudioProcessingState.ready,
       TtsPlaybackState.paused => AudioProcessingState.ready,
       TtsPlaybackState.completed => AudioProcessingState.completed,
     };
@@ -471,8 +489,9 @@ class AndroidMediaSessionBridge implements MediaSessionBridge {
   }
 }
 
-class _KawiAudioHandler extends BaseAudioHandler {
-  _KawiAudioHandler({this.callbacks, this.buttonClickHandler});
+@visibleForTesting
+class KawiAudioHandler extends BaseAudioHandler {
+  KawiAudioHandler({this.callbacks, this.buttonClickHandler});
 
   MediaSessionCallbacks? callbacks;
   final MediaButtonClickHandler? buttonClickHandler;
@@ -511,6 +530,11 @@ class _KawiAudioHandler extends BaseAudioHandler {
       return;
     }
     await super.click(button);
+  }
+
+  @override
+  Future<void> onNotificationDeleted() async {
+    await stop();
   }
 
   @override

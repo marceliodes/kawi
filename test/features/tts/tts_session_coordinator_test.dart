@@ -66,6 +66,7 @@ class _MetadataSpyBridge implements MediaSessionBridge {
     required TtsPlaybackState playbackState,
     required int sentenceIndex,
     required int totalSentences,
+    bool isLoadingAudio = false,
   }) {}
 
   @override
@@ -147,6 +148,7 @@ void main() {
     });
 
     tearDown(() async {
+      service.dispose();
       container.dispose();
       await db.close();
     });
@@ -241,6 +243,139 @@ void main() {
           container.read(ttsSessionProvider).activeChapterIndex,
           equals(2),
         );
+      },
+    );
+
+    test(
+      'preserves starting sentence index and anchor across async chapter-title resolution',
+      () async {
+        final titleCompleter = Completer<String?>();
+        final customContainer = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            ttsServiceProvider.overrideWithValue(service),
+            documentChapterTitleProvider.overrideWith(
+              (ref, arg) => titleCompleter.future,
+            ),
+            documentChapterNodesProvider.overrideWith((ref, arg) async {
+              return const [
+                ParagraphNode([TextSegment('Zero sentence.')]),
+                ParagraphNode([
+                  TextSegment('First sentence. Second sentence.'),
+                ]),
+              ];
+            }),
+          ],
+        );
+        addTearDown(customContainer.dispose);
+
+        final sessionNotifier = customContainer.read(
+          ttsSessionProvider.notifier,
+        );
+        await sessionNotifier.startSession(
+          document: testDoc,
+          chapterIndex: 0,
+          totalChapters: 3,
+          fromSentence: 'Second sentence.',
+        );
+        for (var i = 0; i < 40; i++) {
+          if (service.currentState.isPlaying &&
+              service.currentState.currentSentenceIndex == 2) {
+            break;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+
+        // Complete async title resolution AFTER playback started at sentence 2
+        titleCompleter.complete('Resolved Opening');
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+
+        final saved = await db.getProgressForDocument(testDoc.id);
+        expect(saved, isNotNull);
+        expect(saved!.currentChapter, equals('Resolved Opening'));
+        expect(saved.lastReadSentenceIndex, equals(2));
+        expect(saved.anchorParagraphIndex, equals(1));
+        expect(saved.anchorCharOffset, greaterThan(0));
+      },
+    );
+
+    test(
+      'throttled mid-chapter persistence updates DB by sentence step and flushes immediately on pause',
+      () async {
+        final manySentenceContainer = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            ttsServiceProvider.overrideWithValue(service),
+            documentChapterTitleProvider.overrideWith(
+              (ref, arg) async => 'Long Chapter',
+            ),
+            documentChapterNodesProvider.overrideWith((ref, arg) async {
+              return const [
+                ParagraphNode([
+                  TextSegment(
+                    'S0 sentence. S1 sentence. S2 sentence. S3 sentence. '
+                    'S4 sentence. S5 sentence. S6 sentence. S7 sentence.',
+                  ),
+                ]),
+              ];
+            }),
+          ],
+        );
+        addTearDown(manySentenceContainer.dispose);
+
+        final sessionNotifier = manySentenceContainer.read(
+          ttsSessionProvider.notifier,
+        );
+        await sessionNotifier.startSession(
+          document: testDoc,
+          chapterIndex: 0,
+          totalChapters: 1,
+        );
+        for (var i = 0; i < 40; i++) {
+          if (service.currentState.isPlaying &&
+              player.isPlaying &&
+              manySentenceContainer.read(ttsSessionProvider).activeChapterTitle ==
+                  'Long Chapter') {
+            break;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+
+        // Wait briefly for initial async DB write from _resolveAndSyncMetadata to settle
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+
+        // Advance through sentences 0 -> 5 so midChapterPersistSentenceStep triggers
+        for (var step = 0; step < 5; step++) {
+          player.triggerComplete();
+          for (var i = 0; i < 40; i++) {
+            if (service.currentState.currentSentenceIndex >= step + 1 &&
+                player.isPlaying) {
+              break;
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          }
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        final midSaved = await db.getProgressForDocument(testDoc.id);
+        expect(midSaved, isNotNull);
+        expect(midSaved!.lastReadSentenceIndex, equals(5));
+
+        // Advance 1 more sentence (6) and pause -> flushes immediately despite throttle
+        player.triggerComplete();
+        for (var i = 0; i < 40; i++) {
+          if (service.currentState.currentSentenceIndex == 6 &&
+              player.isPlaying) {
+            break;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        service.pause();
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        final pausedSaved = await db.getProgressForDocument(testDoc.id);
+        expect(pausedSaved, isNotNull);
+        expect(pausedSaved!.lastReadSentenceIndex, equals(6));
       },
     );
   });

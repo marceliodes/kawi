@@ -169,6 +169,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   bool _isRestoring = true;
   bool _hasLoadedInitialProgress = false;
   ReadingAnchor? _lastKnownAnchor;
+  int? _restoredSentenceIndex;
+  String? _activeTtsDocumentId;
   bool _isUserDesyncedFromTts = false;
   int? _speakingChapterIndex;
   int? _speakingPageIndexInChapter;
@@ -355,6 +357,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       // sync directly to its live chapter/sentence instead of stale DB progress.
       final activeSession = ref.read(ttsSessionProvider);
       final activeTts = ref.read(ttsStateProvider);
+      _activeTtsDocumentId = activeSession.activeDocument?.id;
       if (activeSession.activeDocument?.id == widget.document.id &&
           (activeTts.isPlaying || activeTts.isPaused)) {
         final maxIdx = _effectivePageCount > 0 ? _effectivePageCount - 1 : 0;
@@ -363,6 +366,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         _isRestoring = true;
         _hasLoadedInitialProgress = true;
         _lastKnownAnchor = syncedAnchor;
+        _restoredSentenceIndex = null;
         setState(() {
           _currentPageIndex = syncedChapter;
           _currentChapterIndex = syncedChapter;
@@ -386,7 +390,17 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
           final settings = ref.read(readerSettingsProvider);
-          if (!settings.isPaginated && syncedChapter > 0) {
+          if (_isReflowable) {
+            _canvasKey.currentState?.restoreReadingPosition(
+              anchor: syncedAnchor,
+            );
+          } else if (settings.isPaginated) {
+            if (_pageController.hasClients &&
+                _pageController.positions.length == 1 &&
+                syncedChapter > 0) {
+              _pageController.jumpToPage(syncedChapter);
+            }
+          } else if (syncedChapter > 0) {
             _continuousInitialNodesChapter = syncedChapter;
             _canvasKey.currentState?.scrollToPage(syncedChapter);
           }
@@ -426,6 +440,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         _isRestoring = true;
         _hasLoadedInitialProgress = true;
         _lastKnownAnchor = restoredAnchor;
+        _restoredSentenceIndex =
+            !_isReflowable && restoredPageInChapter > 0
+            ? restoredPageInChapter
+            : null;
         setState(() {
           _currentPageIndex = restoredChapter;
           _currentChapterIndex = restoredChapter;
@@ -493,12 +511,30 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     }
   }
 
+  bool _hasActiveTtsForCurrentDocument() {
+    try {
+      final session = ref.read(ttsSessionProvider);
+      final ttsState = ref.read(ttsStateProvider);
+      _activeTtsDocumentId = session.activeDocument?.id;
+      return session.activeDocument?.id == widget.document.id &&
+          (ttsState.isPlaying || ttsState.isPaused);
+    } catch (_) {
+      final ttsState = _ttsService.currentState;
+      return _activeTtsDocumentId == widget.document.id &&
+          (ttsState.isPlaying || ttsState.isPaused);
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
-      unawaited(_flushSaveProgress());
+      if (_hasActiveTtsForCurrentDocument()) {
+        unawaited(_ttsSessionNotifier.persistCurrentProgress());
+      } else {
+        unawaited(_flushSaveProgress());
+      }
     } else if (state == AppLifecycleState.resumed) {
       _sleepTimerNotifier.syncWithClock();
       _syncWithActiveTtsSessionOnResume();
@@ -537,24 +573,34 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
   @override
   Future<AppExitResponse> didRequestAppExit() async {
-    await _flushSaveProgress();
+    if (_hasActiveTtsForCurrentDocument()) {
+      await _ttsSessionNotifier.persistCurrentProgress();
+    } else {
+      await _flushSaveProgress();
+    }
     return AppExitResponse.exit;
   }
 
   @override
   void dispose() {
+    var persistedByTtsSession = false;
     try {
       _sleepTimerNotifier.cancelOnReaderExit(widget.document.id);
-      if (!_ttsService.currentState.isPlaying) {
+      if (_hasActiveTtsForCurrentDocument()) {
+        persistedByTtsSession = true;
         unawaited(
           _ttsSessionNotifier.persistIfActiveDocument(widget.document.id),
         );
+      }
+      if (!_ttsService.currentState.isPlaying) {
         _ttsService.unloadIdleEngine();
       }
       _ttsSessionNotifier.markReaderMounted(widget.document.id, false);
     } catch (_) {}
     WidgetsBinding.instance.removeObserver(this);
-    _flushSaveProgress();
+    if (!persistedByTtsSession) {
+      _flushSaveProgress();
+    }
     _autoHideTimer?.cancel();
     _scrollController.dispose();
     _pageController.dispose();
@@ -598,6 +644,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     final offsetChanged = (_currentScrollOffset - offset).abs() > 0.05;
 
     if (pageChanged) {
+      _restoredSentenceIndex = null;
       final isContinuous = !ref.read(readerSettingsProvider).isPaginated;
       if (isContinuous && _isReflowable) {
         _currentPageIndex = pageIndex;
@@ -686,6 +733,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         ? _effectivePageCount
         : 1;
     if (_currentChapterIndex < totalChapters - 1) {
+      _restoredSentenceIndex = null;
       final targetChapter = _currentChapterIndex + 1;
       final settings = ref.read(readerSettingsProvider);
       if (_isReflowable && settings.isPaginated) {
@@ -711,6 +759,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
   void _navigateToPreviousChapter() {
     if (_currentChapterIndex <= 0) return;
+    _restoredSentenceIndex = null;
 
     final targetChapter = _currentChapterIndex - 1;
     final settings = ref.read(readerSettingsProvider);
@@ -861,6 +910,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     if (pageIndex < 0) return;
     final total = _effectivePageCount > 0 ? _effectivePageCount : 1;
     final clampedPage = pageIndex.clamp(0, total - 1);
+    if (clampedPage != _currentPageIndex) {
+      _restoredSentenceIndex = null;
+    }
     final isReflowable = _isReflowable;
 
     setState(() {
@@ -1224,7 +1276,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     String? fromSentence,
     ReadingAnchor? fromAnchor,
   }) async {
-    if (fromSentence == null && fromAnchor == null) {
+    final hadExplicitTarget = fromSentence != null || fromAnchor != null;
+    if (!hadExplicitTarget) {
       final visibleSnippet = _canvasKey.currentState
           ?.getFirstVisibleTextSnippet();
       if (visibleSnippet != null && visibleSnippet.trim().isNotEmpty) {
@@ -1245,11 +1298,25 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       if (_isReflowable) {
         final settings = ref.read(readerSettingsProvider);
         final totalChapters = _effectivePageCount > 0 ? _effectivePageCount : 1;
-        final fallbackAnchor =
-            fromAnchor ??
-            (!settings.isPaginated
-                ? ref.read(activeReadingAnchorProvider)
-                : null);
+        ReadingAnchor? fallbackAnchor = fromAnchor;
+        if (fallbackAnchor == null && !hadExplicitTarget) {
+          final storedAnchor = ref.read(activeReadingAnchorProvider);
+          if (storedAnchor != null &&
+              storedAnchor.chapterIndex == _currentPageIndex) {
+            if (!settings.isPaginated || _currentChapterPages.isEmpty) {
+              fallbackAnchor = storedAnchor;
+            } else {
+              final anchorPage = ChapterPaginator.findPageForAnchor(
+                pages: _currentChapterPages,
+                paragraphIndex: storedAnchor.paragraphIndex,
+                charOffset: storedAnchor.charOffset,
+              );
+              if (anchorPage == _currentPageIndexInChapter) {
+                fallbackAnchor = storedAnchor;
+              }
+            }
+          }
+        }
 
         final started = await _ttsSessionNotifier.startSession(
           document: widget.document,
@@ -1259,6 +1326,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           fromAnchor: fallbackAnchor,
         );
         if (started) {
+          _activeTtsDocumentId = widget.document.id;
           if (mounted) {
             setState(() {
               _isTtsBarVisible = true;
@@ -1634,7 +1702,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       // Normalize line breaks into paragraph structure
       textToRead = TtsTextNormalizer.flattenSoftLineBreaks(textToRead);
 
-      if (fromSentence != null && fromSentence.trim().isNotEmpty) {
+      final restoredPdfSentenceIndex =
+          !hadExplicitTarget ? _restoredSentenceIndex : null;
+      if ((restoredPdfSentenceIndex == null || restoredPdfSentenceIndex == 0) &&
+          fromSentence != null &&
+          fromSentence.trim().isNotEmpty) {
         final needle = fromSentence.replaceAll(RegExp(r'\s+'), ' ').trim();
         final words = needle.split(' ').where((w) => w.isNotEmpty).toList();
         if (words.isNotEmpty) {
@@ -1716,6 +1788,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         chapterIndex: _currentPageIndex,
         totalChapters: totalPageCount,
         preExtractedText: textToRead,
+        startSentenceIndex: restoredPdfSentenceIndex ?? 0,
       );
     } catch (e, st) {
       AppLogger.e('Error starting TTS: $e', e, st);
@@ -1827,6 +1900,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     // Keep mounted reader viewport synced when the headless TTS session
     // advances chapters (including after background/lock-screen playback).
     ref.listen<TtsSessionState>(ttsSessionProvider, (previous, next) {
+      _activeTtsDocumentId = next.activeDocument?.id;
       if (next.activeDocument?.id == widget.document.id &&
           previous?.activeChapterIndex != next.activeChapterIndex &&
           !_isUserDesyncedFromTts &&

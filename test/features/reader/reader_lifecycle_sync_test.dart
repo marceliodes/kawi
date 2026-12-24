@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:isolate';
 
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,12 +12,14 @@ import 'package:kawi/core/theme/reader_theme.dart';
 import 'package:kawi/core/theme/reader_theme_preset.dart';
 import 'package:kawi/core/theme/reader_theme_tokens.dart';
 import 'package:kawi/features/reader/models/document_models.dart';
+import 'package:kawi/features/reader/models/reading_anchor.dart';
 import 'package:kawi/features/reader/providers/document_content_provider.dart';
 import 'package:kawi/features/reader/screens/reader_screen.dart';
 import 'package:kawi/features/reader/widgets/tts_control_bar.dart';
 import 'package:kawi/features/tts/models/tts_models.dart';
 import 'package:kawi/features/tts/providers/tts_provider.dart';
 import 'package:kawi/features/tts/providers/tts_session_provider.dart';
+import 'package:kawi/features/tts/providers/voice_manager_provider.dart';
 import 'package:kawi/features/tts/services/audio_playback_service.dart';
 import 'package:kawi/features/tts/services/media_session_bridge.dart';
 import 'package:kawi/features/tts/services/tts_engine_bridge.dart';
@@ -232,6 +235,185 @@ void main() {
 
         expect(find.byType(ReaderScreen), findsOneWidget);
         expect(find.byType(TtsControlBar), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 4));
+      },
+    );
+
+    testWidgets(
+      'AppLifecycleState.paused and dispose while TTS is active preserve exact TTS sentence anchor',
+      (tester) async {
+        late WidgetRef capturedRef;
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              databaseProvider.overrideWithValue(db),
+              ttsServiceProvider.overrideWithValue(service),
+              hasInstalledTtsModelsProvider.overrideWithValue(true),
+              documentTocProvider.overrideWith((ref, _) async => const []),
+              documentChapterTitleProvider.overrideWith(
+                (ref, arg) async => 'Chapter ${arg.chapterIndex + 1}',
+              ),
+              documentChapterNodesProvider.overrideWith((ref, arg) async {
+                return const [
+                  ParagraphNode([TextSegment('Opening paragraph text.')]),
+                  ParagraphNode([
+                    TextSegment('First sentence. Target resume sentence.'),
+                  ]),
+                ];
+              }),
+            ],
+            child: ReaderTheme(
+              data: ReaderThemeTokens.fromPreset(ReaderThemePreset.paper),
+              child: MaterialApp(
+                home: Consumer(
+                  builder: (context, ref, child) {
+                    capturedRef = ref;
+                    return ReaderScreen(document: doc);
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Viewport anchor sits at paragraph 0, char 0 while TTS starts at paragraph 1 target sentence
+        await tester.runAsync(() async {
+          await capturedRef
+              .read(ttsSessionProvider.notifier)
+              .startSession(
+                document: doc,
+                chapterIndex: 0,
+                totalChapters: 2,
+                fromSentence: 'Target resume sentence.',
+              );
+          for (var i = 0; i < 40; i++) {
+            if (service.currentState.isPlaying &&
+                service.currentState.currentSentenceIndex == 2 &&
+                player.isPlaying) {
+              break;
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          }
+        });
+        await tester.pump();
+
+        // Reset viewport reading anchor to top of chapter to prove pause/dispose do NOT overwrite TTS anchor
+        capturedRef
+            .read(activeReadingAnchorProvider.notifier)
+            .updateAnchor(chapterIndex: 0, paragraphIndex: 0, charOffset: 0);
+
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump(const Duration(milliseconds: 80));
+
+        final afterPause = await tester.runAsync(
+          () => db.getProgressForDocument(doc.id),
+        );
+        expect(afterPause, isNotNull);
+        expect(afterPause!.lastReadSentenceIndex, equals(2));
+        expect(afterPause.anchorParagraphIndex, equals(1));
+        expect(afterPause.anchorCharOffset, greaterThan(0));
+
+        // Pause TTS and dispose ReaderScreen -> exact sentence anchor still preserved
+        service.pause();
+        // Restore lifecycle to resumed so pumpWidget flushes disposal frames cleanly.
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 100));
+
+        final afterDispose = await tester.runAsync(
+          () => db.getProgressForDocument(doc.id),
+        );
+        expect(afterDispose, isNotNull);
+        expect(afterDispose!.lastReadSentenceIndex, equals(2));
+        expect(afterDispose.anchorParagraphIndex, equals(1));
+        expect(afterDispose.anchorCharOffset, greaterThan(0));
+
+        await tester.pump(const Duration(seconds: 4));
+      },
+    );
+
+    testWidgets(
+      'reopening book with saved mid-paragraph anchor resumes TTS from exact sentence without drifting to start',
+      (tester) async {
+        const savedAnchor = ReadingAnchor(
+          chapterIndex: 0,
+          paragraphIndex: 1,
+          charOffset: 16,
+        );
+        await db.updateProgress(
+          ReadingProgressesCompanion.insert(
+            documentId: doc.id,
+            lastReadPageIndex: const Value(0),
+            lastReadSentenceIndex: const Value(2),
+            lastReadScrollOffset: const Value(0.0),
+            anchorParagraphIndex: Value(savedAnchor.paragraphIndex),
+            anchorCharOffset: Value(savedAnchor.charOffset),
+            currentChapter: const Value('Chapter 1'),
+            updatedAt: DateTime(2026),
+          ),
+        );
+
+        late WidgetRef capturedRef;
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              databaseProvider.overrideWithValue(db),
+              ttsServiceProvider.overrideWithValue(service),
+              hasInstalledTtsModelsProvider.overrideWithValue(true),
+              documentTocProvider.overrideWith((ref, _) async => const []),
+              documentChapterTitleProvider.overrideWith(
+                (ref, arg) async => 'Chapter ${arg.chapterIndex + 1}',
+              ),
+              documentChapterNodesProvider.overrideWith((ref, arg) async {
+                return const [
+                  ParagraphNode([TextSegment('Opening paragraph text.')]),
+                  ParagraphNode([
+                    TextSegment('First sentence. Target resume sentence.'),
+                  ]),
+                ];
+              }),
+            ],
+            child: ReaderTheme(
+              data: ReaderThemeTokens.fromPreset(ReaderThemePreset.paper),
+              child: MaterialApp(
+                home: Consumer(
+                  builder: (context, ref, child) {
+                    capturedRef = ref;
+                    return ReaderScreen(document: doc);
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          capturedRef.read(activeReadingAnchorProvider),
+          equals(savedAnchor),
+        );
+
+        // Tap Play via ReaderScreen's TTS intent -> resumes from exact saved anchor in paginated mode
+        final context = tester.element(find.byType(Scaffold));
+        Actions.invoke(context, const ToggleTtsPlaybackIntent());
+        await tester.runAsync(() async {
+          for (var i = 0; i < 60; i++) {
+            if (service.currentState.isPlaying && player.isPlaying) break;
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          }
+        });
+        await tester.pump();
+
+        expect(service.currentState.currentSentenceIndex, equals(2));
+        expect(
+          service.currentState.currentSentenceText,
+          contains('Target resume sentence.'),
+        );
 
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump(const Duration(seconds: 4));

@@ -959,7 +959,7 @@ class TtsIsolateWorker {
 
     if (_currentIndex < _sentences.length - 1) {
       _seekSentence(_currentIndex + 1, generation: generation);
-    } else {
+    } else if (!_state.isPaused) {
       _stop(generation: generation);
     }
   }
@@ -980,8 +980,12 @@ class TtsIsolateWorker {
     _invalidateLookahead(generation);
     _engineBridge?.stop();
     final wasPlaying = _state.isPlaying;
+    final wasPaused = _state.isPaused;
     _currentIndex = index.clamp(0, _sentences.length - 1);
     final chunk = _sentences[_currentIndex];
+    final nextPlaybackState = wasPlaying
+        ? TtsPlaybackState.playing
+        : (wasPaused ? TtsPlaybackState.paused : TtsPlaybackState.stopped);
 
     _state = _state.copyWith(
       currentSentenceIndex: _currentIndex,
@@ -989,14 +993,14 @@ class TtsIsolateWorker {
       currentSentenceStartAnchor: chunk.startAnchor,
       currentSentenceEndAnchor: chunk.endAnchor,
       clearSentenceAnchors: chunk.startAnchor == null,
-      playbackState: wasPlaying
-          ? TtsPlaybackState.playing
-          : TtsPlaybackState.stopped,
+      playbackState: nextPlaybackState,
     );
     _emitState();
 
     if (wasPlaying) {
       _play();
+    } else if (wasPaused) {
+      _scheduleIdleUnloadTimer();
     }
   }
 
