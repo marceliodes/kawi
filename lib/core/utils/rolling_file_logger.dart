@@ -240,19 +240,25 @@ class RollingFileLogger {
   /// stat without loading file contents into memory.
   Future<int> getTotalLogSizeBytes() async {
     try {
-      await _writeChain;
-      final dir = await _ensureLogDir();
-      if (dir == null) return 0;
+      while (true) {
+        final chainSnapshot = _writeChain;
+        await chainSnapshot;
+        final dir = await _ensureLogDir();
+        if (dir == null) return 0;
 
-      var total = 0;
-      for (final name in const [activeLogFileName, rotatedLogFileName]) {
-        final file = File(p.join(dir.path, name));
-        if (await file.exists()) {
-          final stat = await file.stat();
-          total += stat.size;
+        var total = 0;
+        for (final name in const [activeLogFileName, rotatedLogFileName]) {
+          final file = File(p.join(dir.path, name));
+          if (await file.exists()) {
+            final stat = await file.stat();
+            total += stat.size;
+          }
+        }
+        // If a write or clearLogs() was enqueued while statting, re-read after it settles.
+        if (identical(chainSnapshot, _writeChain)) {
+          return total;
         }
       }
-      return total;
     } catch (_) {
       return 0;
     }

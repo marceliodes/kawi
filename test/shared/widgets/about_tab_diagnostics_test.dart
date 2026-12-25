@@ -135,14 +135,25 @@ void main() {
         },
       ),
     );
-    Future<void> pumpIo({bool Function()? until}) async {
-      for (var i = 0; i < 20; i++) {
+    Future<void> pumpIo({
+      required bool Function() until,
+      Duration timeout = const Duration(seconds: 5),
+    }) async {
+      final sw = Stopwatch()..start();
+      while (true) {
         await tester.pump();
-        if (until != null && until()) break;
+        if (until()) break;
+        if (sw.elapsed >= timeout) {
+          fail(
+            'Timed out after ${timeout.inMilliseconds}ms waiting for async diagnostic I/O condition.',
+          );
+        }
         await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
         );
       }
+      // Flush any trailing microtasks/setState queued right after the predicate matched.
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
       await tester.pumpAndSettle();
     }
 
@@ -155,7 +166,10 @@ void main() {
     await tester.ensureVisible(find.text('Copy Debug Info + Logs'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Copy Debug Info + Logs'));
-    await pumpIo(until: () => copiedText != null);
+    await pumpIo(
+      until: () =>
+          copiedText != null && find.text('Copied').evaluate().isNotEmpty,
+    );
 
     expect(copiedText, isNotNull);
     expect(copiedText, contains('Kawi Version: 1.0.1+7'));
@@ -167,7 +181,11 @@ void main() {
     await tester.ensureVisible(find.text('Export Log File'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Export Log File'));
-    await pumpIo(until: () => exportedFileName != null);
+    await pumpIo(
+      until: () =>
+          exportedFileName != null &&
+          find.text('Export Log File').evaluate().isNotEmpty,
+    );
 
     expect(exportedFileName, 'kawi-logs-20261220.txt');
     expect(exportedBytes, isNotNull);
@@ -180,7 +198,12 @@ void main() {
     await tester.ensureVisible(find.text('Clear Logs'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Clear Logs'));
-    await pumpIo(until: () => find.text('Logs: Empty').evaluate().isNotEmpty);
+    await pumpIo(
+      until: () =>
+          find.text('Logs: Empty').evaluate().isNotEmpty &&
+          !File(p.join(tempDir.path, 'kawi.log')).existsSync() &&
+          !File(p.join(tempDir.path, 'kawi.log.1')).existsSync(),
+    );
 
     expect(find.text('Logs: Empty'), findsOneWidget);
     expect(File(p.join(tempDir.path, 'kawi.log')).existsSync(), isFalse);

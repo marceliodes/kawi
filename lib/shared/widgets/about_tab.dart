@@ -33,6 +33,7 @@ class _AboutTabState extends ConsumerState<AboutTab> {
   bool _isExportingLogs = false;
   bool _isClearingLogs = false;
   int _logSizeBytes = 0;
+  int _logSizeRefreshVersion = 0;
   UpdateCheckResult? _updateResult;
   Timer? _copiedResetTimer;
 
@@ -72,10 +73,11 @@ class _AboutTabState extends ConsumerState<AboutTab> {
   }
 
   Future<void> _refreshLogSize() async {
+    final version = ++_logSizeRefreshVersion;
     final size = await ref
         .read(diagnosticLogCoordinatorProvider)
         .getTotalLogSizeBytes();
-    if (!mounted) return;
+    if (!mounted || version != _logSizeRefreshVersion) return;
     setState(() => _logSizeBytes = size);
   }
 
@@ -142,9 +144,11 @@ class _AboutTabState extends ConsumerState<AboutTab> {
 
   Future<void> _clearLogs(BuildContext context) async {
     if (_isClearingLogs) return;
+    ++_logSizeRefreshVersion;
     setState(() => _isClearingLogs = true);
     try {
       await ref.read(diagnosticLogCoordinatorProvider).clearLogs();
+      ++_logSizeRefreshVersion;
       if (!mounted) return;
       setState(() => _logSizeBytes = 0);
       if (context.mounted) {
