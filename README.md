@@ -30,7 +30,7 @@ Visit [kawi.marcelio.web.id](https://kawi.marcelio.web.id) for release downloads
 - **Personal library and annotations:** Organize books into custom collections, import via drag-and-drop or file picker, highlight passages with notes, add bookmarks, export annotations to Markdown, and back up or restore your library as JSON.
 - **Desktop keyboard shortcuts:** Navigate pages, search, control TTS, and zoom PDFs from the keyboard. Press `?` anywhere in the desktop app—or open **Settings → About → Keyboard Shortcuts**—to view the full cheat sheet.
 - **Offline-first privacy:** Kawi never phones home in the background. You can check for new releases manually on demand from **Settings → About → Check for Updates**.
-- **Customizable reading environment:** Choose from six themes (Paper, Cupertino Light/Dark, Gruvbox Light/Dark, OLED Black), three bundled typefaces (Literata, Inter, Atkinson Hyperlegible), and fine-grained typography controls.
+- **Customizable reading environment & accessibility:** Choose from eight themes (Paper, Cupertino Light/Dark, Gruvbox Light/Dark, OLED Black, and WCAG AAA High Contrast Light/Dark), five bundled typefaces (Literata, Inter, Atkinson Hyperlegible, Lexend, and OpenDyslexic), frosted-glass reader chrome with Reduce Transparency fallback, fine-grained typography controls (up to 48 pt, bold body text, letter/word spacing), Reading Focus Mode, a Colorblind-Safe Palette, and screen-reader `Semantics` support.
 
 ## Install Kawi
 
@@ -38,22 +38,22 @@ Download the latest release files from [GitHub Releases](https://github.com/marc
 
 ### Linux (AppImage)
 
-1. Download `kawi-1.0.1-linux-x64.AppImage`.
+1. Download `kawi-1.5.0-linux-x64.AppImage`.
 2. Make the AppImage executable and launch it:
 
    ```bash
-   chmod +x kawi-1.0.1-linux-x64.AppImage
-   ./kawi-1.0.1-linux-x64.AppImage
+   chmod +x kawi-1.5.0-linux-x64.AppImage
+   ./kawi-1.5.0-linux-x64.AppImage
    ```
 
 ### Linux (`.tar.gz`)
 
-1. Download `kawi-1.0.1-linux-x64.tar.gz`.
+1. Download `kawi-1.5.0-linux-x64.tar.gz`.
 2. Extract the archive and run the bundled installer script to install Kawi to `/opt/kawi`, symlink `/usr/local/bin/kawi`, and register the desktop entry and icon:
 
    ```bash
-   tar -xzf kawi-1.0.1-linux-x64.tar.gz
-   cd kawi-1.0.1-linux-x64
+   tar -xzf kawi-1.5.0-linux-x64.tar.gz
+   cd kawi-1.5.0-linux-x64
    ./install.sh
    ```
 
@@ -67,20 +67,20 @@ If you prefer a portable installation in your home directory instead of `/opt/ka
 
 ```bash
 mkdir -p ~/.local/opt/kawi
-tar -xzf kawi-1.0.1-linux-x64.tar.gz --strip-components=1 -C ~/.local/opt/kawi
+tar -xzf kawi-1.5.0-linux-x64.tar.gz --strip-components=1 -C ~/.local/opt/kawi
 ~/.local/opt/kawi/kawi
 ```
 
 ### Windows (x64)
 
-1. Download `kawi-1.0.1-windows-x64.zip`.
+1. Download `kawi-1.5.0-windows-x64.zip`.
 2. Extract the archive to a folder of your choice (for example, `C:\Users\<you>\Apps\Kawi`).
 3. Keep all bundled `.dll` files and the `share\espeak-ng-data` directory in the same folder as `kawi.exe`.
 4. Double-click `kawi.exe` to launch Kawi.
 
 ### Android (ARM64)
 
-1. Download `kawi-1.0.1-android-arm64.apk` on your Android device.
+1. Download `kawi-1.5.0-android-arm64.apk` on your Android device.
 2. Open the APK file and allow installation from your browser or file manager if prompted.
 3. Tap **Install**, then open Kawi.
 
