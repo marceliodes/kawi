@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
+import '../../../core/theme/accessibility_palette.dart';
 import '../../../core/theme/reader_theme.dart';
 import '../../../core/theme/spacing.dart';
 import '../../../core/theme/typography.dart';
@@ -21,7 +22,6 @@ import '../providers/search_provider.dart';
 import '../services/annotation_export_coordinator.dart';
 import '../services/document_extractor.dart';
 import 'highlight_note_dialog.dart';
-import 'reader_selection_toolbar.dart';
 
 enum _NotesExportAction { saveFiltered, saveAll, copyFiltered, copyAll }
 
@@ -1148,11 +1148,17 @@ class _ReaderNavigationDrawerState
                         padding: EdgeInsets.zero,
                         constraints: const BoxConstraints(),
                         onPressed: () {
+                          final colorblindSafe = ref.read(
+                            readerSettingsProvider.select(
+                              (s) => s.colorblindSafePalette,
+                            ),
+                          );
                           HighlightNoteDialog.show(
                             context,
                             selectedText: highlight.highlightedText,
                             initialColorHex: highlight.colorHex,
                             initialNote: highlight.note,
+                            colorblindSafe: colorblindSafe,
                             onSave: (colorHex, note) async {
                               await ref
                                   .read(highlightsControllerProvider)
@@ -1565,7 +1571,15 @@ class _ReaderNavigationDrawerState
                   ),
                 ),
                 const SizedBox(width: Spacing.xs),
-                for (final c in kHighlightColors) ...[
+                for (final c
+                    in AccessibilityPalette.highlightPaletteEntries(
+                      isDark: theme.isDark,
+                      colorblindSafe: ref.watch(
+                        readerSettingsProvider.select(
+                          (s) => s.colorblindSafePalette,
+                        ),
+                      ),
+                    )) ...[
                   _buildFilterColorChip(
                     theme: theme,
                     label: c.label,
@@ -1668,9 +1682,14 @@ class _ReaderNavigationDrawerState
   }) {
     final normalized = hex.toLowerCase();
     final isSelected = _selectedColorFilters.contains(normalized);
-    return Tooltip(
-      message: 'Filter $label',
-      child: InkWell(
+    return Semantics(
+      button: true,
+      selected: isSelected,
+      label: 'Filter $label highlights',
+      excludeSemantics: true,
+      child: Tooltip(
+        message: 'Filter $label',
+        child: InkWell(
         onTap: () {
           setState(() {
             if (isSelected) {
@@ -1694,14 +1713,20 @@ class _ReaderNavigationDrawerState
           ),
         ),
       ),
+      ),
     );
   }
 
   Widget _buildFilterUnderlineChip({required ReaderThemeData theme}) {
     final isSelected = _selectedColorFilters.contains('underline');
-    return Tooltip(
-      message: 'Filter Underline',
-      child: InkWell(
+    return Semantics(
+      button: true,
+      selected: isSelected,
+      label: 'Filter underline highlights',
+      excludeSemantics: true,
+      child: Tooltip(
+        message: 'Filter Underline',
+        child: InkWell(
         onTap: () {
           setState(() {
             if (isSelected) {
@@ -1738,6 +1763,7 @@ class _ReaderNavigationDrawerState
             ),
           ),
         ),
+      ),
       ),
     );
   }
@@ -1862,26 +1888,40 @@ class _ReaderNavigationDrawerState
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                for (final c in kHighlightColors)
-                  Tooltip(
-                    message: 'Recolor ${c.label}',
-                    child: InkWell(
-                      onTap: hasSelection
-                          ? () => _applyBatchRecolor(
-                              selectedVisibleIds,
-                              c.hex,
-                              c.label,
-                            )
-                          : null,
-                      borderRadius: BorderRadius.circular(12),
-                      child: Container(
-                        width: 22,
-                        height: 22,
-                        margin: const EdgeInsets.symmetric(horizontal: 3),
-                        decoration: BoxDecoration(
-                          color: c.color,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: Colors.black26),
+                for (final c
+                    in AccessibilityPalette.highlightPaletteEntries(
+                      isDark: theme.isDark,
+                      colorblindSafe: ref.watch(
+                        readerSettingsProvider.select(
+                          (s) => s.colorblindSafePalette,
+                        ),
+                      ),
+                    ))
+                  Semantics(
+                    button: true,
+                    enabled: hasSelection,
+                    label: 'Recolor ${c.label}',
+                    excludeSemantics: true,
+                    child: Tooltip(
+                      message: 'Recolor ${c.label}',
+                      child: InkWell(
+                        onTap: hasSelection
+                            ? () => _applyBatchRecolor(
+                                selectedVisibleIds,
+                                c.hex,
+                                c.label,
+                              )
+                            : null,
+                        borderRadius: BorderRadius.circular(12),
+                        child: Container(
+                          width: 22,
+                          height: 22,
+                          margin: const EdgeInsets.symmetric(horizontal: 3),
+                          decoration: BoxDecoration(
+                            color: c.color,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: Colors.black26),
+                          ),
                         ),
                       ),
                     ),

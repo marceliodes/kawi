@@ -122,8 +122,7 @@ class _ReaderSearchHudState extends ConsumerState<ReaderSearchHud> {
           borderRadius: BorderRadius.circular(12),
           color: theme.bgCard,
           child: Container(
-            constraints: const BoxConstraints(maxWidth: 390),
-            height: 44,
+            constraints: const BoxConstraints(maxWidth: 390, minHeight: 44),
             padding: const EdgeInsets.symmetric(horizontal: Spacing.xs),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(12),
@@ -230,18 +229,24 @@ class _ReaderSearchHudState extends ConsumerState<ReaderSearchHud> {
     required VoidCallback? onPressed,
     double size = 26,
   }) {
-    return IconButton(
-      icon: PhosphorIcon(icon, size: 16, color: color),
-      tooltip: tooltip,
-      splashRadius: 14,
-      padding: EdgeInsets.zero,
-      constraints: BoxConstraints(minWidth: size, minHeight: size),
-      style: IconButton.styleFrom(
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        minimumSize: Size(size, size),
+    return Semantics(
+      button: true,
+      enabled: onPressed != null,
+      label: tooltip,
+      excludeSemantics: true,
+      child: IconButton(
+        icon: PhosphorIcon(icon, size: 16, color: color),
+        tooltip: tooltip,
+        splashRadius: 14,
         padding: EdgeInsets.zero,
+        constraints: BoxConstraints(minWidth: size, minHeight: size),
+        style: IconButton.styleFrom(
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          minimumSize: Size(size, size),
+          padding: EdgeInsets.zero,
+        ),
+        onPressed: onPressed,
       ),
-      onPressed: onPressed,
     );
   }
 
@@ -286,12 +291,17 @@ class _ReaderSearchHudState extends ConsumerState<ReaderSearchHud> {
     }
 
     final activeNumber = state.activeMatchIndex >= 0 ? state.activeMatchIndex + 1 : 0;
-    return Text(
-      '$activeNumber of ${state.totalMatches}${state.isSearching ? "…" : ""}',
-      style: AppTypography.micro.copyWith(
-        color: theme.textMuted,
-        fontSize: 12,
-        fontWeight: FontWeight.w500,
+    return Semantics(
+      liveRegion: true,
+      label: 'Match $activeNumber of ${state.totalMatches}',
+      excludeSemantics: true,
+      child: Text(
+        '$activeNumber of ${state.totalMatches}${state.isSearching ? "…" : ""}',
+        style: AppTypography.micro.copyWith(
+          color: theme.textMuted,
+          fontSize: 12,
+          fontWeight: FontWeight.w500,
+        ),
       ),
     );
   }

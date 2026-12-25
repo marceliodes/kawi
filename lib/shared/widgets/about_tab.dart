@@ -261,45 +261,51 @@ class _AboutTabState extends ConsumerState<AboutTab> {
                 ),
               ),
               const SizedBox(width: Spacing.sm),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Text(
-                        'Kawi',
-                        style: AppTypography.largeTitle.copyWith(
-                          color: theme.textPrimary,
-                          fontSize: 20,
-                        ),
-                      ),
-                      const SizedBox(width: Spacing.xs),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: Spacing.xs,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: theme.bgCard,
-                          borderRadius: BorderRadius.circular(Radii.sm),
-                          border: Border.all(color: theme.borderSubtle),
-                        ),
-                        child: Text(
-                          appInfo.displayVersion,
-                          style: AppTypography.micro.copyWith(
-                            color: theme.textMuted,
-                            fontWeight: FontWeight.w600,
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: Spacing.xs,
+                      runSpacing: Spacing.xxs,
+                      children: [
+                        Text(
+                          'Kawi',
+                          style: AppTypography.largeTitle.copyWith(
+                            color: theme.textPrimary,
+                            fontSize: 20,
                           ),
                         ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: Spacing.xs,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: theme.bgCard,
+                            borderRadius: BorderRadius.circular(Radii.sm),
+                            border: Border.all(color: theme.borderSubtle),
+                          ),
+                          child: Text(
+                            appInfo.displayVersion,
+                            style: AppTypography.micro.copyWith(
+                              color: theme.textMuted,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Created by Marcelio D. Adivio',
+                      style: AppTypography.micro.copyWith(
+                        color: theme.textMuted,
                       ),
-                    ],
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    'Created by Marcelio D. Adivio',
-                    style: AppTypography.micro.copyWith(color: theme.textMuted),
-                  ),
-                ],
+                    ),
+                  ],
+                ),
               ),
             ],
           ),
@@ -645,30 +651,37 @@ class _AboutTabState extends ConsumerState<AboutTab> {
               ),
               const SizedBox(width: Spacing.xs),
               Expanded(
-                child: Text(
-                  'Diagnostics',
-                  style: AppTypography.body.copyWith(
-                    color: theme.textPrimary,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: Spacing.xs,
-                  vertical: 2,
-                ),
-                decoration: BoxDecoration(
-                  color: theme.bgCard,
-                  borderRadius: BorderRadius.circular(Radii.sm),
-                  border: Border.all(color: theme.borderSubtle),
-                ),
-                child: Text(
-                  'Logs: $logSizeLabel',
-                  style: AppTypography.micro.copyWith(
-                    color: theme.textMuted,
-                    fontWeight: FontWeight.w500,
-                  ),
+                child: Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: Spacing.xs,
+                  runSpacing: Spacing.xxs,
+                  children: [
+                    Text(
+                      'Diagnostics',
+                      style: AppTypography.body.copyWith(
+                        color: theme.textPrimary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: Spacing.xs,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: theme.bgCard,
+                        borderRadius: BorderRadius.circular(Radii.sm),
+                        border: Border.all(color: theme.borderSubtle),
+                      ),
+                      child: Text(
+                        'Logs: $logSizeLabel',
+                        style: AppTypography.micro.copyWith(
+                          color: theme.textMuted,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
               const SizedBox(width: Spacing.xxs),
@@ -982,9 +995,9 @@ class _LicenseAttributionsDialog extends StatelessWidget {
       detail: '82M quantized neural speech synthesis model',
     ),
     (
-      name: 'Literata, Inter, Atkinson Hyperlegible',
+      name: 'Literata, Inter, Atkinson Hyperlegible, Lexend, OpenDyslexic',
       license: 'SIL OFL 1.1',
-      detail: 'Bundled open-source reading typefaces',
+      detail: 'Bundled open-source reading and accessibility typefaces',
     ),
   ];
 

@@ -177,6 +177,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Change typeface to Inter
+      await tester.ensureVisible(find.text('Inter'));
       await tester.tap(find.text('Inter'));
       await tester.pumpAndSettle();
       expect(
@@ -185,6 +186,7 @@ void main() {
       );
 
       // Change layout mode to Paginated
+      await tester.ensureVisible(find.text('Paginated'));
       await tester.tap(find.text('Paginated'));
       await tester.pumpAndSettle();
       expect(
@@ -560,7 +562,9 @@ void main() {
         expect(find.text('Piper TTS'), findsOneWidget);
         expect(find.text('Kokoro'), findsOneWidget);
         expect(
-          find.text('Literata, Inter, Atkinson Hyperlegible'),
+          find.text(
+            'Literata, Inter, Atkinson Hyperlegible, Lexend, OpenDyslexic',
+          ),
           findsOneWidget,
         );
 
@@ -852,16 +856,16 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // No BackdropFilter anywhere in the modal
-        expect(find.byType(BackdropFilter), findsNothing);
+        // Standard dark theme uses a single frosted BackdropFilter surface
+        expect(find.byType(BackdropFilter), findsOneWidget);
 
-        // Dialog uses opaque bgCard without M3 surface tint or saveLayer clipping
+        // Dialog delegates background & clipping to FrostedSurface without saveLayer
         final dialog = tester.widget<Dialog>(find.byType(Dialog));
-        expect(dialog.backgroundColor, themeData.bgCard);
+        expect(dialog.backgroundColor, Colors.transparent);
         expect(dialog.surfaceTintColor, Colors.transparent);
         expect(dialog.clipBehavior, isNot(Clip.antiAliasWithSaveLayer));
 
-        // Scrollable viewport is wrapped in a RepaintBoundary + opaque ColoredBox
+        // Scrollable viewport is wrapped in a RepaintBoundary and uses a transparent inner Material
         final scrollFinder = find.byType(SingleChildScrollView);
         expect(scrollFinder, findsOneWidget);
         final scrollView = tester.widget<SingleChildScrollView>(scrollFinder);
@@ -876,27 +880,11 @@ void main() {
           ),
           findsWidgets,
         );
-        final opaqueViewportBoxes = tester
-            .widgetList<ColoredBox>(
-              find.ancestor(
-                of: scrollFinder,
-                matching: find.byType(ColoredBox),
-              ),
-            )
-            .where((box) => box.color == themeData.bgCard && box.color.a == 1.0);
-        expect(opaqueViewportBoxes, isNotEmpty);
-
-        // Display tab content resolves Material inside SingleChildScrollView
-        // so hover ink highlights do not cross the viewport RepaintBoundary.
         final innerMaterials = tester
             .widgetList<Material>(
               find.descendant(of: scrollFinder, matching: find.byType(Material)),
             )
-            .where(
-              (m) =>
-                  m.color == themeData.bgCard &&
-                  m.surfaceTintColor == Colors.transparent,
-            );
+            .where((m) => m.type == MaterialType.transparency);
         expect(innerMaterials, isNotEmpty);
 
         // Scroll Display tab down and sweep a mouse pointer over controls
@@ -905,6 +893,10 @@ void main() {
         initialController.jumpTo(120);
         await tester.pumpAndSettle();
         expect(initialController.offset, closeTo(120, 0.5));
+
+        await tester.ensureVisible(find.text('Font Size'));
+        await tester.pumpAndSettle();
+        final scrollOffsetAfterEnsure = initialController.offset;
 
         final gesture = await tester.createGesture(
           kind: PointerDeviceKind.mouse,
@@ -922,7 +914,7 @@ void main() {
           scrollFinder,
         );
         expect(afterScrollView.controller, same(initialController));
-        expect(initialController.offset, closeTo(120, 0.5));
+        expect(initialController.offset, closeTo(scrollOffsetAfterEnsure, 0.5));
       },
     );
   });

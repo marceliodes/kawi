@@ -605,4 +605,179 @@ void main() {
       expect(activeChildren[1].style?.decoration, TextDecoration.underline);
     });
   });
+
+  group('Accessibility Highlight Styles, Focus Mode & Colorblind Palette', () {
+    test('supports Fill, Underline, and Fill + Underline in fast path', () {
+      const node = ParagraphNode([
+        TextSegment('First sentence. Second sentence. Third sentence.'),
+      ]);
+      final lightTheme = ReaderThemeTokens.fromPreset(ReaderThemePreset.paper);
+
+      final fillSpan = HighlightSpanBuilder.buildSpans(
+        node: node,
+        baseStyle: baseStyle,
+        chapterIndex: 0,
+        paragraphIndex: 0,
+        highlights: const [],
+        theme: lightTheme,
+        ttsSentenceRange: (start: 16, end: 32),
+        ttsHighlightStyle: TtsHighlightStyle.background,
+      );
+      final fillMid = fillSpan.children![1] as TextSpan;
+      expect(fillMid.style?.backgroundColor, lightTheme.ttsHighlight);
+      expect(fillMid.style?.decoration, isNull);
+
+      final underlineSpan = HighlightSpanBuilder.buildSpans(
+        node: node,
+        baseStyle: baseStyle,
+        chapterIndex: 0,
+        paragraphIndex: 0,
+        highlights: const [],
+        theme: lightTheme,
+        ttsSentenceRange: (start: 16, end: 32),
+        ttsHighlightStyle: TtsHighlightStyle.underline,
+      );
+      final underlineMid = underlineSpan.children![1] as TextSpan;
+      expect(underlineMid.style?.backgroundColor, isNull);
+      expect(underlineMid.style?.decoration, TextDecoration.underline);
+      expect(underlineMid.style?.decorationColor, lightTheme.accent);
+
+      final bothSpan = HighlightSpanBuilder.buildSpans(
+        node: node,
+        baseStyle: baseStyle,
+        chapterIndex: 0,
+        paragraphIndex: 0,
+        highlights: const [],
+        theme: lightTheme,
+        ttsSentenceRange: (start: 16, end: 32),
+        ttsHighlightStyle: TtsHighlightStyle.fillAndUnderline,
+      );
+      final bothMid = bothSpan.children![1] as TextSpan;
+      expect(bothMid.style?.backgroundColor, lightTheme.ttsHighlight);
+      expect(bothMid.style?.decoration, TextDecoration.underline);
+      expect(bothMid.style?.decorationColor, lightTheme.accent);
+    });
+
+    test('supports Fill + Underline in multi-segment path', () {
+      const node = ParagraphNode([
+        TextSegment('Start '),
+        TextSegment('bold phrase', isBold: true),
+        TextSegment(' end.'),
+      ]);
+      final lightTheme = ReaderThemeTokens.fromPreset(ReaderThemePreset.paper);
+
+      final span = HighlightSpanBuilder.buildSpans(
+        node: node,
+        baseStyle: baseStyle,
+        chapterIndex: 0,
+        paragraphIndex: 0,
+        highlights: const [],
+        theme: lightTheme,
+        ttsSentenceRange: (start: 6, end: 17),
+        ttsHighlightStyle: TtsHighlightStyle.fillAndUnderline,
+      );
+      final active = span.children!.cast<TextSpan>().firstWhere(
+        (s) => s.text == 'bold phrase',
+      );
+      expect(active.style?.fontWeight, FontWeight.bold);
+      expect(active.style?.backgroundColor, lightTheme.ttsHighlight);
+      expect(active.style?.decoration, TextDecoration.underline);
+    });
+
+    test('dimNonActiveText dims surrounding text and keeps active sentence sharp', () {
+      const node = ParagraphNode([
+        TextSegment('Before. Active sentence. After.'),
+      ]);
+      final lightTheme = ReaderThemeTokens.fromPreset(ReaderThemePreset.paper);
+
+      final activeSpan = HighlightSpanBuilder.buildSpans(
+        node: node,
+        baseStyle: baseStyle,
+        chapterIndex: 0,
+        paragraphIndex: 0,
+        highlights: const [],
+        theme: lightTheme,
+        ttsSentenceRange: (start: 8, end: 24),
+        dimNonActiveText: true,
+      );
+      final pre = activeSpan.children![0] as TextSpan;
+      final mid = activeSpan.children![1] as TextSpan;
+      final post = activeSpan.children![2] as TextSpan;
+
+      expect(pre.style?.color?.a, lessThan(0.5));
+      expect(mid.style?.color?.a, equals(1.0));
+      expect(post.style?.color?.a, lessThan(0.5));
+
+      final siblingSpan = HighlightSpanBuilder.buildSpans(
+        node: node,
+        baseStyle: baseStyle,
+        chapterIndex: 0,
+        paragraphIndex: 1,
+        highlights: const [],
+        theme: lightTheme,
+        dimNonActiveText: true,
+      );
+      expect(siblingSpan.style?.color?.a, lessThan(0.5));
+    });
+
+    test('colorblindSafe remaps both TTS and user highlight colors', () {
+      const node = ParagraphNode([
+        TextSegment('Highlight this and speak that.'),
+      ]);
+      final lightTheme = ReaderThemeTokens.fromPreset(ReaderThemePreset.paper);
+      final hl = Highlight(
+        id: 'cb-1',
+        documentId: 'doc-1',
+        startAnchor: const ReadingAnchor(
+          chapterIndex: 0,
+          paragraphIndex: 0,
+          charOffset: 0,
+        ),
+        endAnchor: const ReadingAnchor(
+          chapterIndex: 0,
+          paragraphIndex: 0,
+          charOffset: 9,
+        ),
+        highlightedText: 'Highlight',
+        colorHex: '#FF8A80',
+        createdAt: DateTime(2026),
+      );
+
+      final defaultSpan = HighlightSpanBuilder.buildSpans(
+        node: node,
+        baseStyle: baseStyle,
+        chapterIndex: 0,
+        paragraphIndex: 0,
+        highlights: [hl],
+        theme: lightTheme,
+        ttsSentenceRange: (start: 19, end: 29),
+        ttsHighlightStyle: TtsHighlightStyle.fillAndUnderline,
+        colorblindSafe: false,
+      );
+      final safeSpan = HighlightSpanBuilder.buildSpans(
+        node: node,
+        baseStyle: baseStyle,
+        chapterIndex: 0,
+        paragraphIndex: 0,
+        highlights: [hl],
+        theme: lightTheme,
+        ttsSentenceRange: (start: 19, end: 29),
+        ttsHighlightStyle: TtsHighlightStyle.fillAndUnderline,
+        colorblindSafe: true,
+      );
+
+      final defaultHl = (defaultSpan.children![0] as TextSpan).style!;
+      final safeHl = (safeSpan.children![0] as TextSpan).style!;
+      expect(safeHl.backgroundColor, isNot(equals(defaultHl.backgroundColor)));
+
+      final defaultTts = defaultSpan.children!.cast<TextSpan>().firstWhere(
+        (s) => s.text == 'speak that',
+      ).style!;
+      final safeTts = safeSpan.children!.cast<TextSpan>().firstWhere(
+        (s) => s.text == 'speak that',
+      ).style!;
+      expect(safeTts.backgroundColor, isNot(equals(defaultTts.backgroundColor)));
+      expect(safeTts.decorationColor, isNot(equals(defaultTts.decorationColor)));
+    });
+  });
 }

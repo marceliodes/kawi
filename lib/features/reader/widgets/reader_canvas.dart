@@ -34,6 +34,7 @@ import 'pdf_page_sheet.dart';
 import 'reader_selection_toolbar.dart';
 import '../../tts/models/tts_models.dart';
 import '../../tts/providers/tts_provider.dart';
+import '../../tts/providers/tts_session_provider.dart';
 import '../../tts/services/tts_text_normalizer.dart';
 
 class ReaderCanvas extends ConsumerStatefulWidget {
@@ -2579,12 +2580,7 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
     double columnHeight,
     double horizontalPadding,
   ) {
-    final textStyle = TextStyle(
-      fontFamily: widget.settings.fontFamily,
-      fontSize: widget.settings.fontSize,
-      height: widget.settings.lineHeight,
-      color: theme.textPrimary,
-    );
+    final textStyle = widget.settings.toReaderTextStyle(theme.textPrimary);
 
     final activeChapterIndex = widget.chapterIndex ?? _currentChapterIndex;
 
@@ -3008,12 +3004,7 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
     final totalChapters = widget.pageCount > 0 ? widget.pageCount : 1;
     final initialIndex = _currentChapterIndex.clamp(0, totalChapters - 1);
 
-    final baseStyle = TextStyle(
-      fontFamily: widget.settings.fontFamily,
-      fontSize: widget.settings.fontSize,
-      height: widget.settings.lineHeight,
-      color: theme.textPrimary,
-    );
+    final baseStyle = widget.settings.toReaderTextStyle(theme.textPrimary);
 
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
@@ -3554,11 +3545,8 @@ class _PageContentWidgetState extends ConsumerState<_PageContentWidget> {
                       padding: const EdgeInsets.all(Spacing.md),
                       child: Text(
                         text,
-                        style: TextStyle(
-                          fontFamily: widget.settings.fontFamily,
-                          fontSize: widget.settings.fontSize,
-                          height: widget.settings.lineHeight,
-                          color: theme.textPrimary,
+                        style: widget.settings.toReaderTextStyle(
+                          theme.textPrimary,
                         ),
                       ),
                     )
@@ -4284,6 +4272,32 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
     final ttsHighlightStyle = ref.watch(
       readerSettingsProvider.select((s) => s.ttsHighlightStyle),
     );
+    final colorblindSafe = ref.watch(
+      readerSettingsProvider.select((s) => s.colorblindSafePalette),
+    );
+    final readingFocusMode = ref.watch(
+      readerSettingsProvider.select((s) => s.readingFocusMode),
+    );
+    // Safeguard #1: Scope Reading Focus Mode dimming strictly to the active
+    // TTS document and chapter so browsing another chapter never dims it.
+    final isFocusDimmingActive =
+        readingFocusMode &&
+        docId != null &&
+        docId.isNotEmpty &&
+        ref.watch(
+          ttsSessionProvider.select(
+            (session) =>
+                session.activeDocument?.id == docId &&
+                session.activeChapterIndex == chapterIdx,
+          ),
+        ) &&
+        ref.watch(
+          ttsStateProvider.select(
+            (s) =>
+                (s.isPlaying || s.isPaused) &&
+                s.currentSentenceText.trim().isNotEmpty,
+          ),
+        );
     final textAlignment = ref.watch(
       readerSettingsProvider.select((s) => s.textAlignment),
     );
@@ -4307,6 +4321,8 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
         ttsState: matchedTtsState,
         ttsSentenceRange: ttsSentenceRange,
         ttsHighlightStyle: ttsHighlightStyle,
+        colorblindSafe: colorblindSafe,
+        dimNonActiveText: isFocusDimmingActive,
         onHighlightTapped: (hl) {
           _parentCanvasState?.clearAllSelections();
           HighlightNoteDialog.show(
@@ -4314,6 +4330,7 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
             selectedText: hl.highlightedText,
             initialColorHex: hl.colorHex,
             initialNote: hl.note,
+            colorblindSafe: colorblindSafe,
             onSave: (colorHex, note) async {
               if (docId != null && docId.isNotEmpty) {
                 await ref
@@ -4407,6 +4424,7 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
         startAnchor: startAnchor,
         endAnchor: endAnchor,
         existingHighlight: existingHighlight,
+        colorblindSafe: colorblindSafe,
         onColorSelected: (colorHex) async {
           if (selection.isCollapsed ||
               !selection.isValid ||
@@ -4453,6 +4471,7 @@ class _EpubScopedNodeWidgetState extends ConsumerState<_EpubScopedNodeWidget> {
             selectedText: selectedText,
             initialColorHex: existingHighlight?.colorHex ?? '#FFD54F',
             initialNote: existingHighlight?.note,
+            colorblindSafe: colorblindSafe,
             onSave: (colorHex, note) async {
               if (selection.isCollapsed ||
                   !selection.isValid ||

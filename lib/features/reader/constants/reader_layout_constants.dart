@@ -43,7 +43,7 @@ abstract final class EpubPaginationMetrics {
     TextStyle baseStyle, {
     bool isItalic = false,
   }) => TextStyle(
-    fontSize: (baseStyle.fontSize ?? 16.0) * dropCapScale,
+    fontSize: ((baseStyle.fontSize ?? 16.0) * dropCapScale).clamp(24.0, 84.0),
     fontWeight: FontWeight.w700,
     fontStyle: isItalic ? FontStyle.italic : null,
     height: 1.0,

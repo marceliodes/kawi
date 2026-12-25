@@ -1,4 +1,6 @@
-import 'dart:ui' show TextAlign;
+import 'dart:ui' show FontVariation, TextAlign;
+
+import 'package:flutter/painting.dart' show Color, FontWeight, TextStyle;
 
 import '../../../core/theme/typography.dart';
 
@@ -29,12 +31,17 @@ enum ReadingMode {
 
 enum TtsHighlightStyle {
   background,
-  underline;
+  underline,
+  fillAndUnderline;
 
   String get displayName => switch (this) {
-    background => 'Background',
+    background => 'Fill',
     underline => 'Underline',
+    fillAndUnderline => 'Fill + Underline',
   };
+
+  bool get hasFill => this == background || this == fillAndUnderline;
+  bool get hasUnderline => this == underline || this == fillAndUnderline;
 }
 
 class ReaderSettings {
@@ -45,11 +52,24 @@ class ReaderSettings {
     this.paragraphSpacing = 16.0,
     this.contentMaxWidth = 680.0,
     this.horizontalPadding = 24.0,
+    this.letterSpacing = 0.0,
+    this.wordSpacing = 0.0,
+    this.boldBodyText = false,
+    this.readingFocusMode = false,
+    this.colorblindSafePalette = false,
+    this.reduceTransparency = false,
     this.mode = ReadingMode.continuous,
     this.textAlignment = ReaderTextAlignment.left,
     this.ttsAutoAdvance = true,
     this.ttsHighlightStyle = TtsHighlightStyle.background,
   });
+
+  static const double minFontSize = 12.0;
+  static const double maxFontSize = 48.0;
+  static const double minLetterSpacing = 0.0;
+  static const double maxLetterSpacing = 2.0;
+  static const double minWordSpacing = 0.0;
+  static const double maxWordSpacing = 6.0;
 
   final String fontFamily;
   final double fontSize;
@@ -57,6 +77,12 @@ class ReaderSettings {
   final double paragraphSpacing;
   final double contentMaxWidth;
   final double horizontalPadding;
+  final double letterSpacing;
+  final double wordSpacing;
+  final bool boldBodyText;
+  final bool readingFocusMode;
+  final bool colorblindSafePalette;
+  final bool reduceTransparency;
   final ReadingMode mode;
   final ReaderTextAlignment textAlignment;
   final bool ttsAutoAdvance;
@@ -67,6 +93,23 @@ class ReaderSettings {
   /// Alias for contentMaxWidth to support columnWidth property access.
   double get columnWidth => contentMaxWidth;
 
+  /// Builds the canonical body [TextStyle] used identically across
+  /// `ChapterPaginator`, `ReaderCanvas`, and the live preview card.
+  ///
+  /// When [boldBodyText] is enabled, both `FontWeight.w600` (for static font
+  /// families) and `FontVariation.weight(600)` (for variable font families such
+  /// as Literata and Inter) are applied so every bundled typeface visibly bolds.
+  TextStyle toReaderTextStyle(Color textColor) => TextStyle(
+    fontFamily: fontFamily,
+    fontSize: fontSize,
+    height: lineHeight,
+    fontWeight: boldBodyText ? FontWeight.w600 : FontWeight.w400,
+    fontVariations: boldBodyText ? const [FontVariation.weight(600)] : null,
+    letterSpacing: letterSpacing > 0 ? letterSpacing : null,
+    wordSpacing: wordSpacing > 0 ? wordSpacing : null,
+    color: textColor,
+  );
+
   ReaderSettings copyWith({
     String? fontFamily,
     double? fontSize,
@@ -74,6 +117,12 @@ class ReaderSettings {
     double? paragraphSpacing,
     double? contentMaxWidth,
     double? horizontalPadding,
+    double? letterSpacing,
+    double? wordSpacing,
+    bool? boldBodyText,
+    bool? readingFocusMode,
+    bool? colorblindSafePalette,
+    bool? reduceTransparency,
     ReadingMode? mode,
     ReaderTextAlignment? textAlignment,
     bool? ttsAutoAdvance,
@@ -86,6 +135,13 @@ class ReaderSettings {
       paragraphSpacing: paragraphSpacing ?? this.paragraphSpacing,
       contentMaxWidth: contentMaxWidth ?? this.contentMaxWidth,
       horizontalPadding: horizontalPadding ?? this.horizontalPadding,
+      letterSpacing: letterSpacing ?? this.letterSpacing,
+      wordSpacing: wordSpacing ?? this.wordSpacing,
+      boldBodyText: boldBodyText ?? this.boldBodyText,
+      readingFocusMode: readingFocusMode ?? this.readingFocusMode,
+      colorblindSafePalette:
+          colorblindSafePalette ?? this.colorblindSafePalette,
+      reduceTransparency: reduceTransparency ?? this.reduceTransparency,
       mode: mode ?? this.mode,
       textAlignment: textAlignment ?? this.textAlignment,
       ttsAutoAdvance: ttsAutoAdvance ?? this.ttsAutoAdvance,
@@ -101,6 +157,12 @@ class ReaderSettings {
       'reader_paragraph_spacing': paragraphSpacing.toString(),
       'reader_content_max_width': contentMaxWidth.toString(),
       'reader_horizontal_padding': horizontalPadding.toString(),
+      'reader_letter_spacing': letterSpacing.toString(),
+      'reader_word_spacing': wordSpacing.toString(),
+      'reader_bold_body_text': boldBodyText.toString(),
+      'reader_focus_mode': readingFocusMode.toString(),
+      'reader_colorblind_safe_palette': colorblindSafePalette.toString(),
+      'reader_reduce_transparency': reduceTransparency.toString(),
       'reader_mode': mode.name,
       'reader_text_alignment': textAlignment.name,
       'reader_tts_auto_advance': ttsAutoAdvance.toString(),
@@ -110,11 +172,17 @@ class ReaderSettings {
 
   factory ReaderSettings.fromSettingsMap(Map<String, String> map) {
     final rawFontFamily = map['reader_font_family']?.trim();
+    final parsedFontSize = double.tryParse(map['reader_font_size'] ?? '');
+    final parsedLetterSpacing = double.tryParse(
+      map['reader_letter_spacing'] ?? '',
+    );
+    final parsedWordSpacing = double.tryParse(map['reader_word_spacing'] ?? '');
+
     return ReaderSettings(
       fontFamily: (rawFontFamily != null && rawFontFamily.isNotEmpty)
           ? rawFontFamily
           : AppTypography.readerSerif,
-      fontSize: double.tryParse(map['reader_font_size'] ?? '') ?? 18.0,
+      fontSize: (parsedFontSize ?? 18.0).clamp(minFontSize, maxFontSize),
       lineHeight: double.tryParse(map['reader_line_height'] ?? '') ?? 1.6,
       paragraphSpacing:
           double.tryParse(map['reader_paragraph_spacing'] ?? '') ?? 16.0,
@@ -122,6 +190,18 @@ class ReaderSettings {
           double.tryParse(map['reader_content_max_width'] ?? '') ?? 680.0,
       horizontalPadding:
           double.tryParse(map['reader_horizontal_padding'] ?? '') ?? 24.0,
+      letterSpacing: (parsedLetterSpacing ?? 0.0).clamp(
+        minLetterSpacing,
+        maxLetterSpacing,
+      ),
+      wordSpacing: (parsedWordSpacing ?? 0.0).clamp(
+        minWordSpacing,
+        maxWordSpacing,
+      ),
+      boldBodyText: map['reader_bold_body_text'] == 'true',
+      readingFocusMode: map['reader_focus_mode'] == 'true',
+      colorblindSafePalette: map['reader_colorblind_safe_palette'] == 'true',
+      reduceTransparency: map['reader_reduce_transparency'] == 'true',
       mode: map['reader_mode'] == ReadingMode.paginated.name
           ? ReadingMode.paginated
           : ReadingMode.continuous,

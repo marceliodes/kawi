@@ -12,6 +12,7 @@ class ReaderThemeData {
     required this.ttsHighlight,
     required this.borderSubtle,
     required this.isDark,
+    this.isHighContrast = false,
   });
 
   final Color bgCanvas;
@@ -23,6 +24,7 @@ class ReaderThemeData {
   final Color ttsHighlight;
   final Color borderSubtle;
   final bool isDark;
+  final bool isHighContrast;
 
   Color get hoverOverlay => isDark
       ? const Color.fromRGBO(255, 255, 255, 0.06)

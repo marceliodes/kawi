@@ -59,6 +59,44 @@ class ReaderSettingsNotifier extends Notifier<ReaderSettings> {
     await _persist('reader_horizontal_padding', padding.toString());
   }
 
+  Future<void> setLetterSpacing(double spacing) async {
+    final clamped = spacing.clamp(
+      ReaderSettings.minLetterSpacing,
+      ReaderSettings.maxLetterSpacing,
+    );
+    state = state.copyWith(letterSpacing: clamped);
+    await _persist('reader_letter_spacing', clamped.toString());
+  }
+
+  Future<void> setWordSpacing(double spacing) async {
+    final clamped = spacing.clamp(
+      ReaderSettings.minWordSpacing,
+      ReaderSettings.maxWordSpacing,
+    );
+    state = state.copyWith(wordSpacing: clamped);
+    await _persist('reader_word_spacing', clamped.toString());
+  }
+
+  Future<void> setBoldBodyText(bool enabled) async {
+    state = state.copyWith(boldBodyText: enabled);
+    await _persist('reader_bold_body_text', enabled.toString());
+  }
+
+  Future<void> setReadingFocusMode(bool enabled) async {
+    state = state.copyWith(readingFocusMode: enabled);
+    await _persist('reader_focus_mode', enabled.toString());
+  }
+
+  Future<void> setColorblindSafePalette(bool enabled) async {
+    state = state.copyWith(colorblindSafePalette: enabled);
+    await _persist('reader_colorblind_safe_palette', enabled.toString());
+  }
+
+  Future<void> setReduceTransparency(bool enabled) async {
+    state = state.copyWith(reduceTransparency: enabled);
+    await _persist('reader_reduce_transparency', enabled.toString());
+  }
+
   Future<void> setReadingMode(ReadingMode mode) async {
     state = state.copyWith(mode: mode);
     await _persist('reader_mode', mode.name);

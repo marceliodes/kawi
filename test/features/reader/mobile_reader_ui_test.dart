@@ -34,7 +34,7 @@ class _TestTtsNotifier extends TtsStateNotifier {
 void main() {
   group('Mobile UI Polish', () {
     testWidgets(
-      'Typeface SegmentedButton renders Literata, Inter, and Atkinson on a single line at 360px width',
+      'Typeface chip picker renders all 5 fonts on a single line each at 360px width',
       (tester) async {
         tester.view.physicalSize = const Size(360, 780);
         tester.view.devicePixelRatio = 1.0;
@@ -52,13 +52,20 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        for (final label in ['Literata', 'Inter', 'Atkinson']) {
+        for (final label in [
+          'Literata',
+          'Inter',
+          'Atkinson',
+          'Lexend',
+          'OpenDyslexic',
+        ]) {
           final finder = find.text(label);
           expect(finder, findsOneWidget);
           final textWidget = tester.widget<Text>(finder);
           expect(textWidget.maxLines, 1);
           expect(textWidget.softWrap, isFalse);
         }
+        expect(tester.takeException(), isNull);
       },
     );
 

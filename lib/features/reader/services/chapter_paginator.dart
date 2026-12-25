@@ -79,6 +79,7 @@ class ChapterPaginator {
     var i = 0;
     DocumentNode? inFlightNode;
     var inFlightCharOffset = 0;
+    var inFlightSplits = 0;
 
     while (i < nodes.length || inFlightNode != null) {
       final currentNode = inFlightNode ?? nodes[i];
@@ -127,6 +128,7 @@ class ChapterPaginator {
         remainingHeight = usableHeight;
         inFlightNode = null;
         inFlightCharOffset = 0;
+        inFlightSplits = 0;
         i++;
         continue;
       }
@@ -208,10 +210,47 @@ class ChapterPaginator {
 
         inFlightNode = null;
         inFlightCharOffset = 0;
+        inFlightSplits = 0;
         i++;
       } else {
         // Exceeds remaining height
+        final plainText = currentNode is ParagraphNode
+            ? currentNode.plainText
+            : (currentNode as HeadingNode).plainText;
+
+        // Defensive guard: consume empty/whitespace-only nodes or nodes that
+        // have exhausted safe split iterations so pagination always terminates.
+        if (plainText.trim().isEmpty || inFlightSplits > plainText.length + 1) {
+          currentPageNodes.add(currentNode);
+          currentPageNodeMetadata.add((
+            paragraphIndex: originalNodeIndex,
+            startCharOffset: startOffsetInThisNode,
+          ));
+          pageEndNodeIndex = originalNodeIndex;
+          pageEndCharOffset = startOffsetInThisNode + plainText.length;
+          inFlightNode = null;
+          inFlightCharOffset = 0;
+          inFlightSplits = 0;
+          i++;
+          continue;
+        }
+
         final lineMetrics = painter.computeLineMetrics();
+        if (lineMetrics.isEmpty) {
+          currentPageNodes.add(currentNode);
+          currentPageNodeMetadata.add((
+            paragraphIndex: originalNodeIndex,
+            startCharOffset: startOffsetInThisNode,
+          ));
+          pageEndNodeIndex = originalNodeIndex;
+          pageEndCharOffset = startOffsetInThisNode + plainText.length;
+          inFlightNode = null;
+          inFlightCharOffset = 0;
+          inFlightSplits = 0;
+          i++;
+          continue;
+        }
+
         var accumulatedHeight = 0.0;
         var fittingLinesCount = 0;
 
@@ -235,9 +274,7 @@ class ChapterPaginator {
         // If the page is empty, force at least 1 line so forward progress is guaranteed
         if (fittingLinesCount == 0) {
           fittingLinesCount = 1;
-          accumulatedHeight = lineMetrics.isNotEmpty
-              ? lineMetrics.first.height
-              : remainingHeight;
+          accumulatedHeight = lineMetrics.first.height;
         }
 
         final lastLineIdx = (fittingLinesCount - 1).clamp(
@@ -250,10 +287,6 @@ class ChapterPaginator {
 
         final pos = painter.getPositionForOffset(Offset(targetX, targetY));
         var splitOffset = pos.offset;
-
-        final plainText = currentNode is ParagraphNode
-            ? currentNode.plainText
-            : (currentNode as HeadingNode).plainText;
 
         // Walk backward to nearest whitespace boundary to avoid cutting words
         while (splitOffset > 0 &&
@@ -278,7 +311,7 @@ class ChapterPaginator {
             nodeStyle,
             hasDropCap: hasDropCap,
           ),
-        )..layout(maxWidth: maxWidth);
+        )..layout(maxWidth: effectiveNodeWidth);
 
         final verificationSlack =
             (currentPageNodes.isEmpty && fittingLinesCount == 1)
@@ -314,6 +347,19 @@ class ChapterPaginator {
           )..layout(maxWidth: effectiveNodeWidth);
         }
 
+        // Never emit a blank/whitespace-only page chunk when bottom still has text.
+        if (split.top.every((s) => s.text.trim().isEmpty) &&
+            split.bottom.any((s) => s.text.trim().isNotEmpty)) {
+          final firstNonWs = plainText.indexOf(RegExp(r'\S'));
+          final minOffset = firstNonWs >= 0
+              ? (firstNonWs + 1).clamp(1, plainText.length)
+              : 1;
+          if (minOffset > splitOffset) {
+            splitOffset = minOffset;
+            split = _splitSegments(segments, splitOffset);
+          }
+        }
+
         final topNode = currentNode is ParagraphNode
             ? ParagraphNode(
                 split.top,
@@ -343,10 +389,12 @@ class ChapterPaginator {
         if (isBottomEmpty) {
           inFlightNode = null;
           inFlightCharOffset = 0;
+          inFlightSplits = 0;
           i++;
         } else {
           inFlightNode = bottomNode;
           inFlightCharOffset = startOffsetInThisNode + splitOffset;
+          inFlightSplits++;
         }
       }
     }

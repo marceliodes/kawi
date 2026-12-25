@@ -4,11 +4,18 @@ enum ReaderThemePreset {
   gruvboxLight,
   gruvboxDark,
   cupertinoDark,
-  oledBlack;
+  oledBlack,
+  highContrastLight,
+  highContrastDark;
 
   bool get isDark => switch (this) {
-    paper || cupertinoLight || gruvboxLight => false,
-    gruvboxDark || cupertinoDark || oledBlack => true,
+    paper || cupertinoLight || gruvboxLight || highContrastLight => false,
+    gruvboxDark || cupertinoDark || oledBlack || highContrastDark => true,
+  };
+
+  bool get isHighContrast => switch (this) {
+    highContrastLight || highContrastDark => true,
+    _ => false,
   };
 
   String get displayName => switch (this) {
@@ -18,5 +25,7 @@ enum ReaderThemePreset {
     gruvboxDark => 'Gruvbox Dark',
     cupertinoDark => 'Cupertino Dark',
     oledBlack => 'OLED Black',
+    highContrastLight => 'High Contrast Light',
+    highContrastDark => 'High Contrast Dark',
   };
 }

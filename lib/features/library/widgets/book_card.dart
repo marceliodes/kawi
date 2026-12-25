@@ -230,7 +230,43 @@ class _BookCardState extends ConsumerState<BookCard> {
       widget.onTap?.call();
     }
 
-    return AnimatedContainer(
+    final progressSnapshot = progressAsync.asData?.value;
+    final authorLabel = document.author?.trim();
+    String progressSemanticLabel;
+    if (document.isCompleted) {
+      progressSemanticLabel = 'Completed';
+    } else if (progressSnapshot?.progressFraction != null) {
+      final pct = ReadingProgressCalculator.formatProgressPercent(
+        progressSnapshot!.progressFraction!.clamp(0.0, 1.0),
+      );
+      progressSemanticLabel = '$pct% complete';
+    } else if (!isReflowable &&
+        progressSnapshot != null &&
+        document.pageCount > 0) {
+      final pct =
+          (((progressSnapshot.lastReadPageIndex + 1) / document.pageCount)
+                      .clamp(0.0, 1.0) *
+                  100)
+              .toInt();
+      progressSemanticLabel = '$pct% complete';
+    } else if (document.pageCount > 0) {
+      progressSemanticLabel =
+          '${document.pageCount} pages, ${document.formatBadge}';
+    } else {
+      progressSemanticLabel = document.formatBadge;
+    }
+    final cardSemanticLabel = [
+      document.title,
+      if (authorLabel != null && authorLabel.isNotEmpty) 'by $authorLabel',
+      progressSemanticLabel,
+    ].join(', ');
+
+    return Semantics(
+      button: true,
+      selected: widget.isSelectionMode ? widget.isSelected : null,
+      label: cardSemanticLabel,
+      excludeSemantics: true,
+      child: AnimatedContainer(
       duration: const Duration(milliseconds: 150),
       decoration: BoxDecoration(
         color: widget.isSelected
@@ -392,11 +428,15 @@ class _BookCardState extends ConsumerState<BookCard> {
                           color: theme.accent,
                         ),
                         const SizedBox(width: Spacing.xxs),
-                        Text(
-                          'Completed',
-                          style: AppTypography.micro.copyWith(
-                            color: theme.accent,
-                            fontWeight: FontWeight.w600,
+                        Flexible(
+                          child: Text(
+                            'Completed',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTypography.micro.copyWith(
+                              color: theme.accent,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
                       ],
@@ -503,6 +543,7 @@ class _BookCardState extends ConsumerState<BookCard> {
             ],
           ),
         ),
+      ),
       ),
       ),
       ),

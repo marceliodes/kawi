@@ -859,5 +859,61 @@ void main() {
       expect(pageForLastCode, greaterThanOrEqualTo(0));
       expect(pageForLastCode, lessThan(pages.length));
     });
+
+    test(
+      'handles 48pt bold + wide letter/word spacing on narrow viewport without looping or blank pages',
+      () {
+        final nodes = [
+          const HeadingNode(1, [TextSegment('Accessibility Heading')]),
+          const ParagraphNode([
+            TextSegment('O', isDropCap: true),
+            TextSegment(
+              'nce upon a time in a compact viewport with massive fonts and extra spacing, '
+              'readers still deserve clean pagination with zero dropped words.',
+            ),
+          ]),
+          const ParagraphNode([TextSegment('   \n   ')]),
+          const ParagraphNode([
+            TextSegment('SupercalifragilisticexpialidociousLongUnbreakableWord'),
+          ]),
+        ];
+
+        final pages = ChapterPaginator.paginate(
+          nodes: nodes,
+          maxWidth: 272.0,
+          maxHeight: 448.0,
+          textStyle: const TextStyle(
+            fontSize: 48.0,
+            fontWeight: FontWeight.w600,
+            letterSpacing: 2.0,
+            wordSpacing: 6.0,
+            height: 2.4,
+          ),
+          paragraphSpacing: 24.0,
+        );
+
+        expect(pages, isNotEmpty);
+        final compact = pages
+            .map((p) => p.plainText)
+            .join()
+            .replaceAll(RegExp(r'\s+'), '');
+        expect(compact, contains('AccessibilityHeading'));
+        expect(compact, contains('zerodroppedwords.'));
+        expect(
+          compact,
+          contains('SupercalifragilisticexpialidociousLongUnbreakableWord'),
+        );
+        for (final page in pages) {
+          // Only tolerate whitespace nodes if a single standalone whitespace
+          // paragraph was explicitly consumed; never loop into blank splits.
+          expect(page.nodes, isNotEmpty);
+        }
+        // Drop cap stays capped to avoid overflowing giant pages
+        final dropStyle = EpubPaginationMetrics.dropCapStyleFor(
+          const TextStyle(fontSize: 48.0),
+        );
+        expect(dropStyle.fontSize, lessThanOrEqualTo(84.0));
+      },
+    );
   });
 }

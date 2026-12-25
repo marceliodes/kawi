@@ -1,8 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:kawi/core/theme/accessibility_palette.dart';
 import 'package:kawi/core/theme/reader_theme_preset.dart';
 import 'package:kawi/core/theme/reader_theme_tokens.dart';
+
+double _contrastRatio(Color a, Color b) {
+  final la = a.computeLuminance();
+  final lb = b.computeLuminance();
+  final lighter = la >= lb ? la : lb;
+  final darker = la >= lb ? lb : la;
+  return (lighter + 0.05) / (darker + 0.05);
+}
 
 void main() {
   group('ReaderThemePreset', () {
@@ -10,12 +19,21 @@ void main() {
       expect(ReaderThemePreset.paper.isDark, isFalse);
       expect(ReaderThemePreset.cupertinoLight.isDark, isFalse);
       expect(ReaderThemePreset.gruvboxLight.isDark, isFalse);
+      expect(ReaderThemePreset.highContrastLight.isDark, isFalse);
     });
 
     test('dark presets report isDark true', () {
       expect(ReaderThemePreset.gruvboxDark.isDark, isTrue);
       expect(ReaderThemePreset.cupertinoDark.isDark, isTrue);
       expect(ReaderThemePreset.oledBlack.isDark, isTrue);
+      expect(ReaderThemePreset.highContrastDark.isDark, isTrue);
+    });
+
+    test('high contrast presets report isHighContrast true', () {
+      expect(ReaderThemePreset.highContrastLight.isHighContrast, isTrue);
+      expect(ReaderThemePreset.highContrastDark.isHighContrast, isTrue);
+      expect(ReaderThemePreset.paper.isHighContrast, isFalse);
+      expect(ReaderThemePreset.oledBlack.isHighContrast, isFalse);
     });
 
     test('preset displayNames match DESIGN.md', () {
@@ -25,6 +43,14 @@ void main() {
       expect(ReaderThemePreset.gruvboxDark.displayName, 'Gruvbox Dark');
       expect(ReaderThemePreset.cupertinoDark.displayName, 'Cupertino Dark');
       expect(ReaderThemePreset.oledBlack.displayName, 'OLED Black');
+      expect(
+        ReaderThemePreset.highContrastLight.displayName,
+        'High Contrast Light',
+      );
+      expect(
+        ReaderThemePreset.highContrastDark.displayName,
+        'High Contrast Dark',
+      );
     });
   });
 
@@ -78,6 +104,107 @@ void main() {
         expect(data.pdfPageBorder, equals(data.borderSubtle));
         expect(data.pdfPageShadows, isNotEmpty);
       }
+    });
+
+    test('high contrast presets satisfy WCAG AAA (>= 7:1) contrast ratios', () {
+      for (final preset in [
+        ReaderThemePreset.highContrastLight,
+        ReaderThemePreset.highContrastDark,
+      ]) {
+        final data = ReaderThemeTokens.fromPreset(preset);
+        expect(data.isHighContrast, isTrue);
+        expect(
+          _contrastRatio(data.textPrimary, data.bgCanvas),
+          greaterThanOrEqualTo(7.0),
+        );
+        expect(
+          _contrastRatio(data.textPrimary, data.bgCard),
+          greaterThanOrEqualTo(7.0),
+        );
+        expect(
+          _contrastRatio(data.textMuted, data.bgCanvas),
+          greaterThanOrEqualTo(7.0),
+        );
+        expect(
+          _contrastRatio(data.accent, data.bgCanvas),
+          greaterThanOrEqualTo(7.0),
+        );
+        expect(
+          _contrastRatio(data.textPrimary, data.ttsHighlight),
+          greaterThanOrEqualTo(7.0),
+        );
+      }
+    });
+  });
+
+  group('AccessibilityPalette', () {
+    test('remaps all 4 highlight slots and underline to Okabe-Ito colors', () {
+      final defaultColors = AccessibilityPalette.highlightPaletteEntries(
+        isDark: false,
+        colorblindSafe: false,
+      );
+      final safeLight = AccessibilityPalette.highlightPaletteEntries(
+        isDark: false,
+        colorblindSafe: true,
+      );
+      final safeDark = AccessibilityPalette.highlightPaletteEntries(
+        isDark: true,
+        colorblindSafe: true,
+      );
+
+      expect(safeLight.length, 4);
+      expect(safeDark.length, 4);
+      for (var i = 0; i < 4; i++) {
+        // Canonical hex keys are preserved for persistence
+        expect(safeLight[i].hex, defaultColors[i].hex);
+        expect(safeDark[i].hex, defaultColors[i].hex);
+        // Rendered colors switch away from default red/green tones
+        expect(safeLight[i].color, isNot(equals(defaultColors[i].color)));
+        expect(safeDark[i].color, isNot(equals(defaultColors[i].color)));
+      }
+      // Underline resolves cleanly in both modes
+      expect(
+        AccessibilityPalette.resolveHighlightColor(
+          colorHex: 'underline',
+          isDark: false,
+          colorblindSafe: true,
+        ),
+        const Color(0xFF0072B2),
+      );
+      expect(
+        AccessibilityPalette.resolveHighlightColor(
+          colorHex: 'underline',
+          isDark: true,
+          colorblindSafe: true,
+        ),
+        const Color(0xFF56B4E9),
+      );
+    });
+
+    test('resolves distinct TTS fill and underline colors', () {
+      final light = ReaderThemeTokens.fromPreset(ReaderThemePreset.paper);
+      final dark = ReaderThemeTokens.fromPreset(ReaderThemePreset.cupertinoDark);
+      expect(
+        AccessibilityPalette.resolveTtsFillColor(
+          theme: light,
+          colorblindSafe: false,
+        ),
+        light.ttsHighlight,
+      );
+      expect(
+        AccessibilityPalette.resolveTtsFillColor(
+          theme: light,
+          colorblindSafe: true,
+        ),
+        isNot(equals(light.ttsHighlight)),
+      );
+      expect(
+        AccessibilityPalette.resolveTtsUnderlineColor(
+          theme: dark,
+          colorblindSafe: true,
+        ),
+        const Color(0xFF56B4E9),
+      );
     });
   });
 }

@@ -1,9 +1,33 @@
 import 'package:flutter/material.dart';
 
+typedef ReaderFontOption = ({
+  String family,
+  String displayName,
+  String subtitle,
+});
+
 abstract final class AppTypography {
   static const String readerSerif = 'Literata';
   static const String readerSans = 'Inter';
   static const String readerHighDistinction = 'AtkinsonHyperlegible';
+  static const String readerLexend = 'Lexend';
+  static const String readerOpenDyslexic = 'OpenDyslexic';
+
+  static const List<ReaderFontOption> readerFontOptions = [
+    (family: readerSerif, displayName: 'Literata', subtitle: 'Serif'),
+    (family: readerSans, displayName: 'Inter', subtitle: 'Sans'),
+    (
+      family: readerHighDistinction,
+      displayName: 'Atkinson',
+      subtitle: 'High legibility',
+    ),
+    (family: readerLexend, displayName: 'Lexend', subtitle: 'Fluency'),
+    (
+      family: readerOpenDyslexic,
+      displayName: 'OpenDyslexic',
+      subtitle: 'Dyslexia-friendly',
+    ),
+  ];
 
   static const largeTitle = TextStyle(
     fontSize: 22,

@@ -20,8 +20,10 @@ Kawi builds upon the following open-source libraries, neural models, icons, and 
 |---|---|---|---|
 | **Phosphor Icons (`phosphoricons_flutter`)** | Interface iconography | MIT | https://phosphoricons.com |
 | **Literata** | Bundled serif reading typeface (`assets/fonts/Literata-*.ttf`) | SIL OFL 1.1 | https://github.com/googlefonts/literata |
-| **Inter** | Bundled sans-serif UI & reading typeface (`assets/fonts/Inter-Regular.ttf`) | SIL OFL 1.1 | https://rsms.me/inter/ |
+| **Inter** | Bundled sans-serif UI & reading typeface (`assets/fonts/Inter-*.ttf`) | SIL OFL 1.1 | https://rsms.me/inter/ |
 | **Atkinson Hyperlegible** | Bundled high-legibility reading typeface (`assets/fonts/AtkinsonHyperlegible-*.ttf`) | SIL OFL 1.1 | https://brailleinstitute.org/freefont |
+| **Lexend** | Bundled reading-fluency typeface (`assets/fonts/Lexend-*.ttf`) | SIL OFL 1.1 | https://github.com/googlefonts/lexend |
+| **OpenDyslexic** | Bundled dyslexia-friendly typeface (`assets/fonts/OpenDyslexic-*.otf`) | SIL OFL 1.1 | https://opendyslexic.org (source: https://forge.hackers.town/antijingoist/opendyslexic) |
 
 ## Application Framework & Persistence
 

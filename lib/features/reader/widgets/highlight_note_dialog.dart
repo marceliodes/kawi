@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
+import '../../../core/theme/accessibility_palette.dart';
 import '../../../core/theme/reader_theme.dart';
 import '../../../core/theme/spacing.dart';
 import '../../../core/theme/typography.dart';
-import 'reader_selection_toolbar.dart';
 
 class HighlightNoteDialog extends StatefulWidget {
   const HighlightNoteDialog({
@@ -12,6 +12,7 @@ class HighlightNoteDialog extends StatefulWidget {
     required this.selectedText,
     required this.initialColorHex,
     this.initialNote,
+    this.colorblindSafe = false,
     required this.onSave,
     this.onDelete,
   });
@@ -19,6 +20,7 @@ class HighlightNoteDialog extends StatefulWidget {
   final String selectedText;
   final String initialColorHex;
   final String? initialNote;
+  final bool colorblindSafe;
   final void Function(String colorHex, String note) onSave;
   final VoidCallback? onDelete;
 
@@ -27,6 +29,7 @@ class HighlightNoteDialog extends StatefulWidget {
     required String selectedText,
     required String initialColorHex,
     String? initialNote,
+    bool colorblindSafe = false,
     required void Function(String colorHex, String note) onSave,
     VoidCallback? onDelete,
   }) {
@@ -36,6 +39,7 @@ class HighlightNoteDialog extends StatefulWidget {
         selectedText: selectedText,
         initialColorHex: initialColorHex,
         initialNote: initialNote,
+        colorblindSafe: colorblindSafe,
         onSave: onSave,
         onDelete: onDelete,
       ),
@@ -64,13 +68,18 @@ class _HighlightNoteDialogState extends State<HighlightNoteDialog> {
   }
 
   Color _resolveAccentColor(ReaderThemeData theme) {
-    if (_selectedColorHex == 'underline') return theme.accent;
-    final clean = _selectedColorHex.replaceFirst('#', '');
-    final val = int.tryParse(clean, radix: 16);
-    if (val != null) {
-      return clean.length == 6 ? Color(val | 0xFF000000) : Color(val);
+    if (_selectedColorHex == 'underline') {
+      return AccessibilityPalette.resolveHighlightColor(
+        colorHex: 'underline',
+        isDark: theme.isDark,
+        colorblindSafe: widget.colorblindSafe,
+      );
     }
-    return theme.accent;
+    return AccessibilityPalette.resolveHighlightColor(
+      colorHex: _selectedColorHex,
+      isDark: theme.isDark,
+      colorblindSafe: widget.colorblindSafe,
+    );
   }
 
   @override
@@ -185,55 +194,72 @@ class _HighlightNoteDialogState extends State<HighlightNoteDialog> {
                         AppTypography.micro.copyWith(color: theme.textMuted),
                   ),
                   const SizedBox(width: Spacing.xs),
-                  for (final c in kHighlightColors)
-                    GestureDetector(
-                      onTap: () => setState(() => _selectedColorHex = c.hex),
-                      child: Container(
-                        width: 22,
-                        height: 22,
-                        margin: const EdgeInsets.symmetric(horizontal: 3),
-                        decoration: BoxDecoration(
-                          color: c.color,
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: _selectedColorHex == c.hex
-                                ? theme.accent
-                                : Colors.black12,
-                            width: _selectedColorHex == c.hex ? 2.5 : 1.0,
+                  for (final c
+                      in AccessibilityPalette.highlightPaletteEntries(
+                        isDark: theme.isDark,
+                        colorblindSafe: widget.colorblindSafe,
+                      ))
+                    Semantics(
+                      button: true,
+                      selected: _selectedColorHex == c.hex,
+                      label: 'Highlight ${c.label}',
+                      excludeSemantics: true,
+                      child: GestureDetector(
+                        onTap: () => setState(() => _selectedColorHex = c.hex),
+                        child: Container(
+                          width: 22,
+                          height: 22,
+                          margin: const EdgeInsets.symmetric(horizontal: 3),
+                          decoration: BoxDecoration(
+                            color: c.color,
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: _selectedColorHex == c.hex
+                                  ? theme.accent
+                                  : Colors.black12,
+                              width: _selectedColorHex == c.hex ? 2.5 : 1.0,
+                            ),
                           ),
                         ),
                       ),
                     ),
                   // Underline style chip
-                  GestureDetector(
-                    onTap: () => setState(() => _selectedColorHex = 'underline'),
-                    child: Container(
-                      width: 22,
-                      height: 22,
-                      margin: const EdgeInsets.symmetric(horizontal: 3),
-                      decoration: BoxDecoration(
-                        color: _selectedColorHex == 'underline'
-                            ? theme.accent.withValues(alpha: 0.2)
-                            : Colors.transparent,
-                        shape: BoxShape.circle,
-                        border: Border.all(
+                  Semantics(
+                    button: true,
+                    selected: _selectedColorHex == 'underline',
+                    label: 'Underline style',
+                    excludeSemantics: true,
+                    child: GestureDetector(
+                      onTap: () =>
+                          setState(() => _selectedColorHex = 'underline'),
+                      child: Container(
+                        width: 22,
+                        height: 22,
+                        margin: const EdgeInsets.symmetric(horizontal: 3),
+                        decoration: BoxDecoration(
                           color: _selectedColorHex == 'underline'
-                              ? theme.accent
-                              : theme.borderSubtle,
-                          width: _selectedColorHex == 'underline' ? 2.0 : 1.0,
-                        ),
-                      ),
-                      child: Center(
-                        child: Text(
-                          'U',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                            decoration: TextDecoration.underline,
-                            decorationThickness: 2.0,
+                              ? theme.accent.withValues(alpha: 0.2)
+                              : Colors.transparent,
+                          shape: BoxShape.circle,
+                          border: Border.all(
                             color: _selectedColorHex == 'underline'
                                 ? theme.accent
-                                : theme.textPrimary,
+                                : theme.borderSubtle,
+                            width: _selectedColorHex == 'underline' ? 2.0 : 1.0,
+                          ),
+                        ),
+                        child: Center(
+                          child: Text(
+                            'U',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                              decoration: TextDecoration.underline,
+                              decorationThickness: 2.0,
+                              color: _selectedColorHex == 'underline'
+                                  ? theme.accent
+                                  : theme.textPrimary,
+                            ),
                           ),
                         ),
                       ),

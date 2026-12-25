@@ -252,7 +252,6 @@ class _LibraryToolbarState extends ConsumerState<LibraryToolbar> {
         horizontal: compact ? Spacing.sm : Spacing.md,
       ),
       minimumSize: const Size(0, _kToolbarControlHeight),
-      fixedSize: const Size.fromHeight(_kToolbarControlHeight),
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       visualDensity: VisualDensity.standard,
     );
@@ -426,9 +425,12 @@ class _SearchField extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      height: 36,
-      child: TextField(
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 36),
+      child: Semantics(
+        textField: true,
+        label: 'Search library by title, author, or format',
+        child: TextField(
         key: const Key('library_search_field'),
         controller: controller,
         focusNode: focusNode,
@@ -490,6 +492,7 @@ class _SearchField extends StatelessWidget {
           ),
         ),
       ),
+      ),
     );
   }
 }
@@ -550,9 +553,10 @@ class _SortMenuButton extends StatelessWidget {
         );
       }).toList(),
       child: Container(
-        height: 36,
+        constraints: const BoxConstraints(minHeight: 36),
         padding: EdgeInsets.symmetric(
           horizontal: compact ? Spacing.xs : Spacing.sm,
+          vertical: 6,
         ),
         decoration: BoxDecoration(
           color: theme.bgCard,
@@ -630,7 +634,6 @@ class _SelectionActionBar extends StatelessWidget {
       horizontal: compact ? Spacing.sm : Spacing.md,
     );
     const buttonMinSize = Size(0, _kToolbarControlHeight);
-    const buttonFixedSize = Size.fromHeight(_kToolbarControlHeight);
 
     final secondaryBg = theme.isDark
         ? const Color(0xFF2D2F34)
@@ -657,7 +660,6 @@ class _SelectionActionBar extends StatelessWidget {
           shape: pillShape,
           padding: pillPadding,
           minimumSize: buttonMinSize,
-          fixedSize: buttonFixedSize,
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           visualDensity: VisualDensity.standard,
         ).copyWith(
@@ -741,7 +743,6 @@ class _SelectionActionBar extends StatelessWidget {
                       horizontal: compact ? Spacing.xs : Spacing.sm,
                     ),
                     minimumSize: buttonMinSize,
-                    fixedSize: buttonFixedSize,
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     visualDensity: VisualDensity.standard,
                   ),
@@ -782,7 +783,6 @@ class _SelectionActionBar extends StatelessWidget {
                     shape: pillShape,
                     padding: pillPadding,
                     minimumSize: buttonMinSize,
-                    fixedSize: buttonFixedSize,
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     visualDensity: VisualDensity.standard,
                   ),

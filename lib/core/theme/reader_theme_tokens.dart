@@ -12,6 +12,8 @@ abstract final class ReaderThemeTokens {
         ReaderThemePreset.gruvboxDark => _gruvboxDark,
         ReaderThemePreset.cupertinoDark => _cupertinoDark,
         ReaderThemePreset.oledBlack => _oledBlack,
+        ReaderThemePreset.highContrastLight => _highContrastLight,
+        ReaderThemePreset.highContrastDark => _highContrastDark,
       };
 
   static const _paper = ReaderThemeData(
@@ -84,5 +86,31 @@ abstract final class ReaderThemeTokens {
     ttsHighlight: Color(0xFF262626),
     borderSubtle: Color(0xFF262626),
     isDark: true,
+  );
+
+  static const _highContrastLight = ReaderThemeData(
+    bgCanvas: Color(0xFFFFFFFF),
+    bgCard: Color(0xFFFFFFFF),
+    bgDock: Color(0xFFFFFFFF),
+    textPrimary: Color(0xFF000000),
+    textMuted: Color(0xFF333333),
+    accent: Color(0xFF003ECC),
+    ttsHighlight: Color(0xFFFFF176),
+    borderSubtle: Color(0xFF1A1A1A),
+    isDark: false,
+    isHighContrast: true,
+  );
+
+  static const _highContrastDark = ReaderThemeData(
+    bgCanvas: Color(0xFF000000),
+    bgCard: Color(0xFF101010),
+    bgDock: Color(0xFF101010),
+    textPrimary: Color(0xFFFFFFFF),
+    textMuted: Color(0xFFD4D4D4),
+    accent: Color(0xFFFFD600),
+    ttsHighlight: Color(0xFF004B6E),
+    borderSubtle: Color(0xFFE5E5E5),
+    isDark: true,
+    isHighContrast: true,
   );
 }

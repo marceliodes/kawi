@@ -1,6 +1,7 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
+import '../../../core/theme/accessibility_palette.dart';
 import '../../../core/theme/reader_theme_data.dart';
 import '../constants/reader_layout_constants.dart';
 import '../models/document_models.dart';
@@ -27,6 +28,8 @@ class HighlightSpanBuilder {
     TtsState? ttsState,
     ({int start, int end})? ttsSentenceRange,
     TtsHighlightStyle ttsHighlightStyle = TtsHighlightStyle.background,
+    bool colorblindSafe = false,
+    bool dimNonActiveText = false,
     void Function(Highlight highlight)? onHighlightTapped,
   }) {
     final plainText = node is ParagraphNode
@@ -134,13 +137,27 @@ class HighlightSpanBuilder {
 
     final hasValidTts =
         ttsStart >= 0 && ttsEnd <= plainText.length && ttsStart < ttsEnd;
+    final fullContrastColor = baseStyle.color ?? theme.textPrimary;
+    final dimmedColor = fullContrastColor.withValues(
+      alpha: theme.isHighContrast ? 0.45 : 0.36,
+    );
+    final ttsFillColor = AccessibilityPalette.resolveTtsFillColor(
+      theme: theme,
+      colorblindSafe: colorblindSafe,
+    );
+    final ttsUnderlineColor = AccessibilityPalette.resolveTtsUnderlineColor(
+      theme: theme,
+      colorblindSafe: colorblindSafe,
+    );
 
     // Fast path: If no user highlights, no search matches, and no TTS, return standard spans immediately
     if (activeSlices.isEmpty &&
         activeSearchSlices.isEmpty &&
         !hasValidTts) {
       return TextSpan(
-        style: baseStyle,
+        style: dimNonActiveText
+            ? baseStyle.copyWith(color: dimmedColor)
+            : baseStyle,
         children: [
           for (final s in segments)
             TextSpan(
@@ -174,23 +191,21 @@ class HighlightSpanBuilder {
         fontFamily: seg.isCode ? 'monospace' : null,
         fontWeight: seg.isBold ? FontWeight.bold : null,
         fontStyle: seg.isItalic ? FontStyle.italic : null,
+        color: dimNonActiveText ? dimmedColor : null,
         backgroundColor: seg.isCode
             ? theme.borderSubtle.withValues(alpha: 0.35)
             : null,
       );
       final ttsStyle = segStyle.copyWith(
-        backgroundColor: ttsHighlightStyle == TtsHighlightStyle.background
-            ? theme.ttsHighlight
-            : null,
-        decoration: ttsHighlightStyle == TtsHighlightStyle.underline
+        color: dimNonActiveText ? fullContrastColor : null,
+        backgroundColor: ttsHighlightStyle.hasFill ? ttsFillColor : null,
+        decoration: ttsHighlightStyle.hasUnderline
             ? TextDecoration.underline
             : null,
-        decorationColor: ttsHighlightStyle == TtsHighlightStyle.underline
-            ? theme.accent
+        decorationColor: ttsHighlightStyle.hasUnderline
+            ? ttsUnderlineColor
             : null,
-        decorationThickness: ttsHighlightStyle == TtsHighlightStyle.underline
-            ? 2.0
-            : null,
+        decorationThickness: ttsHighlightStyle.hasUnderline ? 2.0 : null,
       );
       return TextSpan(
         style: baseStyle,
@@ -282,39 +297,54 @@ class HighlightSpanBuilder {
         final hl = matchedSlice.highlight;
         if (hl.isUnderline) {
           decoration = TextDecoration.underline;
-          decorationColor = hl.displayColor;
+          decorationColor = AccessibilityPalette.resolveHighlightColor(
+            colorHex: hl.colorHex,
+            isDark: theme.isDark,
+            colorblindSafe: colorblindSafe,
+          );
           decorationThickness = 2.0;
         } else {
-          background = hl.getBackgroundTint(isDark: theme.isDark);
+          background = AccessibilityPalette.resolveHighlightBackgroundTint(
+            colorHex: hl.colorHex,
+            isDark: theme.isDark,
+            colorblindSafe: colorblindSafe,
+          );
         }
       }
 
       if (matchedSearchSlice != null) {
         if (matchedSearchSlice.isActive) {
-          // Active focused search match: high-contrast amber/orange background with accent underline
-          background = theme.isDark
-              ? const Color(0xFFFF9800).withValues(alpha: 0.75)
-              : const Color(0xFFFF9800).withValues(alpha: 0.60);
+          // Active focused search match: high-contrast fill with accent underline
+          background = AccessibilityPalette.resolveActiveSearchFill(
+            theme: theme,
+            colorblindSafe: colorblindSafe,
+          );
           decoration = TextDecoration.underline;
-          decorationColor = theme.accent;
+          decorationColor = ttsUnderlineColor;
           decorationThickness = 2.5;
         } else {
-          // Passive search match: subtle translucent yellow background
-          background = theme.isDark
-              ? const Color(0xFFFFEB3B).withValues(alpha: 0.35)
-              : const Color(0xFFFFD54F).withValues(alpha: 0.45);
+          // Passive search match: subtle translucent highlight background
+          background = AccessibilityPalette.resolvePassiveSearchFill(
+            theme: theme,
+            colorblindSafe: colorblindSafe,
+          );
         }
       }
 
       if (isTtsActive) {
-        if (ttsHighlightStyle == TtsHighlightStyle.underline) {
+        if (ttsHighlightStyle.hasFill) {
+          background = ttsFillColor;
+        }
+        if (ttsHighlightStyle.hasUnderline) {
           decoration = TextDecoration.underline;
-          decorationColor = theme.accent;
+          decorationColor = ttsUnderlineColor;
           decorationThickness = 2.0;
-        } else {
-          background = theme.ttsHighlight;
         }
       }
+
+      final Color? spanColor = dimNonActiveText
+          ? (isTtsActive ? fullContrastColor : dimmedColor)
+          : null;
 
       final TextStyle spanStyle =
           (segmentProps.isDropCap && sliceCharOffset == 0)
@@ -322,6 +352,7 @@ class HighlightSpanBuilder {
               baseStyle,
               isItalic: segmentProps.isItalic,
             ).copyWith(
+              color: spanColor,
               backgroundColor: background,
               decoration: decoration,
               decorationColor: decorationColor,
@@ -331,6 +362,7 @@ class HighlightSpanBuilder {
               fontFamily: segmentProps.isCode ? 'monospace' : null,
               fontWeight: segmentProps.isBold ? FontWeight.bold : null,
               fontStyle: segmentProps.isItalic ? FontStyle.italic : null,
+              color: spanColor,
               backgroundColor:
                   background ??
                   (segmentProps.isCode

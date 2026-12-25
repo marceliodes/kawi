@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/theme/accessibility_palette.dart';
 import '../../../core/theme/reader_theme_data.dart';
 import '../../../core/theme/spacing.dart';
 import '../../../core/theme/typography.dart';
@@ -765,6 +766,9 @@ class _PdfHighlightOverlayState extends ConsumerState<_PdfHighlightOverlay> {
         )
         .firstOrNull;
 
+    final colorblindSafe = ref.read(
+      readerSettingsProvider.select((s) => s.colorblindSafePalette),
+    );
     final entry = OverlayEntry(
       builder: (overlayContext) {
         return ReaderSelectionToolbar(
@@ -776,6 +780,7 @@ class _PdfHighlightOverlayState extends ConsumerState<_PdfHighlightOverlay> {
           startAnchor: startAnchor,
           endAnchor: endAnchor,
           existingHighlight: existingHighlight,
+          colorblindSafe: colorblindSafe,
           onColorSelected: (colorHex) async {
             if (docId != null && docId.isNotEmpty) {
               if (existingHighlight != null) {
@@ -807,6 +812,7 @@ class _PdfHighlightOverlayState extends ConsumerState<_PdfHighlightOverlay> {
               selectedText: capturedText,
               initialColorHex: existingHighlight?.colorHex ?? '#FFD54F',
               initialNote: existingHighlight?.note,
+              colorblindSafe: colorblindSafe,
               onSave: (colorHex, note) async {
                 if (docId == null || docId.isEmpty) return;
                 if (existingHighlight != null) {
@@ -1218,11 +1224,15 @@ class _PdfHighlightOverlayState extends ConsumerState<_PdfHighlightOverlay> {
       if (hitHighlight != null) {
         widget.onRequestFocus?.call();
         final docId = widget.documentId;
+        final colorblindSafe = ref.read(
+          readerSettingsProvider.select((s) => s.colorblindSafePalette),
+        );
         HighlightNoteDialog.show(
           context,
           selectedText: hitHighlight.highlightedText,
           initialColorHex: hitHighlight.colorHex,
           initialNote: hitHighlight.note,
+          colorblindSafe: colorblindSafe,
           onSave: (colorHex, note) async {
             if (docId != null && docId.isNotEmpty) {
               await ref
@@ -1384,6 +1394,9 @@ class _PdfHighlightOverlayState extends ConsumerState<_PdfHighlightOverlay> {
     final ttsHighlightStyle = ref.watch(
       readerSettingsProvider.select((s) => s.ttsHighlightStyle),
     );
+    final colorblindSafe = ref.watch(
+      readerSettingsProvider.select((s) => s.colorblindSafePalette),
+    );
 
     final needsWordsForOverlays =
         searchMatches.isNotEmpty || ttsSentenceText.isNotEmpty;
@@ -1403,7 +1416,11 @@ class _PdfHighlightOverlayState extends ConsumerState<_PdfHighlightOverlay> {
         if (hl.normalizedRects != null && hl.normalizedRects!.isNotEmpty)
           PdfSavedHighlightPaint(
             normalizedRects: hl.normalizedRects!,
-            color: hl.displayColor,
+            color: AccessibilityPalette.resolveHighlightColor(
+              colorHex: hl.colorHex,
+              isDark: widget.theme.isDark,
+              colorblindSafe: colorblindSafe,
+            ),
             isUnderline: hl.isUnderline,
           ),
     ];
@@ -1502,6 +1519,7 @@ class _PdfHighlightOverlayState extends ConsumerState<_PdfHighlightOverlay> {
                         activeSearchRects: searchRects.activeRects,
                         ttsRects: ttsRects,
                         ttsHighlightStyle: ttsHighlightStyle,
+                        colorblindSafe: colorblindSafe,
                         activeSelectionNormalizedRects: activeSelectionRects,
                       ),
                     )

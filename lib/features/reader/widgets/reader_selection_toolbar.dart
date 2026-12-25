@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
+import '../../../core/theme/accessibility_palette.dart';
 import '../../../core/theme/reader_theme.dart';
 import '../../../core/theme/spacing.dart';
 import '../models/highlight.dart';
@@ -12,12 +13,8 @@ typedef PlayFromHereCallback = void Function(
   ReadingAnchor? startAnchor,
 });
 
-const List<({String label, String hex, Color color})> kHighlightColors = [
-  (label: 'Amber', hex: '#FFD54F', color: Color(0xFFFFD54F)),
-  (label: 'Mint', hex: '#81C784', color: Color(0xFF81C784)),
-  (label: 'Sky', hex: '#64B5F6', color: Color(0xFF64B5F6)),
-  (label: 'Coral', hex: '#FF8A80', color: Color(0xFFFF8A80)),
-];
+const List<({String label, String hex, Color color})> kHighlightColors =
+    AccessibilityPalette.defaultHighlights;
 
 class ReaderSelectionToolbar extends StatelessWidget {
   const ReaderSelectionToolbar({
@@ -27,6 +24,7 @@ class ReaderSelectionToolbar extends StatelessWidget {
     required this.startAnchor,
     required this.endAnchor,
     this.existingHighlight,
+    this.colorblindSafe = false,
     required this.onColorSelected,
     required this.onAddOrEditNote,
     required this.onClose,
@@ -39,6 +37,7 @@ class ReaderSelectionToolbar extends StatelessWidget {
   final ReadingAnchor startAnchor;
   final ReadingAnchor endAnchor;
   final Highlight? existingHighlight;
+  final bool colorblindSafe;
   final ValueChanged<String> onColorSelected;
   final VoidCallback onAddOrEditNote;
   final VoidCallback onClose;
@@ -85,7 +84,11 @@ class ReaderSelectionToolbar extends StatelessWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  for (final c in kHighlightColors)
+                  for (final c
+                      in AccessibilityPalette.highlightPaletteEntries(
+                        isDark: theme.isDark,
+                        colorblindSafe: colorblindSafe,
+                      ))
                     _buildColorChip(
                       context,
                       color: c.color,
@@ -209,9 +212,14 @@ class ReaderSelectionToolbar extends StatelessWidget {
     required bool isSelected,
     required VoidCallback onTap,
   }) {
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
+    return Semantics(
+      button: true,
+      selected: isSelected,
+      label: 'Highlight $tooltip',
+      excludeSemantics: true,
+      child: Tooltip(
+        message: tooltip,
+        child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(12),
         child: Container(
@@ -237,6 +245,7 @@ class ReaderSelectionToolbar extends StatelessWidget {
           ),
         ),
       ),
+      ),
     );
   }
 
@@ -246,9 +255,14 @@ class ReaderSelectionToolbar extends StatelessWidget {
     required bool isSelected,
     required VoidCallback onTap,
   }) {
-    return Tooltip(
-      message: 'Underline',
-      child: InkWell(
+    return Semantics(
+      button: true,
+      selected: isSelected,
+      label: 'Underline selection',
+      excludeSemantics: true,
+      child: Tooltip(
+        message: 'Underline',
+        child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(12),
         child: Container(
@@ -278,6 +292,7 @@ class ReaderSelectionToolbar extends StatelessWidget {
             ),
           ),
         ),
+      ),
       ),
     );
   }

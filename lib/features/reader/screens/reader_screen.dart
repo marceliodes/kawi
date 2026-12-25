@@ -31,6 +31,7 @@ import '../services/pdf_page_raster_cache.dart';
 import '../services/pdf_page_word_cache.dart';
 import '../services/pdf_text_sanitizer.dart';
 import '../services/reading_progress_calculator.dart';
+import '../../../shared/widgets/frosted_surface.dart';
 import '../../../shared/widgets/keyboard_shortcuts_dialog.dart';
 import '../../../shared/widgets/settings_modal.dart';
 import '../widgets/reader_canvas.dart';
@@ -141,6 +142,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   late final ItemPositionsListener _itemPositionsListener;
 
   bool _isChromeVisible = true;
+  bool _isChromeMounted = true;
+  bool _isSettingsOpen = false;
   bool _isTtsBarVisible = false;
   Timer? _autoHideTimer;
   Timer? _progressSaveDebounce;
@@ -619,12 +622,18 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   void _toggleChrome() {
     setState(() {
       _isChromeVisible = !_isChromeVisible;
+      if (_isChromeVisible) {
+        _isChromeMounted = true;
+      }
     });
   }
 
   void _showChrome() {
-    if (!_isChromeVisible) {
-      setState(() => _isChromeVisible = true);
+    if (!_isChromeVisible || !_isChromeMounted) {
+      setState(() {
+        _isChromeVisible = true;
+        _isChromeMounted = true;
+      });
     }
   }
 
@@ -1212,11 +1221,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
             chapterIndex: clampedChapter,
             maxWidth: _currentColumnWidth ?? 600.0,
             maxHeight: _currentColumnHeight ?? 800.0,
-            textStyle: TextStyle(
-              fontFamily: settings.fontFamily,
-              fontSize: settings.fontSize,
-              height: settings.lineHeight,
-              color: ReaderTheme.of(context).textPrimary,
+            textStyle: settings.toReaderTextStyle(
+              ReaderTheme.of(context).textPrimary,
             ),
             paragraphSpacing: settings.paragraphSpacing,
             textAlign: settings.textAlignment.toFlutterTextAlign(),
@@ -1261,13 +1267,20 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     SettingsTab initialTab = SettingsTab.display,
   ]) async {
     _canvasKey.currentState?.clearAllSelections();
-    await SettingsModal.show(
-      context,
-      initialTab: initialTab,
-      onToggleTts: _toggleTtsPlayback,
-      showTextAlignment: _isReflowable,
-      activeFilePath: widget.document.filePath,
-    );
+    setState(() => _isSettingsOpen = true);
+    try {
+      await SettingsModal.show(
+        context,
+        initialTab: initialTab,
+        onToggleTts: _toggleTtsPlayback,
+        showTextAlignment: _isReflowable,
+        activeFilePath: widget.document.filePath,
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isSettingsOpen = false);
+      }
+    }
     if (!mounted) return;
     _canvasKey.currentState?.requestFocus();
   }
@@ -1358,12 +1371,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
               chapterIndex: _currentPageIndex,
               maxWidth: width,
               maxHeight: height,
-              textStyle: TextStyle(
-                fontFamily: settings.fontFamily,
-                fontSize: settings.fontSize,
-                height: settings.lineHeight,
-                color: theme.textPrimary,
-              ),
+              textStyle: settings.toReaderTextStyle(theme.textPrimary),
               paragraphSpacing: settings.paragraphSpacing,
               textAlign: settings.textAlignment.toFlutterTextAlign(),
             );
@@ -2159,12 +2167,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                       chapterIndex: _currentChapterIndex,
                       maxWidth: columnWidth,
                       maxHeight: columnHeight,
-                      textStyle: TextStyle(
-                        fontFamily: settings.fontFamily,
-                        fontSize: settings.fontSize,
-                        height: settings.lineHeight,
-                        color: theme.textPrimary,
-                      ),
+                      textStyle: settings.toReaderTextStyle(theme.textPrimary),
                       paragraphSpacing: settings.paragraphSpacing,
                       textAlign: settings.textAlignment.toFlutterTextAlign(),
                     );
@@ -2327,34 +2330,42 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                     ),
                     ),
 
-                    // Auto-hiding Top Navigation Bar
-                    Positioned(
-                      top: 0,
-                      left: 0,
-                      right: 0,
-                      child: IgnorePointer(
-                        ignoring: !_isChromeVisible,
-                        child: AnimatedSlide(
-                          duration: const Duration(milliseconds: 200),
-                          curve: Curves.easeInOut,
-                          offset: _isChromeVisible
-                              ? Offset.zero
-                              : const Offset(0, -1),
-                          child: AnimatedOpacity(
+                    // Auto-hiding Top Navigation Bar (unmounts BackdropFilter after fade-out)
+                    if (_isChromeMounted)
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        child: IgnorePointer(
+                          ignoring: !_isChromeVisible,
+                          child: AnimatedSlide(
                             duration: const Duration(milliseconds: 200),
-                            opacity: _isChromeVisible ? 1.0 : 0.0,
-                            child: RepaintBoundary(
-                              child: isMobile
-                                  ? _buildMobileTopBar(theme)
-                                  : _buildTopAppBar(theme, isTtsPlaying),
+                            curve: Curves.easeInOut,
+                            offset: _isChromeVisible
+                                ? Offset.zero
+                                : const Offset(0, -1),
+                            child: AnimatedOpacity(
+                              duration: const Duration(milliseconds: 200),
+                              opacity: _isChromeVisible ? 1.0 : 0.0,
+                              onEnd: () {
+                                if (!_isChromeVisible &&
+                                    _isChromeMounted &&
+                                    mounted) {
+                                  setState(() => _isChromeMounted = false);
+                                }
+                              },
+                              child: RepaintBoundary(
+                                child: isMobile
+                                    ? _buildMobileTopBar(theme)
+                                    : _buildTopAppBar(theme, isTtsPlaying),
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
 
-                    // Auto-hiding Mobile Bottom Bar (< 600px)
-                    if (isMobile)
+                    // Auto-hiding Mobile Bottom Bar (< 600px, unmounts BackdropFilter after fade-out)
+                    if (isMobile && _isChromeMounted)
                       Positioned(
                         bottom: 0,
                         left: 0,
@@ -2456,6 +2467,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                               collapseTrigger: _ttsBarCollapseTrigger,
                               isReflowable: isReflowable,
                               documentId: widget.document.id,
+                              suspendBlur: _isSettingsOpen,
                               onClose: () {
                                 setState(() => _isTtsBarVisible = false);
                               },
@@ -2510,100 +2522,99 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   Widget _buildTopAppBar(ReaderThemeData theme, bool isTtsPlaying) {
     final hasInstalledModels = ref.watch(hasInstalledTtsModelsProvider);
 
-    return Container(
+    return FrostedSurface(
+      suspendBlur: _isSettingsOpen,
+      blurSigma: FrostedSurface.defaultBlurSigma,
+      tintOpacity: FrostedSurface.defaultBarTintOpacity,
+      border: Border(
+        bottom: BorderSide(
+          color: theme.isDark
+              ? Colors.white.withValues(alpha: 0.10)
+              : Colors.black.withValues(alpha: 0.08),
+        ),
+      ),
+      solidBorder: Border(bottom: BorderSide(color: theme.borderSubtle)),
+      boxShadow: [
+        BoxShadow(
+          color: Colors.black.withValues(alpha: 0.04),
+          blurRadius: 8,
+          offset: const Offset(0, 2),
+        ),
+      ],
       padding: EdgeInsets.only(
         top: MediaQuery.paddingOf(context).top + Spacing.xs,
         bottom: Spacing.xs,
         left: Spacing.md,
         right: Spacing.md,
       ),
-      decoration: BoxDecoration(
-        color: theme.bgCard.withValues(alpha: 0.95),
-        border: Border(bottom: BorderSide(color: theme.borderSubtle)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.04),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
       child: Row(
         children: [
           // Back to Library Button
-          IconButton(
-            tooltip: 'Back to Library',
-            icon: PhosphorIcon(
-              PhosphorIconsLight.arrowLeft,
-              size: 20,
-              color: theme.textPrimary,
+          Semantics(
+            button: true,
+            label: 'Back to library',
+            excludeSemantics: true,
+            child: IconButton(
+              tooltip: 'Back to Library',
+              icon: PhosphorIcon(
+                PhosphorIconsLight.arrowLeft,
+                size: 20,
+                color: theme.textPrimary,
+              ),
+              onPressed: () => Navigator.of(context).pop(),
             ),
-            onPressed: () => Navigator.of(context).pop(),
           ),
 
           // Unified Navigation Drawer Toggle (TOC + Bookmarks)
-          IconButton(
-            tooltip: 'Table of Contents',
-            icon: PhosphorIcon(
-              PhosphorIconsLight.sidebarSimple,
-              size: 20,
-              color: theme.textPrimary,
+          Semantics(
+            button: true,
+            label: 'Table of contents',
+            excludeSemantics: true,
+            child: IconButton(
+              tooltip: 'Table of Contents',
+              icon: PhosphorIcon(
+                PhosphorIconsLight.sidebarSimple,
+                size: 20,
+                color: theme.textPrimary,
+              ),
+              onPressed: _toggleNavigationDrawer,
             ),
-            onPressed: _toggleNavigationDrawer,
           ),
 
           const SizedBox(width: Spacing.xs),
 
           // Document Title and Active Chapter
           Expanded(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  widget.document.title,
-                  style: AppTypography.headline.copyWith(
-                    color: theme.textPrimary,
-                    fontSize: 13,
+            child: Semantics(
+              header: true,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    widget.document.title,
+                    style: AppTypography.headline.copyWith(
+                      color: theme.textPrimary,
+                      fontSize: 13,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
                   ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.center,
-                ),
-                ValueListenableBuilder<String?>(
-                  valueListenable: _chapterTitleNotifier,
-                  builder: (context, chapterTitle, _) {
-                    return ValueListenableBuilder<int>(
-                      valueListenable: _activeChapterIndexNotifier,
-                      builder: (context, activeChapterIdx, _) {
-                        final baseTitle =
-                            (chapterTitle != null && chapterTitle.isNotEmpty)
-                            ? chapterTitle
-                            : (_isReflowable
-                                  ? 'Chapter ${activeChapterIdx + 1}'
-                                  : 'Page ${activeChapterIdx + 1}');
-                        if (!_isReflowable) {
-                          return Text(
-                            baseTitle,
-                            style: AppTypography.micro.copyWith(
-                              color: theme.textMuted,
-                              fontSize: 11,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.center,
-                          );
-                        }
-                        return ValueListenableBuilder<double?>(
-                          valueListenable: _bookProgressNotifier,
-                          builder: (context, fraction, _) {
-                            final subtitle = fraction != null
-                                ? '$baseTitle · ${ReadingProgressCalculator.formatProgressPercent(fraction)}%'
-                                : baseTitle;
+                  ValueListenableBuilder<String?>(
+                    valueListenable: _chapterTitleNotifier,
+                    builder: (context, chapterTitle, _) {
+                      return ValueListenableBuilder<int>(
+                        valueListenable: _activeChapterIndexNotifier,
+                        builder: (context, activeChapterIdx, _) {
+                          final baseTitle =
+                              (chapterTitle != null && chapterTitle.isNotEmpty)
+                              ? chapterTitle
+                              : (_isReflowable
+                                    ? 'Chapter ${activeChapterIdx + 1}'
+                                    : 'Page ${activeChapterIdx + 1}');
+                          if (!_isReflowable) {
                             return Text(
-                              subtitle,
-                              key: const ValueKey(
-                                'reader_top_bar_progress_subtitle',
-                              ),
+                              baseTitle,
                               style: AppTypography.micro.copyWith(
                                 color: theme.textMuted,
                                 fontSize: 11,
@@ -2612,13 +2623,34 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                               overflow: TextOverflow.ellipsis,
                               textAlign: TextAlign.center,
                             );
-                          },
-                        );
-                      },
-                    );
-                  },
-                ),
-              ],
+                          }
+                          return ValueListenableBuilder<double?>(
+                            valueListenable: _bookProgressNotifier,
+                            builder: (context, fraction, _) {
+                              final subtitle = fraction != null
+                                  ? '$baseTitle · ${ReadingProgressCalculator.formatProgressPercent(fraction)}%'
+                                  : baseTitle;
+                              return Text(
+                                subtitle,
+                                key: const ValueKey(
+                                  'reader_top_bar_progress_subtitle',
+                                ),
+                                style: AppTypography.micro.copyWith(
+                                  color: theme.textMuted,
+                                  fontSize: 11,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.center,
+                              );
+                            },
+                          );
+                        },
+                      );
+                    },
+                  ),
+                ],
+              ),
             ),
           ),
 
@@ -2626,45 +2658,63 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
           // Search in Book Button (Ctrl+F)
           if (_isTextSearchable)
-            IconButton(
-              tooltip: 'Find in book (Ctrl+F)',
-              icon: PhosphorIcon(
-                PhosphorIconsLight.magnifyingGlass,
-                size: 20,
-                color: theme.textPrimary,
+            Semantics(
+              button: true,
+              label: 'Search in book',
+              excludeSemantics: true,
+              child: IconButton(
+                tooltip: 'Find in book (Ctrl+F)',
+                icon: PhosphorIcon(
+                  PhosphorIconsLight.magnifyingGlass,
+                  size: 20,
+                  color: theme.textPrimary,
+                ),
+                onPressed: _openSearchHud,
               ),
-              onPressed: _openSearchHud,
             ),
 
           // Bookmark Toggle Button
           _buildBookmarkButton(theme),
 
           // Dedicated Read Aloud (TTS) Button
-          IconButton(
-            tooltip: 'Read aloud',
-            icon: PhosphorIcon(
-              _isTtsBarVisible || isTtsPlaying
-                  ? PhosphorIconsFill.speakerHigh
-                  : PhosphorIconsLight.speakerHigh,
-              size: 20,
-              color: !hasInstalledModels
-                  ? theme.textMuted.withValues(alpha: 0.35)
-                  : (_isTtsBarVisible || isTtsPlaying
-                        ? theme.accent
-                        : theme.textPrimary),
+          Semantics(
+            button: true,
+            toggled: _isTtsBarVisible || isTtsPlaying,
+            label: _isTtsBarVisible || isTtsPlaying
+                ? 'Hide read aloud controls'
+                : 'Read aloud',
+            excludeSemantics: true,
+            child: IconButton(
+              tooltip: 'Read aloud',
+              icon: PhosphorIcon(
+                _isTtsBarVisible || isTtsPlaying
+                    ? PhosphorIconsFill.speakerHigh
+                    : PhosphorIconsLight.speakerHigh,
+                size: 20,
+                color: !hasInstalledModels
+                    ? theme.textMuted.withValues(alpha: 0.35)
+                    : (_isTtsBarVisible || isTtsPlaying
+                          ? theme.accent
+                          : theme.textPrimary),
+              ),
+              onPressed: _toggleTtsPlayback,
             ),
-            onPressed: _toggleTtsPlayback,
           ),
 
           // Unified Settings (Display, Audio, About)
-          IconButton(
-            tooltip: 'Settings',
-            icon: PhosphorIcon(
-              PhosphorIconsLight.faders,
-              size: 20,
-              color: theme.textPrimary,
+          Semantics(
+            button: true,
+            label: 'Reading settings',
+            excludeSemantics: true,
+            child: IconButton(
+              tooltip: 'Settings',
+              icon: PhosphorIcon(
+                PhosphorIconsLight.faders,
+                size: 20,
+                color: theme.textPrimary,
+              ),
+              onPressed: _openSettingsModal,
             ),
-            onPressed: _openSettingsModal,
           ),
         ],
       ),
@@ -2672,18 +2722,25 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   }
 
   Widget _buildMobileTopBar(ReaderThemeData theme) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: theme.bgCard.withValues(alpha: 0.96),
-        border: Border(bottom: BorderSide(color: theme.borderSubtle)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.04),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
+    return FrostedSurface(
+      suspendBlur: _isSettingsOpen,
+      blurSigma: FrostedSurface.defaultBlurSigma,
+      tintOpacity: FrostedSurface.defaultBarTintOpacity,
+      border: Border(
+        bottom: BorderSide(
+          color: theme.isDark
+              ? Colors.white.withValues(alpha: 0.10)
+              : Colors.black.withValues(alpha: 0.08),
+        ),
       ),
+      solidBorder: Border(bottom: BorderSide(color: theme.borderSubtle)),
+      boxShadow: [
+        BoxShadow(
+          color: Colors.black.withValues(alpha: 0.04),
+          blurRadius: 8,
+          offset: const Offset(0, 2),
+        ),
+      ],
       child: SafeArea(
         bottom: false,
         child: Padding(
@@ -2693,63 +2750,53 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           ),
           child: Row(
             children: [
-              IconButton(
-                tooltip: 'Back to Library',
-                icon: PhosphorIcon(
-                  PhosphorIconsLight.arrowLeft,
-                  size: 20,
-                  color: theme.textPrimary,
+              Semantics(
+                button: true,
+                label: 'Back to library',
+                excludeSemantics: true,
+                child: IconButton(
+                  tooltip: 'Back to Library',
+                  icon: PhosphorIcon(
+                    PhosphorIconsLight.arrowLeft,
+                    size: 20,
+                    color: theme.textPrimary,
+                  ),
+                  onPressed: () => Navigator.of(context).pop(),
                 ),
-                onPressed: () => Navigator.of(context).pop(),
               ),
               const SizedBox(width: Spacing.xxs),
               Expanded(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      widget.document.title,
-                      style: AppTypography.headline.copyWith(
-                        color: theme.textPrimary,
-                        fontSize: 14,
+                child: Semantics(
+                  header: true,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        widget.document.title,
+                        style: AppTypography.headline.copyWith(
+                          color: theme.textPrimary,
+                          fontSize: 14,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
                       ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                    ),
-                    ValueListenableBuilder<String?>(
-                      valueListenable: _chapterTitleNotifier,
-                      builder: (context, chapterTitle, _) {
-                        return ValueListenableBuilder<int>(
-                          valueListenable: _activeChapterIndexNotifier,
-                          builder: (context, activeChapterIdx, _) {
-                            final baseTitle =
-                                (chapterTitle != null &&
-                                    chapterTitle.isNotEmpty)
-                                ? chapterTitle
-                                : (_isReflowable
-                                      ? 'Chapter ${activeChapterIdx + 1}'
-                                      : 'Page ${activeChapterIdx + 1}');
-                            if (!_isReflowable) {
-                              return Text(
-                                baseTitle,
-                                style: AppTypography.micro.copyWith(
-                                  color: theme.textMuted,
-                                  fontSize: 11,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                textAlign: TextAlign.center,
-                              );
-                            }
-                            return ValueListenableBuilder<double?>(
-                              valueListenable: _bookProgressNotifier,
-                              builder: (context, fraction, _) {
-                                final subtitle = fraction != null
-                                    ? '$baseTitle · ${ReadingProgressCalculator.formatProgressPercent(fraction)}%'
-                                    : baseTitle;
+                      ValueListenableBuilder<String?>(
+                        valueListenable: _chapterTitleNotifier,
+                        builder: (context, chapterTitle, _) {
+                          return ValueListenableBuilder<int>(
+                            valueListenable: _activeChapterIndexNotifier,
+                            builder: (context, activeChapterIdx, _) {
+                              final baseTitle =
+                                  (chapterTitle != null &&
+                                      chapterTitle.isNotEmpty)
+                                  ? chapterTitle
+                                  : (_isReflowable
+                                        ? 'Chapter ${activeChapterIdx + 1}'
+                                        : 'Page ${activeChapterIdx + 1}');
+                              if (!_isReflowable) {
                                 return Text(
-                                  subtitle,
+                                  baseTitle,
                                   style: AppTypography.micro.copyWith(
                                     color: theme.textMuted,
                                     fontSize: 11,
@@ -2758,13 +2805,31 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                                   overflow: TextOverflow.ellipsis,
                                   textAlign: TextAlign.center,
                                 );
-                              },
-                            );
-                          },
-                        );
-                      },
-                    ),
-                  ],
+                              }
+                              return ValueListenableBuilder<double?>(
+                                valueListenable: _bookProgressNotifier,
+                                builder: (context, fraction, _) {
+                                  final subtitle = fraction != null
+                                      ? '$baseTitle · ${ReadingProgressCalculator.formatProgressPercent(fraction)}%'
+                                      : baseTitle;
+                                  return Text(
+                                    subtitle,
+                                    style: AppTypography.micro.copyWith(
+                                      color: theme.textMuted,
+                                      fontSize: 11,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    textAlign: TextAlign.center,
+                                  );
+                                },
+                              );
+                            },
+                          );
+                        },
+                      ),
+                    ],
+                  ),
                 ),
               ),
               const SizedBox(width: Spacing.xxs),
@@ -2779,18 +2844,25 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   Widget _buildMobileBottomBar(ReaderThemeData theme, bool isTtsPlaying) {
     final hasInstalledModels = ref.watch(hasInstalledTtsModelsProvider);
 
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: theme.bgCard.withValues(alpha: 0.96),
-        border: Border(top: BorderSide(color: theme.borderSubtle)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.04),
-            blurRadius: 8,
-            offset: const Offset(0, -2),
-          ),
-        ],
+    return FrostedSurface(
+      suspendBlur: _isSettingsOpen,
+      blurSigma: FrostedSurface.defaultBlurSigma,
+      tintOpacity: FrostedSurface.defaultBarTintOpacity,
+      border: Border(
+        top: BorderSide(
+          color: theme.isDark
+              ? Colors.white.withValues(alpha: 0.10)
+              : Colors.black.withValues(alpha: 0.08),
+        ),
       ),
+      solidBorder: Border(top: BorderSide(color: theme.borderSubtle)),
+      boxShadow: [
+        BoxShadow(
+          color: Colors.black.withValues(alpha: 0.04),
+          blurRadius: 8,
+          offset: const Offset(0, -2),
+        ),
+      ],
       child: SafeArea(
         top: false,
         child: Padding(
@@ -2801,49 +2873,73 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceEvenly,
             children: [
-              IconButton(
-                tooltip: 'Table of Contents',
-                icon: PhosphorIcon(
-                  PhosphorIconsLight.sidebarSimple,
-                  size: 22,
-                  color: theme.textPrimary,
+              Semantics(
+                button: true,
+                label: 'Table of contents',
+                excludeSemantics: true,
+                child: IconButton(
+                  tooltip: 'Table of Contents',
+                  icon: PhosphorIcon(
+                    PhosphorIconsLight.sidebarSimple,
+                    size: 22,
+                    color: theme.textPrimary,
+                  ),
+                  onPressed: _toggleNavigationDrawer,
                 ),
-                onPressed: _toggleNavigationDrawer,
               ),
-              IconButton(
-                tooltip: 'Find in book (Ctrl+F)',
-                icon: PhosphorIcon(
-                  PhosphorIconsLight.magnifyingGlass,
-                  size: 22,
-                  color: _isTextSearchable
-                      ? theme.textPrimary
-                      : theme.textMuted.withValues(alpha: 0.35),
+              Semantics(
+                button: true,
+                enabled: _isTextSearchable,
+                label: 'Search in book',
+                excludeSemantics: true,
+                child: IconButton(
+                  tooltip: 'Find in book (Ctrl+F)',
+                  icon: PhosphorIcon(
+                    PhosphorIconsLight.magnifyingGlass,
+                    size: 22,
+                    color: _isTextSearchable
+                        ? theme.textPrimary
+                        : theme.textMuted.withValues(alpha: 0.35),
+                  ),
+                  onPressed: _isTextSearchable ? _openSearchDrawer : null,
                 ),
-                onPressed: _isTextSearchable ? _openSearchDrawer : null,
               ),
-              IconButton(
-                tooltip: 'Read aloud',
-                icon: PhosphorIcon(
-                  _isTtsBarVisible || isTtsPlaying
-                      ? PhosphorIconsFill.speakerHigh
-                      : PhosphorIconsLight.speakerHigh,
-                  size: 22,
-                  color: !hasInstalledModels
-                      ? theme.textMuted.withValues(alpha: 0.35)
-                      : (_isTtsBarVisible || isTtsPlaying
-                            ? theme.accent
-                            : theme.textPrimary),
+              Semantics(
+                button: true,
+                toggled: _isTtsBarVisible || isTtsPlaying,
+                label: _isTtsBarVisible || isTtsPlaying
+                    ? 'Hide read aloud controls'
+                    : 'Read aloud',
+                excludeSemantics: true,
+                child: IconButton(
+                  tooltip: 'Read aloud',
+                  icon: PhosphorIcon(
+                    _isTtsBarVisible || isTtsPlaying
+                        ? PhosphorIconsFill.speakerHigh
+                        : PhosphorIconsLight.speakerHigh,
+                    size: 22,
+                    color: !hasInstalledModels
+                        ? theme.textMuted.withValues(alpha: 0.35)
+                        : (_isTtsBarVisible || isTtsPlaying
+                              ? theme.accent
+                              : theme.textPrimary),
+                  ),
+                  onPressed: _toggleTtsPlayback,
                 ),
-                onPressed: _toggleTtsPlayback,
               ),
-              IconButton(
-                tooltip: 'Settings',
-                icon: PhosphorIcon(
-                  PhosphorIconsLight.faders,
-                  size: 22,
-                  color: theme.textPrimary,
+              Semantics(
+                button: true,
+                label: 'Reading settings',
+                excludeSemantics: true,
+                child: IconButton(
+                  tooltip: 'Settings',
+                  icon: PhosphorIcon(
+                    PhosphorIconsLight.faders,
+                    size: 22,
+                    color: theme.textPrimary,
+                  ),
+                  onPressed: _openSettingsModal,
                 ),
-                onPressed: _openSettingsModal,
               ),
             ],
           ),
@@ -2878,18 +2974,24 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         );
         final isBookmarked = activeBookmark != null;
 
-        return IconButton(
-          tooltip: isBookmarked
-              ? 'Remove Bookmark (Ctrl+D)'
-              : 'Add Bookmark (Ctrl+D)',
-          icon: PhosphorIcon(
-            isBookmarked
-                ? PhosphorIconsFill.bookmarkSimple
-                : PhosphorIconsLight.bookmarkSimple,
-            size: 20,
-            color: isBookmarked ? theme.accent : theme.textPrimary,
+        return Semantics(
+          button: true,
+          toggled: isBookmarked,
+          label: isBookmarked ? 'Remove bookmark' : 'Bookmark',
+          excludeSemantics: true,
+          child: IconButton(
+            tooltip: isBookmarked
+                ? 'Remove Bookmark (Ctrl+D)'
+                : 'Add Bookmark (Ctrl+D)',
+            icon: PhosphorIcon(
+              isBookmarked
+                  ? PhosphorIconsFill.bookmarkSimple
+                  : PhosphorIconsLight.bookmarkSimple,
+              size: 20,
+              color: isBookmarked ? theme.accent : theme.textPrimary,
+            ),
+            onPressed: () => _toggleBookmark(existingBookmark: activeBookmark),
           ),
-          onPressed: () => _toggleBookmark(existingBookmark: activeBookmark),
         );
       },
     );

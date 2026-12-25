@@ -370,19 +370,29 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                     ),
                   )
                 else
-                  // Responsive Card Grid
+                  // Responsive Card Grid (adapts aspect ratio for large system text scaling)
                   Expanded(
-                    child: GridView.builder(
-                      padding: const EdgeInsets.only(bottom: Spacing.xl),
-                      gridDelegate:
-                          const SliverGridDelegateWithMaxCrossAxisExtent(
-                            maxCrossAxisExtent: 180,
-                            childAspectRatio: 0.46,
-                            crossAxisSpacing: Spacing.md,
-                            mainAxisSpacing: Spacing.md,
-                          ),
-                      itemCount: documents.length,
-                      itemBuilder: (context, index) {
+                    child: LayoutBuilder(
+                      builder: (context, gridConstraints) {
+                        final textScale = MediaQuery.textScalerOf(context)
+                            .scale(1.0)
+                            .clamp(1.0, 2.2);
+                        final baseAspect = 0.46;
+                        // Extra vertical room for scaled title/author/progress text
+                        final scaledAspect =
+                            (baseAspect / (1.0 + (textScale - 1.0) * 0.45))
+                                .clamp(0.28, baseAspect);
+                        return GridView.builder(
+                          padding: const EdgeInsets.only(bottom: Spacing.xl),
+                          gridDelegate:
+                              SliverGridDelegateWithMaxCrossAxisExtent(
+                                maxCrossAxisExtent: 180,
+                                childAspectRatio: scaledAspect,
+                                crossAxisSpacing: Spacing.md,
+                                mainAxisSpacing: Spacing.md,
+                              ),
+                          itemCount: documents.length,
+                          itemBuilder: (context, index) {
                         final doc = documents[index];
                         final isSelected =
                             _isSelectionMode && _selectedIds.contains(doc.id);
@@ -417,6 +427,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                           },
                         );
                       },
+                    );
+                  },
                     ),
                   ),
               ],
