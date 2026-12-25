@@ -135,7 +135,7 @@ class AudioPlaybackService {
   Future<Directory>? _tempRootDirFuture;
   int? _ensuredGeneration;
   Future<Directory>? _ensuredGenerationDirFuture;
-  Future<void>? _pendingFullCleanupFuture;
+  Future<void> _tempCleanupQueue = _completedFuture;
 
   bool get hasPrebufferedAudio => _prebufferedQueue.isNotEmpty;
   int? get prebufferedSentenceIndex => _prebufferedQueue.isEmpty
@@ -745,10 +745,10 @@ class AudioPlaybackService {
       return _ensuredGenerationDirFuture!;
     }
     _ensuredGeneration = generation;
-    final pendingCleanup = _pendingFullCleanupFuture;
+    final pendingCleanup = _tempCleanupQueue;
     late final Future<Directory> future;
     future = () async {
-      if (pendingCleanup != null) {
+      if (pendingCleanup != _completedFuture) {
         try {
           await pendingCleanup;
         } catch (_) {}
@@ -914,34 +914,64 @@ class AudioPlaybackService {
   Future<void> _cleanupTempFiles({
     int? keepGeneration,
     Set<int>? keepSentenceIndices,
-  }) async {
+    Future<Directory>? tempRootOverride,
+  }) {
     final isFullCleanup = keepGeneration == null;
+    final cleanupForDispose = _isDisposed;
+    final maxDeletableGeneration = keepGeneration != null
+        ? keepGeneration - 1
+        : _playbackGeneration;
+
     if (isFullCleanup) {
       _ensuredGeneration = null;
       _ensuredGenerationDirFuture = null;
     }
-    final prevCleanup = _pendingFullCleanupFuture;
-    late final Future<void> runCleanup;
-    runCleanup = () async {
-      if (isFullCleanup && prevCleanup != null) {
-        try {
-          await prevCleanup;
-        } catch (_) {}
-      }
+
+    final prevCleanup = _tempCleanupQueue;
+    Future<void> executeCleanup() async {
       try {
-        final tempDir = await _getTempRootDir();
+        final tempDir = tempRootOverride != null
+            ? await tempRootOverride
+            : await _getTempRootDir();
         if (!await tempDir.exists()) return;
         await for (final entity in tempDir.list(followLinks: false)) {
           final name = entity.path.split(Platform.pathSeparator).last;
           if (entity is Directory && name.startsWith('kawi_tts_g')) {
             final genStr = name.substring('kawi_tts_g'.length);
             final gen = int.tryParse(genStr);
-            if (keepGeneration == null ||
-                (gen != null && gen != keepGeneration)) {
+            final isActivelyUsingCurrentGen =
+                !cleanupForDispose &&
+                !_isDisposed &&
+                gen == _playbackGeneration &&
+                (currentState.isPlaying ||
+                    _isAudioPlaying ||
+                    _isWaitingForAudio);
+
+            final bool shouldDeleteDir;
+            if (cleanupForDispose || _isDisposed) {
+              shouldDeleteDir = true;
+            } else if (gen == null) {
+              shouldDeleteDir = isFullCleanup;
+            } else if (isFullCleanup) {
+              // Full cleanup (e.g. idle/unload/chapter-end): delete up through
+              // maxDeletableGeneration, but never touch a newer generation
+              // started after this cleanup was queued or an actively resumed one.
+              shouldDeleteDir =
+                  gen <= maxDeletableGeneration && !isActivelyUsingCurrentGen;
+            } else {
+              // Generation-scoped cleanup: strictly monotonic (< keepGeneration)
+              // and never touch the live active generation.
+              shouldDeleteDir =
+                  gen <= maxDeletableGeneration && gen != _playbackGeneration;
+            }
+
+            if (shouldDeleteDir) {
               try {
                 await entity.delete(recursive: true);
               } catch (_) {}
-            } else if (keepSentenceIndices != null && gen == keepGeneration) {
+            } else if (keepSentenceIndices != null &&
+                gen == keepGeneration &&
+                gen == _playbackGeneration) {
               await for (final child in entity.list(followLinks: false)) {
                 if (child is! File) continue;
                 final childName = child.path.split(Platform.pathSeparator).last;
@@ -969,16 +999,24 @@ class AudioPlaybackService {
             } catch (_) {}
           }
         }
-      } catch (_) {}
-    }();
-    if (isFullCleanup) {
-      _pendingFullCleanupFuture = runCleanup;
-      runCleanup.whenComplete(() {
-        if (identical(_pendingFullCleanupFuture, runCleanup)) {
-          _pendingFullCleanupFuture = null;
-        }
-      });
+      } catch (_) {
+        // Never poison _tempCleanupQueue on transient filesystem errors.
+      }
     }
+
+    late final Future<void> runCleanup;
+    runCleanup =
+        (prevCleanup == _completedFuture
+                ? executeCleanup()
+                : prevCleanup.then((_) => executeCleanup()))
+            .catchError((Object _) {});
+
+    _tempCleanupQueue = runCleanup;
+    runCleanup.whenComplete(() {
+      if (identical(_tempCleanupQueue, runCleanup)) {
+        _tempCleanupQueue = _completedFuture;
+      }
+    });
     return runCleanup;
   }
 
@@ -1039,6 +1077,10 @@ class AudioPlaybackService {
         return '';
       }
       final tempFile = await _getTempWavFile(chunk.sentenceIndex, gen);
+      if (_isDisposed || gen != _playbackGeneration || evictionFlag.evicted) {
+        return '';
+      }
+      await tempFile.parent.create(recursive: true);
       if (_isDisposed || gen != _playbackGeneration || evictionFlag.evicted) {
         return '';
       }
@@ -1107,20 +1149,35 @@ class AudioPlaybackService {
       currentSentenceEndAnchor: chunk.endAnchor ?? s.currentSentenceEndAnchor,
     );
 
+    bool isStalePlay() =>
+        _isDisposed ||
+        gen != _playbackGeneration ||
+        token != _activePlayToken ||
+        currentState.isPaused;
+
     try {
       final String filePath;
       if (chunk.filePathFuture != null) {
         filePath = await chunk.filePathFuture!;
       } else {
+        if (isStalePlay()) return;
         final tempFile = await _getTempWavFile(chunk.sentenceIndex, gen);
+        if (isStalePlay()) return;
+        await tempFile.parent.create(recursive: true);
+        if (isStalePlay()) return;
         await tempFile.writeAsBytes(chunk.wavBytes);
+        if (isStalePlay()) {
+          try {
+            if (await tempFile.exists()) {
+              await tempFile.delete();
+            }
+          } catch (_) {}
+          return;
+        }
         filePath = tempFile.path;
       }
 
-      if (_isDisposed ||
-          gen != _playbackGeneration ||
-          token != _activePlayToken ||
-          currentState.isPaused) {
+      if (isStalePlay()) {
         return;
       }
       if (filePath.isEmpty) {
@@ -1129,10 +1186,7 @@ class AudioPlaybackService {
 
       await _enqueuePlayerOp(() => _audioPlayer.play(DeviceFileSource(filePath)));
 
-      if (_isDisposed ||
-          gen != _playbackGeneration ||
-          token != _activePlayToken ||
-          currentState.isPaused) {
+      if (isStalePlay()) {
         return;
       }
 
@@ -1143,21 +1197,20 @@ class AudioPlaybackService {
       }
       _armCompletionWatchdog(token, gen, effectiveDurationMs);
     } catch (e, st) {
-      AppLogger.e('[AudioPlaybackService] AudioPlayer.play: $e', e, st);
-      if (!_isDisposed &&
-          gen == _playbackGeneration &&
-          token == _activePlayToken) {
-        _isAudioPlaying = false;
-        _isWaitingForAudio = false;
-        _armedPlayToken = null;
-        _cancelCompletionWatchdog();
-        stateNotifier.value = stateNotifier.value.copyWith(
-          errorMessage: 'Audio playback failed: $e',
-          playbackState: TtsPlaybackState.stopped,
-          isLoadingAudio: false,
-        );
-        stop();
+      if (isStalePlay()) {
+        return;
       }
+      AppLogger.e('[AudioPlaybackService] AudioPlayer.play: $e', e, st);
+      _isAudioPlaying = false;
+      _isWaitingForAudio = false;
+      _armedPlayToken = null;
+      _cancelCompletionWatchdog();
+      stateNotifier.value = stateNotifier.value.copyWith(
+        errorMessage: 'Audio playback failed: $e',
+        playbackState: TtsPlaybackState.stopped,
+        isLoadingAudio: false,
+      );
+      stop();
     }
   }
 
@@ -1681,6 +1734,7 @@ class AudioPlaybackService {
     _activePlayingIndex = null;
     _armedPlayToken = null;
     _cancelCompletionWatchdog();
+    final existingTempRootFuture = _tempRootDirFuture;
     _tempRootDirFuture = null;
     _ensuredGeneration = null;
     _ensuredGenerationDirFuture = null;
@@ -1691,7 +1745,9 @@ class AudioPlaybackService {
       _audioPlayer.stop();
       _audioPlayer.dispose();
     } catch (_) {}
-    unawaited(_cleanupTempFiles());
+    if (existingTempRootFuture != null) {
+      unawaited(_cleanupTempFiles(tempRootOverride: existingTempRootFuture));
+    }
     _sendCommand(const DisposeCommand());
     final pendingInit = _initCompleter;
     _initCompleter = null;

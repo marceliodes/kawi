@@ -1204,6 +1204,74 @@ void main() {
             pauseService.currentState.currentSentenceIndex == 1,
       );
     });
+
+    test(
+      'rapid generation bumps and overlapping cleanups never delete active generation directory or fail WAV writes',
+      () async {
+        final lockFile = _slowBridgeLockFile();
+        final enteredFile = _slowBridgeEnteredFile();
+        if (enteredFile.existsSync()) enteredFile.deleteSync();
+        lockFile.writeAsStringSync('locked');
+        addTearDown(() {
+          if (lockFile.existsSync()) lockFile.deleteSync();
+          if (enteredFile.existsSync()) enteredFile.deleteSync();
+        });
+
+        final racePlayer = FakeAudioPlayer();
+        final raceService = AudioPlaybackService(
+          audioPlayer: racePlayer,
+          workerEntryPoint: _slowWorkerEntryPoint,
+        );
+        await raceService.initialize();
+        addTearDown(raceService.dispose);
+
+        const mockVoice = TtsVoiceModel(
+          id: 'test-race-mock',
+          name: 'Race Mock Voice',
+          engineType: TtsEngineType.mock,
+          isInstalled: true,
+        );
+
+        // Fire rapid back-to-back generation bumps & cleanups before any prior
+        // async cleanup can settle: setActiveVoice -> setSpeechRate -> unloadIdleEngine -> speak.
+        raceService.setActiveVoice(mockVoice);
+        raceService.setSpeechRate(1.1);
+        raceService.setSpeechRate(1.0);
+        raceService.unloadIdleEngine();
+        raceService.speak('Sentence 0. Sentence 1. Sentence 2.');
+
+        // Sentence 0 plays cleanly while Sentence 1 is gated.
+        await waitUntil(
+          () =>
+              racePlayer.isPlaying &&
+              racePlayer.playCount >= 1 &&
+              enteredFile.existsSync(),
+        );
+        final activeFile0 = File(racePlayer.playedDeviceFileSource!.path);
+        final activeGenDir = activeFile0.parent;
+        expect(activeGenDir.existsSync(), isTrue);
+        expect(raceService.currentState.errorMessage, isNull);
+
+        // Trigger Sentence 0 completion -> underrun on Sentence 1 -> release gate.
+        racePlayer.triggerComplete();
+        await waitUntil(() => raceService.currentState.isLoadingAudio);
+        if (lockFile.existsSync()) lockFile.deleteSync();
+
+        // Sentence 1 writes into activeGenDir without PathNotFoundException and plays.
+        await waitUntil(
+          () =>
+              raceService.currentState.currentSentenceIndex == 1 &&
+              racePlayer.isPlaying,
+        );
+        expect(raceService.currentState.errorMessage, isNull);
+        expect(activeGenDir.existsSync(), isTrue);
+        expect(File(racePlayer.playedDeviceFileSource!.path).existsSync(), isTrue);
+
+        // Stop cleans up the active generation directory cleanly.
+        raceService.stop();
+        await waitUntil(() => !activeGenDir.existsSync());
+      },
+    );
   });
 }
 
