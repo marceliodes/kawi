@@ -1,5 +1,13 @@
-group 'com.example.piper_tts'
-version '1.0'
+import javax.inject.Inject
+import org.gradle.api.file.ArchiveOperations
+
+interface PiperArchiveOps {
+    @Inject
+    ArchiveOperations getArchiveOps()
+}
+
+group = "com.example.piper_tts"
+version = "1.0"
 
 buildscript {
     repositories {
@@ -8,7 +16,7 @@ buildscript {
     }
 
     dependencies {
-        classpath 'com.android.tools.build:gradle:7.3.0'
+        classpath("com.android.tools.build:gradle:9.1.1")
     }
 }
 
@@ -19,39 +27,39 @@ rootProject.allprojects {
     }
 }
 
-apply plugin: 'com.android.library'
+apply plugin: "com.android.library"
 
 configurations {
     onnxruntimeAar
 }
 
-def onnxRuntimeVersion = '1.32.0'
-def onnxRuntimeAndroidDir = "${buildDir}/onnxruntime-android"
+def onnxRuntimeVersion = "1.32.0"
+def onnxRuntimeAndroidDirProvider = layout.buildDirectory.dir("onnxruntime-android")
+def onnxRuntimeAndroidDir = onnxRuntimeAndroidDirProvider.get().asFile.absolutePath
 
 android {
-    if (project.android.hasProperty("namespace")) {
-        namespace 'com.example.piper_tts'
-    }
+    namespace = "com.example.piper_tts"
 
-    compileSdk 35
-    ndkVersion android.ndkVersion
+    compileSdk = project.hasProperty("flutter") ? flutter.compileSdkVersion : 36
+    if (project.hasProperty("flutter")) {
+        ndkVersion = flutter.ndkVersion
+    }
 
     externalNativeBuild {
         cmake {
-            path "../src/piper/CMakeLists.txt"
+            path = file("../src/piper/CMakeLists.txt")
         }
     }
 
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_1_8
-        targetCompatibility JavaVersion.VERSION_1_8
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
 
     defaultConfig {
-        minSdkVersion 24
-        targetSdkVersion 35
+        minSdk = project.hasProperty("flutter") ? flutter.minSdkVersion : 24
         ndk {
-            abiFilters 'arm64-v8a'
+            abiFilters "arm64-v8a"
         }
         externalNativeBuild {
             cmake {
@@ -63,28 +71,30 @@ android {
 }
 
 dependencies {
-    implementation "com.microsoft.onnxruntime:onnxruntime-android:${onnxRuntimeVersion}"
-    onnxruntimeAar "com.microsoft.onnxruntime:onnxruntime-android:${onnxRuntimeVersion}@aar"
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:${onnxRuntimeVersion}")
+    onnxruntimeAar("com.microsoft.onnxruntime:onnxruntime-android:${onnxRuntimeVersion}@aar")
 }
 
-def extractOnnxRuntimeForPiper = tasks.register('extractOnnxRuntimeForPiper') {
-    def outputDir = file(onnxRuntimeAndroidDir)
-    inputs.files(configurations.onnxruntimeAar)
-    outputs.dir(outputDir)
-    doLast {
-        project.delete(outputDir)
-        def aarFile = configurations.onnxruntimeAar.singleFile
-        copy {
-            from(zipTree(aarFile)) {
-                include 'headers/**'
-                include 'jni/**'
-            }
-            into outputDir
-        }
+def archiveOps = objects.newInstance(PiperArchiveOps).archiveOps
+def onnxRuntimeAarTree = configurations.onnxruntimeAar.elements.map { locations ->
+    if (locations.size() != 1) {
+        throw new GradleException("Expected exactly 1 onnxruntime-android AAR, found ${locations.size()}")
     }
+    archiveOps.zipTree(locations.iterator().next().asFile)
 }
 
-preBuild.dependsOn(extractOnnxRuntimeForPiper)
-tasks.matching { it.name.startsWith('configureCMake') }.configureEach {
+def extractOnnxRuntimeForPiper = tasks.register("extractOnnxRuntimeForPiper", Sync) {
+    includeEmptyDirs = false
+    from(onnxRuntimeAarTree) {
+        include("headers/**")
+        include("jni/**")
+    }
+    into(onnxRuntimeAndroidDirProvider)
+}
+
+tasks.named("preBuild").configure {
+    dependsOn(extractOnnxRuntimeForPiper)
+}
+tasks.matching { it.name.startsWith("configureCMake") }.configureEach {
     dependsOn(extractOnnxRuntimeForPiper)
 }
