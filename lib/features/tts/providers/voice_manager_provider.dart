@@ -13,6 +13,7 @@ class VoiceManagerState {
   const VoiceManagerState({
     this.voices = const [],
     this.activeVoice,
+    this.lastKokoroVoiceId,
     this.isLoading = false,
     this.downloadingModelId,
     this.downloadProgress = 0.0,
@@ -23,6 +24,7 @@ class VoiceManagerState {
 
   final List<TtsVoiceModel> voices;
   final TtsVoiceModel? activeVoice;
+  final String? lastKokoroVoiceId;
   final bool isLoading;
   final String? downloadingModelId;
   final double downloadProgress;
@@ -43,8 +45,48 @@ class VoiceManagerState {
       downloadingModelId?.startsWith('kokoro') == true;
   List<TtsVoiceModel> get kokoroVoices =>
       voices.where((v) => v.engineType == TtsEngineType.kokoro).toList();
+  List<TtsVoiceModel> get installedKokoroVoices => voices
+      .where((v) => v.engineType == TtsEngineType.kokoro && v.isInstalled)
+      .toList();
+  List<TtsVoiceModel> get installedNonKokoroVoices => voices
+      .where((v) => v.engineType != TtsEngineType.kokoro && v.isInstalled)
+      .toList();
   List<TtsVoiceModel> get piperVoices =>
       voices.where((v) => v.engineType == TtsEngineType.piper).toList();
+
+  /// Resolves the installed Kokoro speaker to activate when switching to the
+  /// Kokoro engine: active Kokoro voice -> last-used Kokoro speaker -> default
+  /// `af` voice -> first installed Kokoro voice.
+  TtsVoiceModel? get preferredKokoroVoice {
+    final installedKokoro = installedKokoroVoices;
+    if (installedKokoro.isEmpty) return null;
+
+    final current = activeVoice;
+    if (current != null &&
+        current.engineType == TtsEngineType.kokoro &&
+        installedKokoro.any((v) => v.id == current.id)) {
+      return installedKokoro.firstWhere((v) => v.id == current.id);
+    }
+
+    final rememberedId = lastKokoroVoiceId;
+    if (rememberedId != null) {
+      final remembered = installedKokoro
+          .where((v) => v.id == rememberedId)
+          .firstOrNull;
+      if (remembered != null) return remembered;
+    }
+
+    return installedKokoro
+            .where(
+              (v) =>
+                  v.id == 'kokoro-default' ||
+                  v.voiceStyle == 'Default' ||
+                  v.name.contains('(af)'),
+            )
+            .firstOrNull ??
+        installedKokoro.first;
+  }
+
   String get downloadPercentage =>
       '${(downloadProgress * 100).clamp(0, 100).toInt()}%';
 
@@ -52,6 +94,8 @@ class VoiceManagerState {
     List<TtsVoiceModel>? voices,
     TtsVoiceModel? activeVoice,
     bool clearActiveVoice = false,
+    String? lastKokoroVoiceId,
+    bool clearLastKokoroVoiceId = false,
     bool? isLoading,
     String? downloadingModelId,
     bool clearDownloading = false,
@@ -63,6 +107,9 @@ class VoiceManagerState {
     return VoiceManagerState(
       voices: voices ?? this.voices,
       activeVoice: clearActiveVoice ? null : (activeVoice ?? this.activeVoice),
+      lastKokoroVoiceId: clearLastKokoroVoiceId
+          ? null
+          : (lastKokoroVoiceId ?? this.lastKokoroVoiceId),
       isLoading: isLoading ?? this.isLoading,
       downloadingModelId: clearDownloading
           ? null
@@ -99,9 +146,11 @@ class VoiceManagerNotifier extends Notifier<VoiceManagerState> {
       if (!ref.mounted) return;
 
       String? savedVoiceId;
+      String? savedLastKokoroId;
       try {
         final db = ref.read(databaseProvider);
         savedVoiceId = await db.getSetting('active_voice_id');
+        savedLastKokoroId = await db.getSetting('last_kokoro_voice_id');
       } catch (e) {
         debugPrint('Failed to read active voice setting: $e');
       }
@@ -151,10 +200,26 @@ class VoiceManagerNotifier extends Notifier<VoiceManagerState> {
             .firstOrNull;
       }
 
+      String? effectiveLastKokoroId =
+          savedLastKokoroId ?? state.lastKokoroVoiceId;
+      if (state.activeVoice?.engineType == TtsEngineType.kokoro) {
+        effectiveLastKokoroId ??= state.activeVoice!.id;
+      }
+      if (active != null && active.engineType == TtsEngineType.kokoro) {
+        effectiveLastKokoroId = active.id;
+      } else if (effectiveLastKokoroId == null &&
+          savedVoiceId != null &&
+          voices.any(
+            (v) => v.id == savedVoiceId && v.engineType == TtsEngineType.kokoro,
+          )) {
+        effectiveLastKokoroId = savedVoiceId;
+      }
+
       state = state.copyWith(
         voices: voices,
         activeVoice: active,
         clearActiveVoice: active == null,
+        lastKokoroVoiceId: effectiveLastKokoroId,
         totalDiskUsageBytes: diskUsage,
         isLoading: false,
       );
@@ -170,7 +235,17 @@ class VoiceManagerNotifier extends Notifier<VoiceManagerState> {
 
   void selectVoice(TtsVoiceModel voice, {bool initializeImmediately = false}) {
     if (!voice.isInstalled) return;
-    state = state.copyWith(activeVoice: voice);
+    final previousKokoroId =
+        state.activeVoice?.engineType == TtsEngineType.kokoro
+        ? state.activeVoice!.id
+        : state.lastKokoroVoiceId;
+    final nextLastKokoroId = voice.engineType == TtsEngineType.kokoro
+        ? voice.id
+        : previousKokoroId;
+    state = state.copyWith(
+      activeVoice: voice,
+      lastKokoroVoiceId: nextLastKokoroId,
+    );
     ref
         .read(ttsServiceProvider)
         .setActiveVoice(voice, initializeImmediately: initializeImmediately);
@@ -178,8 +253,25 @@ class VoiceManagerNotifier extends Notifier<VoiceManagerState> {
       final db = ref.read(databaseProvider);
       db.setSetting('active_voice_id', voice.id);
       db.setSetting('active_voice_engine', voice.engineType.name);
+      if (nextLastKokoroId != null) {
+        db.setSetting('last_kokoro_voice_id', nextLastKokoroId);
+      }
     } catch (e) {
       debugPrint('Failed to persist active voice setting: $e');
+    }
+  }
+
+  /// Selects the Kokoro engine using the user's last-used Kokoro speaker style
+  /// (or defaulting to `af` / `kokoro-default`). No-op if Kokoro is already
+  /// active unless [initializeImmediately] is true.
+  void selectKokoroEngine({bool initializeImmediately = false}) {
+    if (!initializeImmediately &&
+        state.activeVoice?.engineType == TtsEngineType.kokoro) {
+      return;
+    }
+    final target = state.preferredKokoroVoice;
+    if (target != null) {
+      selectVoice(target, initializeImmediately: initializeImmediately);
     }
   }
 

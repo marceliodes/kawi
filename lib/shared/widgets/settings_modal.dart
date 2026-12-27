@@ -72,6 +72,16 @@ class SettingsModal extends ConsumerStatefulWidget {
 }
 
 class _SettingsModalState extends ConsumerState<SettingsModal> {
+  static const String _kokoroEngineDropdownValue = '__kokoro_engine__';
+
+  static String _formatKokoroSpeakerLabel(TtsVoiceModel voice) {
+    const prefix = 'Kokoro - ';
+    if (voice.name.startsWith(prefix)) {
+      return voice.name.substring(prefix.length);
+    }
+    return voice.name;
+  }
+
   late SettingsTab _selectedTab;
   late final ScrollController _scrollController;
 
@@ -733,6 +743,18 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
     final telemetry = showAndroidAcceleration
         ? ref.watch(ttsTelemetryProvider)
         : null;
+    final installedKokoroVoices = voiceState.installedKokoroVoices;
+    final installedNonKokoroVoices = voiceState.installedNonKokoroVoices;
+    final activeVoice = voiceState.activeVoice;
+    final isKokoroSelected =
+        activeVoice?.engineType == TtsEngineType.kokoro &&
+        installedKokoroVoices.isNotEmpty;
+    final topDropdownValue = isKokoroSelected
+        ? _kokoroEngineDropdownValue
+        : (activeVoice != null &&
+                  installedNonKokoroVoices.any((v) => v.id == activeVoice.id)
+              ? activeVoice.id
+              : null);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -790,7 +812,7 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
                   ),
                   child: DropdownButtonHideUnderline(
                     child: DropdownButton<String>(
-                      value: voiceState.activeVoice?.id,
+                      value: topDropdownValue,
                       isExpanded: true,
                       dropdownColor: theme.bgCard,
                       icon: PhosphorIcon(
@@ -804,30 +826,48 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
                           color: theme.textMuted,
                         ),
                       ),
-                      items: voiceState.installedVoices.map((voice) {
-                        final isKokoro =
-                            voice.engineType == TtsEngineType.kokoro;
-                        return DropdownMenuItem<String>(
-                          value: voice.id,
-                          child: Text(
-                            isKokoro
-                                ? 'Kokoro Neural (${voice.name})'
-                                : '${voice.name} (${voice.locale})',
-                            style: AppTypography.body.copyWith(
-                              color: theme.textPrimary,
-                              fontSize: 13,
+                      items: [
+                        if (installedKokoroVoices.isNotEmpty)
+                          DropdownMenuItem<String>(
+                            value: _kokoroEngineDropdownValue,
+                            child: Text(
+                              'Kokoro Neural',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTypography.body.copyWith(
+                                color: theme.textPrimary,
+                                fontSize: 13,
+                              ),
                             ),
                           ),
-                        );
-                      }).toList(),
-                      onChanged: (newVoiceId) {
-                        if (newVoiceId != null) {
-                          final picked = voiceState.installedVoices
-                              .where((v) => v.id == newVoiceId)
-                              .firstOrNull;
-                          if (picked != null) {
-                            voiceNotifier.selectVoice(picked);
-                          }
+                        ...installedNonKokoroVoices.map((voice) {
+                          return DropdownMenuItem<String>(
+                            value: voice.id,
+                            child: Text(
+                              '${voice.name} (${voice.locale})',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTypography.body.copyWith(
+                                color: theme.textPrimary,
+                                fontSize: 13,
+                              ),
+                            ),
+                          );
+                        }),
+                      ],
+                      onChanged: (newValue) {
+                        if (newValue == null || newValue == topDropdownValue) {
+                          return;
+                        }
+                        if (newValue == _kokoroEngineDropdownValue) {
+                          voiceNotifier.selectKokoroEngine();
+                          return;
+                        }
+                        final picked = installedNonKokoroVoices
+                            .where((v) => v.id == newValue)
+                            .firstOrNull;
+                        if (picked != null && picked.id != activeVoice?.id) {
+                          voiceNotifier.selectVoice(picked);
                         }
                       },
                     ),
@@ -847,8 +887,7 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
             ],
           ),
 
-          if (voiceState.activeVoice?.engineType.resourceHint
-              case final hint?) ...[
+          if (activeVoice?.engineType.resourceHint case final hint?) ...[
             const SizedBox(height: Spacing.xs),
             Text(
               hint,
@@ -856,8 +895,7 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
             ),
           ],
 
-          if (voiceState.activeVoice?.engineType == TtsEngineType.kokoro ||
-              voiceState.isKokoroInstalled) ...[
+          if (isKokoroSelected) ...[
             const SizedBox(height: Spacing.sm),
             Row(
               children: [
@@ -880,10 +918,11 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
                     child: DropdownButtonHideUnderline(
                       child: DropdownButton<String>(
                         value:
-                            voiceState.activeVoice?.engineType ==
-                                TtsEngineType.kokoro
-                            ? voiceState.activeVoice?.id
-                            : voiceState.kokoroVoices.firstOrNull?.id,
+                            installedKokoroVoices.any(
+                              (v) => v.id == activeVoice?.id,
+                            )
+                            ? activeVoice!.id
+                            : installedKokoroVoices.first.id,
                         isExpanded: true,
                         dropdownColor: theme.bgCard,
                         icon: PhosphorIcon(
@@ -891,11 +930,13 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
                           size: 16,
                           color: theme.textMuted,
                         ),
-                        items: voiceState.kokoroVoices.map((voice) {
+                        items: installedKokoroVoices.map((voice) {
                           return DropdownMenuItem<String>(
                             value: voice.id,
                             child: Text(
-                              voice.name,
+                              _formatKokoroSpeakerLabel(voice),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: AppTypography.body.copyWith(
                                 color: theme.textPrimary,
                                 fontSize: 13,
@@ -904,13 +945,14 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
                           );
                         }).toList(),
                         onChanged: (newId) {
-                          if (newId != null) {
-                            final picked = voiceState.kokoroVoices
-                                .where((v) => v.id == newId)
-                                .firstOrNull;
-                            if (picked != null) {
-                              voiceNotifier.selectVoice(picked);
-                            }
+                          if (newId == null || newId == activeVoice?.id) {
+                            return;
+                          }
+                          final picked = installedKokoroVoices
+                              .where((v) => v.id == newId)
+                              .firstOrNull;
+                          if (picked != null) {
+                            voiceNotifier.selectVoice(picked);
                           }
                         },
                       ),

@@ -27,6 +27,7 @@ import 'package:kawi/shared/widgets/settings_modal.dart';
 import 'package:kawi/features/tts/models/tts_models.dart';
 import 'package:kawi/features/tts/providers/tts_provider.dart';
 import 'package:kawi/features/tts/providers/voice_manager_provider.dart';
+import 'package:kawi/features/tts/screens/voice_manager_screen.dart';
 
 class _MockVoiceManagerNotifier extends VoiceManagerNotifier {
   @override
@@ -38,6 +39,25 @@ class _MockVoiceManagerNotifier extends VoiceManagerNotifier {
       isInstalled: true,
     );
     return const VoiceManagerState(voices: [mockVoice], activeVoice: mockVoice);
+  }
+}
+
+class _TrackingVoiceManagerNotifier extends VoiceManagerNotifier {
+  _TrackingVoiceManagerNotifier(this._initialState);
+
+  final VoiceManagerState _initialState;
+  int selectVoiceCalls = 0;
+
+  @override
+  VoiceManagerState build() => _initialState;
+
+  @override
+  Future<void> refresh() async {}
+
+  @override
+  void selectVoice(TtsVoiceModel voice, {bool initializeImmediately = false}) {
+    selectVoiceCalls += 1;
+    super.selectVoice(voice, initializeImmediately: initializeImmediately);
   }
 }
 
@@ -915,6 +935,217 @@ void main() {
         );
         expect(afterScrollView.controller, same(initialController));
         expect(initialController.offset, closeTo(scrollOffsetAfterEnsure, 0.5));
+      },
+    );
+
+    testWidgets(
+      'Audio tab deduplicates Kokoro Neural top dropdown, toggles Speaker Style visibility, preserves last Kokoro style, and ignores same-selection no-ops',
+      (tester) async {
+        tester.view.physicalSize = const Size(1200, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        const kokoroDefault = TtsVoiceModel(
+          id: 'kokoro-default',
+          name: 'Kokoro - Default (af)',
+          engineType: TtsEngineType.kokoro,
+          voiceStyle: 'Default',
+          isInstalled: true,
+        );
+        const kokoroBella = TtsVoiceModel(
+          id: 'kokoro-bella',
+          name: 'Kokoro - Bella (af_bella)',
+          engineType: TtsEngineType.kokoro,
+          voiceStyle: 'Bella',
+          isInstalled: true,
+        );
+        const piperLessac = TtsVoiceModel(
+          id: 'piper-en_US-lessac-medium',
+          name: 'Piper - Lessac',
+          engineType: TtsEngineType.piper,
+          isInstalled: true,
+        );
+        const piperAlba = TtsVoiceModel(
+          id: 'piper-en_GB-alba-medium',
+          name: 'Piper - Alba',
+          engineType: TtsEngineType.piper,
+          locale: 'en-GB',
+          isInstalled: true,
+        );
+
+        late _TrackingVoiceManagerNotifier trackingNotifier;
+        final container = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            voiceManagerProvider.overrideWith(() {
+              trackingNotifier = _TrackingVoiceManagerNotifier(
+                const VoiceManagerState(
+                  voices: [kokoroDefault, kokoroBella, piperLessac, piperAlba],
+                  activeVoice: kokoroDefault,
+                ),
+              );
+              return trackingNotifier;
+            }),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          createTestApp(container: container, initialTab: SettingsTab.audio),
+        );
+        await tester.pumpAndSettle();
+
+        // Top dropdown shows 'Kokoro Neural' cleanly with NO parenthesized speaker name
+        expect(find.text('Kokoro Neural'), findsOneWidget);
+        expect(find.textContaining('Kokoro Neural ('), findsNothing);
+
+        // Secondary dropdown ('Speaker Style:') is visible and strips 'Kokoro - ' prefix
+        expect(find.text('Speaker Style:'), findsOneWidget);
+        expect(find.text('Default (af)'), findsOneWidget);
+        expect(find.text('Kokoro - Default (af)'), findsNothing);
+
+        // Re-selecting already-active 'Kokoro Neural' in top dropdown is a no-op
+        final dropdowns = find.byType(DropdownButton<String>);
+        expect(dropdowns, findsNWidgets(2));
+        await tester.tap(dropdowns.at(0));
+        await tester.pumpAndSettle();
+        // Menu has exactly ONE 'Kokoro Neural' option (plus selected button text = 2 widgets total)
+        expect(find.text('Kokoro Neural'), findsNWidgets(2));
+        expect(find.text('Piper - Lessac (en-US)'), findsWidgets);
+        expect(find.text('Piper - Alba (en-GB)'), findsWidgets);
+        await tester.tap(find.text('Kokoro Neural').last);
+        await tester.pumpAndSettle();
+        expect(trackingNotifier.selectVoiceCalls, 0);
+
+        // Re-selecting already-active 'Default (af)' in Speaker Style dropdown is a no-op
+        await tester.tap(find.byType(DropdownButton<String>).at(1));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Default (af)').last);
+        await tester.pumpAndSettle();
+        expect(trackingNotifier.selectVoiceCalls, 0);
+
+        // Pick 'Bella (af_bella)' in Speaker Style dropdown
+        await tester.tap(find.byType(DropdownButton<String>).at(1));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Bella (af_bella)').last);
+        await tester.pumpAndSettle();
+
+        expect(trackingNotifier.selectVoiceCalls, 1);
+        expect(container.read(voiceManagerProvider).activeVoice?.id, 'kokoro-bella');
+        expect(container.read(ttsStateProvider).activeVoice?.id, 'kokoro-bella');
+        // Top dropdown still displays clean 'Kokoro Neural' without speaker duplication
+        expect(find.text('Kokoro Neural'), findsOneWidget);
+        expect(find.textContaining('Kokoro Neural ('), findsNothing);
+        expect(find.text('Bella (af_bella)'), findsOneWidget);
+
+        // Switch top dropdown to 'Piper - Lessac (en-US)' -> hides Speaker Style row
+        await tester.tap(find.byType(DropdownButton<String>).at(0));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Piper - Lessac (en-US)').last);
+        await tester.pumpAndSettle();
+
+        expect(trackingNotifier.selectVoiceCalls, 2);
+        expect(
+          container.read(voiceManagerProvider).activeVoice?.id,
+          'piper-en_US-lessac-medium',
+        );
+        expect(
+          container.read(ttsStateProvider).activeVoice?.id,
+          'piper-en_US-lessac-medium',
+        );
+        expect(find.text('Speaker Style:'), findsNothing);
+        expect(find.byType(DropdownButton<String>), findsOneWidget);
+
+        // Re-selecting already-active 'Piper - Lessac (en-US)' is a no-op
+        await tester.tap(find.byType(DropdownButton<String>).first);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Piper - Lessac (en-US)').last);
+        await tester.pumpAndSettle();
+        expect(trackingNotifier.selectVoiceCalls, 2);
+
+        // Switching back to 'Kokoro Neural' restores last-used 'kokoro-bella' style
+        await tester.tap(find.byType(DropdownButton<String>).first);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Kokoro Neural').last);
+        await tester.pumpAndSettle();
+
+        expect(trackingNotifier.selectVoiceCalls, 3);
+        expect(container.read(voiceManagerProvider).activeVoice?.id, 'kokoro-bella');
+        expect(find.text('Speaker Style:'), findsOneWidget);
+        expect(find.text('Bella (af_bella)'), findsOneWidget);
+
+        // Manage/download models icon button next to top dropdown remains intact
+        expect(find.byTooltip('Open Voice Manager'), findsOneWidget);
+        await tester.tap(find.byTooltip('Open Voice Manager'));
+        await tester.pumpAndSettle();
+        expect(find.byType(VoiceManagerScreen), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Audio tab defaults to af (kokoro-default) when switching from Piper to Kokoro Neural with no prior Kokoro speaker selected',
+      (tester) async {
+        tester.view.physicalSize = const Size(1200, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        const kokoroBella = TtsVoiceModel(
+          id: 'kokoro-bella',
+          name: 'Kokoro - Bella (af_bella)',
+          engineType: TtsEngineType.kokoro,
+          voiceStyle: 'Bella',
+          isInstalled: true,
+        );
+        const kokoroDefault = TtsVoiceModel(
+          id: 'kokoro-default',
+          name: 'Kokoro - Default (af)',
+          engineType: TtsEngineType.kokoro,
+          voiceStyle: 'Default',
+          isInstalled: true,
+        );
+        const piperLessac = TtsVoiceModel(
+          id: 'piper-en_US-lessac-medium',
+          name: 'Piper - Lessac',
+          engineType: TtsEngineType.piper,
+          isInstalled: true,
+        );
+
+        final container = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            voiceManagerProvider.overrideWith(
+              () => _TrackingVoiceManagerNotifier(
+                const VoiceManagerState(
+                  // Put kokoroBella before kokoroDefault to ensure fallback picks af explicitly
+                  voices: [kokoroBella, kokoroDefault, piperLessac],
+                  activeVoice: piperLessac,
+                ),
+              ),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          createTestApp(container: container, initialTab: SettingsTab.audio),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Speaker Style:'), findsNothing);
+        expect(find.text('Piper - Lessac (en-US)'), findsOneWidget);
+
+        await tester.tap(find.byType(DropdownButton<String>).first);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Kokoro Neural').last);
+        await tester.pumpAndSettle();
+
+        expect(
+          container.read(voiceManagerProvider).activeVoice?.id,
+          'kokoro-default',
+        );
+        expect(find.text('Kokoro Neural'), findsOneWidget);
+        expect(find.text('Speaker Style:'), findsOneWidget);
+        expect(find.text('Default (af)'), findsOneWidget);
       },
     );
   });

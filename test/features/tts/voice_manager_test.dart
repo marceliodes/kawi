@@ -1,9 +1,12 @@
 import 'dart:async';
 
+import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kawi/core/database/app_database.dart';
+import 'package:kawi/core/database/database_provider.dart';
 import 'package:kawi/core/theme/reader_theme.dart';
 import 'package:kawi/core/theme/reader_theme_preset.dart';
 import 'package:kawi/core/theme/reader_theme_tokens.dart';
@@ -448,6 +451,99 @@ void main() {
         expect(finalState.downloadingModelId, isNull);
         expect(finalState.downloadProgress, 0.0);
         expect(finalState.errorMessage, isNull);
+      },
+    );
+
+    test(
+      'selectKokoroEngine preserves last-used Kokoro speaker across Piper switches and database reloads, defaulting to kokoro-default',
+      () async {
+        final db = AppDatabase(NativeDatabase.memory());
+        addTearDown(db.close);
+
+        const kokoroBella = TtsVoiceModel(
+          id: 'kokoro-bella',
+          name: 'Kokoro - Bella (af_bella)',
+          engineType: TtsEngineType.kokoro,
+          voiceStyle: 'Bella',
+          isInstalled: true,
+          sizeBytes: 86 * 1024 * 1024,
+        );
+        const kokoroDefault = TtsVoiceModel(
+          id: 'kokoro-default',
+          name: 'Kokoro - Default (af)',
+          engineType: TtsEngineType.kokoro,
+          voiceStyle: 'Default',
+          isInstalled: true,
+          sizeBytes: 86 * 1024 * 1024,
+        );
+        const piperLessac = TtsVoiceModel(
+          id: 'piper-en_US-lessac-medium',
+          name: 'Piper - Lessac',
+          engineType: TtsEngineType.piper,
+          isInstalled: true,
+          isDefault: true,
+          sizeBytes: 36 * 1024 * 1024,
+        );
+
+        final fakeService = FakeVoiceManagerService(
+          initialVoices: [kokoroBella, kokoroDefault, piperLessac],
+        );
+
+        final container1 = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            voiceManagerServiceProvider.overrideWithValue(fakeService),
+          ],
+        );
+        addTearDown(container1.dispose);
+
+        await container1.read(voiceManagerProvider.notifier).refresh();
+        // Starts on default Piper voice with no prior Kokoro speaker selected
+        expect(
+          container1.read(voiceManagerProvider).activeVoice?.id,
+          'piper-en_US-lessac-medium',
+        );
+
+        // Switching to Kokoro engine defaults to 'kokoro-default' (af)
+        container1.read(voiceManagerProvider.notifier).selectKokoroEngine();
+        expect(
+          container1.read(voiceManagerProvider).activeVoice?.id,
+          'kokoro-default',
+        );
+
+        // User picks 'kokoro-bella', then switches back to Piper
+        container1.read(voiceManagerProvider.notifier).selectVoice(kokoroBella);
+        container1.read(voiceManagerProvider.notifier).selectVoice(piperLessac);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        expect(await db.getSetting('active_voice_id'), 'piper-en_US-lessac-medium');
+        expect(await db.getSetting('last_kokoro_voice_id'), 'kokoro-bella');
+
+        // Fresh container reload from DB remembers 'piper-en_US-lessac-medium' as active
+        // AND restores 'kokoro-bella' when selectKokoroEngine() is invoked
+        final container2 = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            voiceManagerServiceProvider.overrideWithValue(fakeService),
+          ],
+        );
+        addTearDown(container2.dispose);
+
+        await container2.read(voiceManagerProvider.notifier).refresh();
+        expect(
+          container2.read(voiceManagerProvider).activeVoice?.id,
+          'piper-en_US-lessac-medium',
+        );
+        expect(
+          container2.read(voiceManagerProvider).lastKokoroVoiceId,
+          'kokoro-bella',
+        );
+
+        container2.read(voiceManagerProvider.notifier).selectKokoroEngine();
+        expect(
+          container2.read(voiceManagerProvider).activeVoice?.id,
+          'kokoro-bella',
+        );
       },
     );
   });
