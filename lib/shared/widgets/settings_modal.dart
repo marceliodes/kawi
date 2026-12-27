@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -32,12 +35,17 @@ class SettingsModal extends ConsumerStatefulWidget {
     this.onToggleTts,
     this.showTextAlignment = true,
     this.activeFilePath,
+    this.showAndroidAccelerationControlsOverride,
   });
 
   final SettingsTab initialTab;
   final VoidCallback? onToggleTts;
   final bool showTextAlignment;
   final String? activeFilePath;
+
+  /// Optional test override controlling visibility of Android-only TTS
+  /// acceleration controls in headless widget tests.
+  final bool? showAndroidAccelerationControlsOverride;
 
   /// Shows the unified settings modal dialog.
   static Future<void> show(
@@ -719,6 +727,12 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
     final voiceNotifier = ref.read(voiceManagerProvider.notifier);
     final ttsState = ref.watch(ttsStateProvider);
     final ttsNotifier = ref.read(ttsStateProvider.notifier);
+    final showAndroidAcceleration =
+        widget.showAndroidAccelerationControlsOverride ??
+        (!kIsWeb && Platform.isAndroid);
+    final telemetry = showAndroidAcceleration
+        ? ref.watch(ttsTelemetryProvider)
+        : null;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -906,6 +920,15 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
               ],
             ),
           ],
+        ],
+        if (showAndroidAcceleration && telemetry != null) ...[
+          const SizedBox(height: Spacing.lg),
+          _buildAndroidAccelerationSection(
+            theme: theme,
+            settings: settings,
+            settingsNotifier: settingsNotifier,
+            telemetry: telemetry,
+          ),
         ],
         const SizedBox(height: Spacing.lg),
 
@@ -1131,6 +1154,121 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
             ),
           ),
         ),
+      ],
+    );
+  }
+
+  Widget _buildAndroidAccelerationSection({
+    required ReaderThemeData theme,
+    required ReaderSettings settings,
+    required ReaderSettingsNotifier settingsNotifier,
+    required TtsTelemetrySnapshot telemetry,
+  }) {
+    final modeDescription = switch (settings.ttsAccelerationMode) {
+      TtsAccelerationMode.auto =>
+        'Auto (Recommended): Uses verified CPU defaults for both Kokoro and Piper.',
+      TtsAccelerationMode.cpuOnly =>
+        'CPU Only: Forces standard CPU execution and skips hardware accelerators.',
+      TtsAccelerationMode.experimental =>
+        'Experimental Acceleration: Tries XNNPACK SIMD for Piper (keeps Kokoro on CPU) with automatic fallback.',
+    };
+
+    final effectiveRtf = telemetry.medianRtf > 0
+        ? telemetry.medianRtf
+        : telemetry.rtf;
+    final statusParts = <String>[
+      'Active: ${telemetry.activeProvider}',
+      if (telemetry.sessionInitMs > 0) 'Init ${telemetry.sessionInitMs}ms',
+      if (effectiveRtf > 0) 'Median RTF ${effectiveRtf.toStringAsFixed(2)}x',
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildSectionHeader(theme, 'HARDWARE ACCELERATION (ANDROID)'),
+        const SizedBox(height: Spacing.xs),
+        SizedBox(
+          width: double.infinity,
+          child: SegmentedButton<TtsAccelerationMode>(
+            showSelectedIcon: false,
+            segments: [
+              ButtonSegment<TtsAccelerationMode>(
+                value: TtsAccelerationMode.auto,
+                label: _buildSegmentLabel(TtsAccelerationMode.auto.shortLabel),
+              ),
+              ButtonSegment<TtsAccelerationMode>(
+                value: TtsAccelerationMode.cpuOnly,
+                label: _buildSegmentLabel(
+                  TtsAccelerationMode.cpuOnly.shortLabel,
+                ),
+              ),
+              ButtonSegment<TtsAccelerationMode>(
+                value: TtsAccelerationMode.experimental,
+                label: _buildSegmentLabel(
+                  TtsAccelerationMode.experimental.shortLabel,
+                ),
+              ),
+            ],
+            selected: {settings.ttsAccelerationMode},
+            onSelectionChanged: (sel) {
+              if (sel.isNotEmpty) {
+                settingsNotifier.setTtsAccelerationMode(sel.first);
+              }
+            },
+            style: _segmentedButtonStyle(theme),
+          ),
+        ),
+        const SizedBox(height: Spacing.xs),
+        Text(
+          modeDescription,
+          style: AppTypography.micro.copyWith(
+            color: theme.textMuted,
+            fontSize: 11,
+          ),
+        ),
+        const SizedBox(height: Spacing.xxs),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                statusParts.join(' · '),
+                style: AppTypography.micro.copyWith(
+                  color: theme.textMuted,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+            if (telemetry.hasBlacklistedEp)
+              TextButton.icon(
+                onPressed: () =>
+                    ref.read(ttsTelemetryProvider.notifier).resetBlacklist(),
+                icon: const PhosphorIcon(
+                  PhosphorIconsLight.arrowCounterClockwise,
+                  size: 14,
+                ),
+                label: const Text('Reset fallback'),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: Spacing.xs),
+                  textStyle: AppTypography.micro.copyWith(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+          ],
+        ),
+        if (telemetry.fallbackReason != null) ...[
+          const SizedBox(height: 2),
+          Text(
+            'Fallback: ${telemetry.fallbackReason}',
+            style: AppTypography.micro.copyWith(
+              color: theme.textMuted,
+              fontSize: 11,
+            ),
+          ),
+        ],
       ],
     );
   }

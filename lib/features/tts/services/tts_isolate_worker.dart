@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../../../core/utils/logger.dart';
 import '../models/tts_models.dart';
 import 'onnx_thread_profiler.dart';
+import 'tts_acceleration_guard.dart';
 import 'tts_engine_bridge.dart';
 import 'tts_text_normalizer.dart';
 
@@ -21,12 +22,14 @@ class TtsIsolateWorker {
     int? lookaheadDepth,
     Duration? idleUnloadTimeout,
     int? memoryPressureCooldownUtterances,
+    TtsAccelerationGuard? accelerationGuard,
   ]) : _hasInjectedBridge = _engineBridge != null,
        _lookaheadDepth = lookaheadDepth ?? computeLookaheadDepth(),
        _idleUnloadTimeout = idleUnloadTimeout ?? defaultIdleUnloadTimeout,
        _memoryPressureCooldownUtterances =
            memoryPressureCooldownUtterances ??
-           defaultMemoryPressureCooldownUtterances;
+           defaultMemoryPressureCooldownUtterances,
+       _accelerationGuard = accelerationGuard ?? TtsAccelerationGuard();
 
   static const Duration defaultIdleUnloadTimeout = Duration(minutes: 3);
   static const int defaultMemoryPressureCooldownUtterances = 3;
@@ -59,6 +62,11 @@ class TtsIsolateWorker {
   int _memoryPressureCooldownRemaining = 0;
   final Set<int> _dispatchedIndices = {};
   final TtsTelemetryTracker _telemetry = TtsTelemetryTracker();
+  final TtsAccelerationGuard _accelerationGuard;
+  TtsAccelerationMode _accelerationMode = TtsAccelerationMode.auto;
+  RecoveredInflightEpCrash? _recoveredCrash;
+  bool _hasRecoveredCrashCheck = false;
+  TtsTelemetrySnapshot _lastTelemetry = const TtsTelemetrySnapshot();
   Timer? _idleUnloadTimer;
   Future<void>? _unloadingBridgeFuture;
 
@@ -72,13 +80,14 @@ class TtsIsolateWorker {
   }
 
   /// Entry point factory for testing with a custom [TtsEngineBridge],
-  /// optional [lookaheadDepth], [idleUnloadTimeout], and
-  /// [memoryPressureCooldownUtterances].
+  /// optional [lookaheadDepth], [idleUnloadTimeout],
+  /// [memoryPressureCooldownUtterances], and [accelerationGuard].
   static void Function(SendPort) entryPointWithBridge(
     TtsEngineBridge Function() createBridge, {
     int? lookaheadDepth,
     Duration? idleUnloadTimeout,
     int? memoryPressureCooldownUtterances,
+    TtsAccelerationGuard? Function()? createGuard,
   }) {
     return (SendPort mainSendPort) {
       final worker = TtsIsolateWorker(
@@ -87,10 +96,15 @@ class TtsIsolateWorker {
         lookaheadDepth,
         idleUnloadTimeout,
         memoryPressureCooldownUtterances,
+        createGuard?.call(),
       );
       worker._init();
     };
   }
+
+  /// Dispatches [command] directly without spawning a secondary isolate.
+  @visibleForTesting
+  void handleCommandForTesting(TtsCommand command) => _handleCommand(command);
 
   void _init() {
     AppLogger.setIsolateForwarder((level, message, error, stackTrace, tag) {
@@ -149,8 +163,14 @@ class TtsIsolateWorker {
 
   void _handleCommand(TtsCommand command) {
     switch (command) {
-      case InitIsolateCommand(:final rootIsolateToken):
+      case InitIsolateCommand(
+        :final rootIsolateToken,
+        :final accelerationMode,
+      ):
         _rootIsolateToken = rootIsolateToken;
+        if (accelerationMode != null) {
+          _accelerationMode = accelerationMode;
+        }
         if (rootIsolateToken != null) {
           try {
             BackgroundIsolateBinaryMessenger.ensureInitialized(
@@ -158,19 +178,34 @@ class TtsIsolateWorker {
             );
           } catch (_) {}
         }
+        if (!_hasInjectedBridge && _accelerationGuard.isPersistenceEnabled) {
+          unawaited(_ensureCrashRecoveryChecked());
+        }
 
       case ConfigureVoiceCommand(
         :final voice,
         :final rootIsolateToken,
         :final initializeImmediately,
         :final generation,
+        :final accelerationMode,
       ):
         _cancelIdleUnloadTimer();
         if (rootIsolateToken != null) {
           _rootIsolateToken = rootIsolateToken;
         }
+        if (accelerationMode != null) {
+          _accelerationMode = accelerationMode;
+        }
         _invalidateLookahead(generation);
         _configureVoice(voice, initializeImmediately: initializeImmediately);
+
+      case ConfigureAccelerationCommand(:final mode, :final generation):
+        _cancelIdleUnloadTimer();
+        _invalidateLookahead(generation);
+        unawaited(_configureAccelerationMode(mode));
+
+      case ResetEpBlacklistCommand():
+        unawaited(_resetEpBlacklist());
 
       case LoadTextCommand(
         :final text,
@@ -396,12 +431,150 @@ class TtsIsolateWorker {
     }
   }
 
+  Future<void> _ensureCrashRecoveryChecked() async {
+    if (_hasRecoveredCrashCheck) return;
+    _hasRecoveredCrashCheck = true;
+    final recovered = await _accelerationGuard.recoverCrashedInflightEp();
+    if (recovered != null) {
+      _recoveredCrash = recovered;
+      AppLogger.w(
+        '[TTS Worker] Recovered from native EP crash on ${recovered.engine.name}/${recovered.epName} during ${recovered.stage}; blacklisted and falling back to CPU.',
+      );
+    }
+  }
+
+  Future<void> _configureAccelerationMode(TtsAccelerationMode mode) async {
+    if (_accelerationMode == mode) return;
+    _accelerationMode = mode;
+    _telemetry.reset();
+    _emitBackendTelemetrySnapshot();
+
+    final configuredVoice = _configuredVoice;
+    if (_hasInjectedBridge || _engineBridge == null || configuredVoice == null) {
+      return;
+    }
+
+    final wasPlaying = _state.isPlaying;
+    final configGen = _playbackGeneration;
+    await _unloadEngineSession(
+      expectedStates: {
+        TtsPlaybackState.playing,
+        TtsPlaybackState.paused,
+        TtsPlaybackState.stopped,
+        TtsPlaybackState.completed,
+      },
+      reason: 'acceleration mode change (${mode.name})',
+    );
+    if (wasPlaying && _playbackGeneration == configGen) {
+      await _initializeEngineBridge(configuredVoice);
+      if (_state.isPlaying && _playbackGeneration == configGen) {
+        await _play();
+      }
+    }
+  }
+
+  Future<void> _resetEpBlacklist() async {
+    await _accelerationGuard.clearBlacklist();
+    _recoveredCrash = null;
+    _telemetry.reset();
+    _emitBackendTelemetrySnapshot(clearFallbackReason: true);
+
+    final configuredVoice = _configuredVoice;
+    if (_hasInjectedBridge ||
+        _engineBridge == null ||
+        configuredVoice == null ||
+        _state.isPlaying) {
+      return;
+    }
+    await _unloadEngineSession(
+      expectedStates: const {
+        TtsPlaybackState.paused,
+        TtsPlaybackState.stopped,
+        TtsPlaybackState.completed,
+      },
+      reason: 'blacklist reset',
+    );
+  }
+
+  ({
+    String activeProvider,
+    int sessionInitMs,
+    int intraOpThreads,
+    int interOpThreads,
+    String? fallbackReason,
+    bool hasBlacklistedEp,
+  })
+  _readBridgeTelemetryMetadata() {
+    final bridge = _engineBridge;
+    final recoveredNote = _recoveredCrash != null
+        ? 'Recovered native crash on ${_recoveredCrash!.epName}; using CPU'
+        : null;
+    if (bridge is KokoroEngineBridge) {
+      return (
+        activeProvider: bridge.activeProvider,
+        sessionInitMs: bridge.sessionInitMs,
+        intraOpThreads: bridge.intraOpThreads,
+        interOpThreads: bridge.interOpThreads,
+        fallbackReason: bridge.fallbackReason ?? recoveredNote,
+        hasBlacklistedEp:
+            bridge.hasBlacklistedEp ||
+            _accelerationGuard.hasAnyBlacklistedEntriesSync(),
+      );
+    }
+    if (bridge is PiperEngineBridge) {
+      return (
+        activeProvider: bridge.activeProvider,
+        sessionInitMs: bridge.sessionInitMs,
+        intraOpThreads: bridge.intraOpThreads,
+        interOpThreads: bridge.interOpThreads,
+        fallbackReason: bridge.fallbackReason ?? recoveredNote,
+        hasBlacklistedEp:
+            bridge.hasBlacklistedEp ||
+            _accelerationGuard.hasAnyBlacklistedEntriesSync(),
+      );
+    }
+    return (
+      activeProvider: 'CPU',
+      sessionInitMs: 0,
+      intraOpThreads: 0,
+      interOpThreads: 0,
+      fallbackReason: recoveredNote,
+      hasBlacklistedEp: _accelerationGuard.hasAnyBlacklistedEntriesSync(),
+    );
+  }
+
+  void _emitBackendTelemetrySnapshot({bool clearFallbackReason = false}) {
+    final meta = _readBridgeTelemetryMetadata();
+    final snapshot = _lastTelemetry.copyWith(
+      ttfaMs: 0,
+      lastSynthesisMs: 0,
+      lastAudioDurationMs: 0,
+      rtf: 0.0,
+      medianRtf: 0.0,
+      engineType: _activeEngineType ?? _configuredVoice?.engineType,
+      requestedMode: _accelerationMode,
+      activeProvider: meta.activeProvider,
+      sessionInitMs: meta.sessionInitMs,
+      intraOpThreads: meta.intraOpThreads,
+      interOpThreads: meta.interOpThreads,
+      fallbackReason: clearFallbackReason ? null : meta.fallbackReason,
+      clearFallbackReason: clearFallbackReason || meta.fallbackReason == null,
+      hasBlacklistedEp: meta.hasBlacklistedEp,
+    );
+    _lastTelemetry = snapshot;
+    _toMainPort.send(
+      TtsTelemetryEvent(snapshot, generation: _playbackGeneration),
+    );
+  }
+
   Future<void> _doInitializeEngineBridge(TtsVoiceModel voice) async {
     _activeVoiceId = voice.id;
     _activeEngineType = voice.engineType;
     _lastInitError = null;
+    _telemetry.reset();
 
     try {
+      await _ensureCrashRecoveryChecked();
       if (!_hasInjectedBridge) {
         if (_engineBridge != null) {
           await _engineBridge!.stop();
@@ -414,7 +587,11 @@ class TtsIsolateWorker {
           await _engineBridge!.dispose();
           _engineBridge = null;
         }
-        _engineBridge ??= createEngineBridge(voice.engineType);
+        _engineBridge ??= createEngineBridge(
+          voice.engineType,
+          accelerationGuard: _accelerationGuard,
+          accelerationMode: _accelerationMode,
+        );
       }
       AppLogger.d(
         '>>> [TTS ISOLATE] Created engine bridge: ${_engineBridge.runtimeType} <<<',
@@ -423,8 +600,10 @@ class TtsIsolateWorker {
         voice: voice,
         rootIsolateToken: _rootIsolateToken,
       );
-      AppLogger.d(
-        '>>> [TTS ISOLATE] Engine bridge initialized successfully <<<',
+      _emitBackendTelemetrySnapshot();
+      final meta = _readBridgeTelemetryMetadata();
+      AppLogger.i(
+        '>>> [TTS ISOLATE] Session ready: engine=${voice.engineType.name}, ep=${meta.activeProvider}, mode=${_accelerationMode.name}, initMs=${meta.sessionInitMs}, intra=${meta.intraOpThreads}, inter=${meta.interOpThreads}${meta.fallbackReason != null ? ', fallback=${meta.fallbackReason}' : ''} <<<',
       );
     } catch (e, st) {
       _activeVoiceId = null;
@@ -558,7 +737,7 @@ class TtsIsolateWorker {
     if (_engineBridge != null) {
       final targetIndex = _currentIndex;
       _synthesizingIndex = targetIndex;
-      final synthWatch = kReleaseMode ? null : (Stopwatch()..start());
+      final synthWatch = Stopwatch()..start();
       var didCallOnDone = false;
       final bridge = _engineBridge!;
       await _startTrackedSynthesis(() async {
@@ -584,9 +763,9 @@ class TtsIsolateWorker {
                 _synthesizingIndex = null;
               }
               _dispatchedIndices.add(targetIndex);
-              synthWatch?.stop();
+              synthWatch.stop();
               _emitTelemetry(
-                synthesisMs: synthWatch?.elapsedMilliseconds ?? 0,
+                synthesisMs: synthWatch.elapsedMilliseconds,
                 audioDurationMs: durationMs,
                 isFirstAudio: true,
               );
@@ -671,7 +850,7 @@ class TtsIsolateWorker {
     final activeGen = _playbackGeneration;
     final activeLookaheadGen = _lookaheadGeneration;
     final nextSentence = _sentences[nextIndex];
-    final synthWatch = kReleaseMode ? null : (Stopwatch()..start());
+    final synthWatch = Stopwatch()..start();
     final bridge = _engineBridge!;
 
     AppLogger.d(
@@ -707,9 +886,9 @@ class TtsIsolateWorker {
                 _synthesizingIndex = null;
               }
               _dispatchedIndices.add(nextIndex);
-              synthWatch?.stop();
+              synthWatch.stop();
               _emitTelemetry(
-                synthesisMs: synthWatch?.elapsedMilliseconds ?? 0,
+                synthesisMs: synthWatch.elapsedMilliseconds,
                 audioDurationMs: durationMs,
                 isFirstAudio: false,
               );
@@ -783,7 +962,6 @@ class TtsIsolateWorker {
     required int audioDurationMs,
     required bool isFirstAudio,
   }) {
-    if (kReleaseMode) return;
     final ttfaMs = isFirstAudio
         ? _telemetry.stopTtfaTimer()
         : _telemetry.lastTtfaMs;
@@ -791,18 +969,31 @@ class TtsIsolateWorker {
       synthesisMs: synthesisMs,
       audioDurationMs: audioDurationMs,
     );
+    _telemetry.recordRtf(rtf);
+    final meta = _readBridgeTelemetryMetadata();
+    final snapshot = TtsTelemetrySnapshot(
+      ttfaMs: ttfaMs,
+      lastSynthesisMs: synthesisMs,
+      lastAudioDurationMs: audioDurationMs,
+      rtf: rtf,
+      medianRtf: _telemetry.medianRtf,
+      underrunCount: _telemetry.underrunCount,
+      ringBufferDepth: (_dispatchedIndices
+          .where((i) => i > _currentIndex)
+          .length),
+      engineType: _activeEngineType ?? _configuredVoice?.engineType,
+      requestedMode: _accelerationMode,
+      activeProvider: meta.activeProvider,
+      sessionInitMs: meta.sessionInitMs,
+      intraOpThreads: meta.intraOpThreads,
+      interOpThreads: meta.interOpThreads,
+      fallbackReason: meta.fallbackReason,
+      hasBlacklistedEp: meta.hasBlacklistedEp,
+    );
+    _lastTelemetry = snapshot;
     _toMainPort.send(
       TtsTelemetryEvent(
-        TtsTelemetrySnapshot(
-          ttfaMs: ttfaMs,
-          lastSynthesisMs: synthesisMs,
-          lastAudioDurationMs: audioDurationMs,
-          rtf: rtf,
-          underrunCount: _telemetry.underrunCount,
-          ringBufferDepth: (_dispatchedIndices
-              .where((i) => i > _currentIndex)
-              .length),
-        ),
+        snapshot,
         generation: _playbackGeneration,
       ),
     );

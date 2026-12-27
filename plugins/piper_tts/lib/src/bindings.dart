@@ -52,6 +52,47 @@ class piper_tts {
       _piper_init_model_with_optionsPtr.asFunction<
           int Function(ffi.Pointer<ffi.Char>, int, int, int)>();
 
+  int piper_init_model_with_ep(
+    ffi.Pointer<ffi.Char> modelPath,
+    int intraOpThreads,
+    int interOpThreads,
+    int graphOptimizationLevel,
+    int executionProvider,
+    int epFlags,
+  ) {
+    return _piper_init_model_with_ep(
+      modelPath,
+      intraOpThreads,
+      interOpThreads,
+      graphOptimizationLevel,
+      executionProvider,
+      epFlags,
+    );
+  }
+
+  late final _piper_init_model_with_epPtr = _lookup<
+      ffi.NativeFunction<
+          ffi.Int Function(ffi.Pointer<ffi.Char>, ffi.Int, ffi.Int, ffi.Int,
+              ffi.Int, ffi.Uint32)>>('piper_init_model_with_ep');
+  late final _piper_init_model_with_ep = _piper_init_model_with_epPtr
+      .asFunction<int Function(ffi.Pointer<ffi.Char>, int, int, int, int, int)>();
+
+  int piper_get_last_rtf(
+    ffi.Pointer<ffi.Double> inferSeconds,
+    ffi.Pointer<ffi.Double> audioSeconds,
+    ffi.Pointer<ffi.Double> rtf,
+  ) {
+    return _piper_get_last_rtf(inferSeconds, audioSeconds, rtf);
+  }
+
+  late final _piper_get_last_rtfPtr = _lookup<
+      ffi.NativeFunction<
+          ffi.Int Function(ffi.Pointer<ffi.Double>, ffi.Pointer<ffi.Double>,
+              ffi.Pointer<ffi.Double>)>>('piper_get_last_rtf');
+  late final _piper_get_last_rtf = _piper_get_last_rtfPtr.asFunction<
+      int Function(ffi.Pointer<ffi.Double>, ffi.Pointer<ffi.Double>,
+          ffi.Pointer<ffi.Double>)>();
+
   void piper_clear_model() {
     _piper_clear_model();
   }

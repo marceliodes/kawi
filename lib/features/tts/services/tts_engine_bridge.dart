@@ -22,6 +22,8 @@ import '../../../core/utils/wav_encoder.dart';
 import '../models/tts_models.dart';
 import 'kokoro_model_storage.dart';
 import 'onnx_thread_profiler.dart';
+import 'tts_acceleration_guard.dart';
+import 'tts_audio_sanity.dart';
 import 'tts_text_normalizer.dart';
 
 /// Trailing zero-PCM silence appended to every synthesized sentence WAV so
@@ -73,12 +75,22 @@ abstract class TtsEngineBridge {
 }
 
 /// Factory function to create an engine bridge matching the given engine type.
-TtsEngineBridge createEngineBridge(TtsEngineType engineType) {
+TtsEngineBridge createEngineBridge(
+  TtsEngineType engineType, {
+  TtsAccelerationGuard? accelerationGuard,
+  TtsAccelerationMode accelerationMode = TtsAccelerationMode.auto,
+}) {
   switch (engineType) {
     case TtsEngineType.kokoro:
-      return KokoroEngineBridge();
+      return KokoroEngineBridge(
+        accelerationGuard: accelerationGuard,
+        accelerationMode: accelerationMode,
+      );
     case TtsEngineType.piper:
-      return PiperEngineBridge();
+      return PiperEngineBridge(
+        accelerationGuard: accelerationGuard,
+        accelerationMode: accelerationMode,
+      );
     case TtsEngineType.mock:
       return MockTtsEngineBridge();
   }
@@ -118,6 +130,13 @@ class KokoroEngineBridge implements TtsEngineBridge {
     this.maxTokensPerChunkOverride,
     this.enablePiperFallback = true,
     this.onRawSamples,
+    this.accelerationGuard,
+    this.accelerationMode = TtsAccelerationMode.auto,
+    this.enableHardwareGuard = true,
+    this.graphOptimizationLevelOverride,
+    this.executionModeOverride,
+    this.sessionFactoryOverride,
+    this.phonemizerOverride,
   });
 
   /// Safe per-inference phoneme token ceiling keeping Android single-utterance
@@ -140,6 +159,18 @@ class KokoroEngineBridge implements TtsEngineBridge {
   final int? maxTokensPerChunkOverride;
   final bool enablePiperFallback;
   final void Function(Float32List samples)? onRawSamples;
+  final TtsAccelerationGuard? accelerationGuard;
+  final TtsAccelerationMode accelerationMode;
+  final bool enableHardwareGuard;
+  final OrtGraphOptimizationLevel? graphOptimizationLevelOverride;
+  final OrtExecutionMode? executionModeOverride;
+
+  @visibleForTesting
+  final Future<OrtSession> Function(String modelPath, OrtSessionOptions options)?
+  sessionFactoryOverride;
+
+  @visibleForTesting
+  final String Function(String text)? phonemizerOverride;
 
   int get _effectiveMaxTokens =>
       (maxTokensPerChunkOverride ?? defaultMaxTokensPerChunk).clamp(
@@ -161,6 +192,10 @@ class KokoroEngineBridge implements TtsEngineBridge {
   final TextCleaner _textCleaner = TextCleaner();
   final TextPreprocessor _textPreprocessor = TextPreprocessor();
   final Map<String, Float32List> _voiceCache = {};
+  TtsAccelerationGuard? _defaultGuard;
+
+  TtsAccelerationGuard get _effectiveGuard =>
+      accelerationGuard ?? (_defaultGuard ??= TtsAccelerationGuard());
 
   OrtSession? _session;
   bool _initialized = false;
@@ -174,9 +209,44 @@ class KokoroEngineBridge implements TtsEngineBridge {
   String? _resolvedModelPath;
   RootIsolateToken? _rootIsolateToken;
   PiperEngineBridge? _fallbackPiperBridge;
+  ResolvedEngineEpPlan? _currentPlan;
+  String _activeProvider = 'CPU';
+  int _sessionInitMs = 0;
+  int _intraOpThreads = 0;
+  int _interOpThreads = 0;
+  String? _fallbackReason;
+  String? _kokoroToPiperFallbackReason;
+  bool _verifiedNonCpuRun = true;
 
   /// Number of sub-chunks synthesized during the most recent `speak()` call.
   int get lastChunkCount => _lastChunkCount;
+
+  /// Active ORT execution provider name (`CPU`, `XNNPACK`, `NNAPI`, etc.).
+  String get activeProvider =>
+      _fallbackPiperBridge?.activeProvider ?? _activeProvider;
+
+  /// Last ORT session creation wall time in milliseconds.
+  int get sessionInitMs =>
+      _fallbackPiperBridge?.sessionInitMs ?? _sessionInitMs;
+
+  /// Intra-op thread count configured for the active session.
+  int get intraOpThreads =>
+      _fallbackPiperBridge?.intraOpThreads ?? _intraOpThreads;
+
+  /// Inter-op thread count configured for the active session.
+  int get interOpThreads =>
+      _fallbackPiperBridge?.interOpThreads ?? _interOpThreads;
+
+  /// Reason an EP fallback occurred, or `null` when running the primary plan.
+  String? get fallbackReason => _fallbackPiperBridge != null
+      ? (_kokoroToPiperFallbackReason ?? _fallbackPiperBridge!.fallbackReason)
+      : _fallbackReason;
+
+  /// Whether Kokoro failed over to Piper for compatibility.
+  bool get isUsingPiperFallback => _fallbackPiperBridge != null;
+
+  /// Whether any EP is currently blacklisted for this ORT + OS combination.
+  bool get hasBlacklistedEp => _effectiveGuard.hasAnyBlacklistedEntriesSync();
 
   /// Executes [op] strictly sequentially with respect to other native session
   /// operations (`initialize`, `speak` inference, `dispose`). Chains the stored
@@ -221,7 +291,14 @@ class KokoroEngineBridge implements TtsEngineBridge {
     RootIsolateToken? rootIsolateToken, {
     Object? kokoroError,
   }) async {
-    _fallbackPiperBridge = PiperEngineBridge();
+    _kokoroToPiperFallbackReason = kokoroError != null
+        ? 'Kokoro CPU failed ($kokoroError); fell back to Piper'
+        : 'Kokoro unavailable; fell back to Piper';
+    _fallbackPiperBridge = PiperEngineBridge(
+      accelerationGuard: _effectiveGuard,
+      accelerationMode: accelerationMode,
+      enableHardwareGuard: enableHardwareGuard,
+    );
     try {
       await _fallbackPiperBridge!.initialize(
         voice: voice,
@@ -297,50 +374,289 @@ class KokoroEngineBridge implements TtsEngineBridge {
   OrtSessionOptions buildSessionOptionsForTesting({
     OnnxThreadConfig? threadConfig,
     bool? isAndroid,
+    List<OrtProvider>? resolvedProviders,
   }) {
     final effectiveIsAndroid = isAndroid ?? (!kIsWeb && Platform.isAndroid);
     final config =
         threadConfig ?? computeOnnxThreadConfig(isAndroid: effectiveIsAndroid);
+    final effectiveProviders = resolvedProviders ?? providersOverride;
+    final hasXnnpack =
+        effectiveProviders?.contains(OrtProvider.XNNPACK) ?? false;
+    final hasNnapi = effectiveProviders?.contains(OrtProvider.NNAPI) ?? false;
+
     final intraOpThreads =
-        intraOpThreadsOverride ?? config.intraOpNumThreads;
+        intraOpThreadsOverride ??
+        ((effectiveIsAndroid && (hasXnnpack || hasNnapi))
+            ? 1
+            : config.intraOpNumThreads);
     final interOpThreads =
-        interOpThreadsOverride ?? config.interOpNumThreads;
+        interOpThreadsOverride ??
+        ((effectiveIsAndroid && (hasXnnpack || hasNnapi))
+            ? 1
+            : config.interOpNumThreads);
     final effectiveEnableMemPattern =
         enableMemPatternOverride ?? (effectiveIsAndroid ? false : null);
+
+    var effectiveProviderOptions = providerOptionsOverride;
+    if (effectiveProviderOptions == null && (hasXnnpack || hasNnapi)) {
+      effectiveProviderOptions = <String, Map<String, String>>{
+        if (hasXnnpack)
+          'XNNPACK': <String, String>{
+            'intra_op_num_threads': '${config.intraOpNumThreads}',
+          },
+        if (hasNnapi)
+          'NNAPI': const <String, String>{
+            'use_fp16': '0',
+            'cpu_disabled': '1',
+          },
+      };
+    }
+
+    var effectiveSessionConfig = sessionConfigEntriesOverride;
+    if (effectiveSessionConfig == null && hasXnnpack && effectiveIsAndroid) {
+      effectiveSessionConfig = const <String, String>{
+        'session.intra_op.allow_spinning': '0',
+      };
+    }
+
+    final effectiveExecutionMode =
+        executionModeOverride ??
+        ((hasXnnpack && effectiveIsAndroid)
+            ? OrtExecutionMode.sequential
+            : null);
+
     return OrtSessionOptions(
       intraOpNumThreads: intraOpThreads,
       interOpNumThreads: interOpThreads,
-      providers: providersOverride,
-      providerOptions: providerOptionsOverride,
-      sessionConfigEntries: sessionConfigEntriesOverride,
+      providers: effectiveProviders,
+      providerOptions: effectiveProviderOptions,
+      sessionConfigEntries: effectiveSessionConfig,
       useArena: false,
       enableMemPattern: effectiveEnableMemPattern,
+      graphOptimizationLevel: graphOptimizationLevelOverride,
+      executionMode: effectiveExecutionMode,
     );
   }
 
-  Future<void> _ensureOrtSession() async {
+  Future<OrtSession> _createSessionWithOptions(
+    String modelPath,
+    OrtSessionOptions options,
+  ) {
+    final customFactory = sessionFactoryOverride;
+    if (customFactory != null) {
+      return customFactory(modelPath, options);
+    }
+    return OnnxRuntime().createSession(modelPath, options: options);
+  }
+
+  Future<void> _ensureOrtSession({ResolvedEngineEpPlan? forcedPlan}) async {
     if (_session != null) return;
 
-    final hasExplicitModel =
-        _resolvedModelPath != null && File(_resolvedModelPath!).existsSync();
-    if (!hasExplicitModel) {
-      await _modelManager.download();
+    if (sessionFactoryOverride == null) {
+      final hasExplicitModel =
+          _resolvedModelPath != null && File(_resolvedModelPath!).existsSync();
+      if (!hasExplicitModel) {
+        await _modelManager.download();
+      }
+      await _modelManager.ensureEspeakData();
+      final espeakDataPath = _resolveEspeakDataPath();
+      AppLogger.d(
+        '>>> [KOKORO BRIDGE] Initializing Phonemizer (dataPath: $espeakDataPath) <<<',
+      );
+      _phonemizer.initialize(dataPath: espeakDataPath);
     }
-    await _modelManager.ensureEspeakData();
-    final espeakDataPath = _resolveEspeakDataPath();
-    AppLogger.d(
-      '>>> [KOKORO BRIDGE] Initializing Phonemizer (dataPath: $espeakDataPath) <<<',
-    );
-    _phonemizer.initialize(dataPath: espeakDataPath);
 
-    final options = buildSessionOptionsForTesting();
+    final plan =
+        forcedPlan ??
+        await _effectiveGuard.resolveKokoroPlan(
+          mode: accelerationMode,
+          explicitProviders: providersOverride,
+          bypassBlacklist: !enableHardwareGuard,
+        );
 
     final modelPath = _resolvedModelPath ?? _modelManager.modelPath;
-    final ort = OnnxRuntime();
-    AppLogger.d(
-      '>>> [KOKORO BRIDGE] Creating OrtSession (intraOp: ${options.intraOpNumThreads}, interOp: ${options.interOpNumThreads}, providers: $providersOverride, providerOptions: $providerOptionsOverride, sessionConfigEntries: $sessionConfigEntriesOverride, enableMemPattern: ${options.enableMemPattern}, model: $modelPath) <<<',
+
+    Future<void> openPlan(ResolvedEngineEpPlan targetPlan) async {
+      final resolvedProviders = targetPlan.isNonCpu
+          ? targetPlan.ortProviders
+          : (providersOverride != null ? const [OrtProvider.CPU] : null);
+      final options = buildSessionOptionsForTesting(
+        resolvedProviders: resolvedProviders,
+      );
+      _intraOpThreads = options.intraOpNumThreads ?? 0;
+      _interOpThreads = options.interOpNumThreads ?? 0;
+
+      AppLogger.d(
+        '>>> [KOKORO BRIDGE] Creating OrtSession (ep: ${targetPlan.providerName}, intraOp: ${options.intraOpNumThreads}, interOp: ${options.interOpNumThreads}, providers: ${options.providers}, providerOptions: ${options.providerOptions}, sessionConfigEntries: ${options.sessionConfigEntries}, enableMemPattern: ${options.enableMemPattern}, model: $modelPath) <<<',
+      );
+
+      final initWatch = Stopwatch()..start();
+      final useSentinel = enableHardwareGuard && targetPlan.isNonCpu;
+      if (useSentinel) {
+        _effectiveGuard.writeInflightSentinelSync(
+          engine: TtsEngineType.kokoro,
+          epName: targetPlan.providerName,
+          stage: 'session_init',
+        );
+      }
+      try {
+        _session = await _createSessionWithOptions(modelPath, options);
+      } finally {
+        if (useSentinel) {
+          _effectiveGuard.clearInflightSentinelSync();
+        }
+      }
+      initWatch.stop();
+
+      _currentPlan = targetPlan;
+      _activeProvider = targetPlan.providerName;
+      _sessionInitMs = initWatch.elapsedMilliseconds;
+      _fallbackReason = targetPlan.fallbackReason;
+      _verifiedNonCpuRun = !targetPlan.isNonCpu;
+    }
+
+    try {
+      await openPlan(plan);
+    } catch (e, st) {
+      if (!plan.isNonCpu) {
+        rethrow;
+      }
+      AppLogger.w(
+        '[KokoroEngineBridge] Session init failed on ${plan.providerName} ($e); falling back to Kokoro CPU.',
+        e,
+        st,
+      );
+      if (_session != null) {
+        try {
+          await _session!.close();
+        } catch (_) {}
+        _session = null;
+      }
+      if (enableHardwareGuard) {
+        _effectiveGuard.recordFailureSync(
+          engine: TtsEngineType.kokoro,
+          epName: plan.providerName,
+          stage: 'session_init',
+          reason: '$e',
+        );
+      }
+      final cpuPlan = ResolvedEngineEpPlan(
+        requestedMode: accelerationMode,
+        providerName: 'CPU',
+        ortProviders: const [OrtProvider.CPU],
+        piperProvider: PiperExecutionProvider.cpu,
+        fallbackReason: '${plan.providerName} init failed ($e); fell back to CPU',
+        hasBlacklistedEp: _effectiveGuard.hasAnyBlacklistedEntriesSync(),
+      );
+      await openPlan(cpuPlan);
+    }
+  }
+
+  Future<Float32List> _fallbackKokoroToCpuAndResynthesize({
+    required String normalizedText,
+    required double rate,
+    required int runId,
+    required String failedEp,
+    required String stage,
+    required String reason,
+    bool Function()? isCancelled,
+  }) async {
+    if (_activeSpeakRunId != runId ||
+        !_isSpeaking ||
+        isCancelled?.call() == true) {
+      return Float32List(0);
+    }
+
+    AppLogger.w(
+      '[KokoroEngineBridge] $failedEp failed during $stage ($reason); blacklisting EP and retrying on Kokoro CPU.',
     );
-    _session = await ort.createSession(modelPath, options: options);
+
+    if (enableHardwareGuard) {
+      _effectiveGuard.recordFailureSync(
+        engine: TtsEngineType.kokoro,
+        epName: failedEp,
+        stage: stage,
+        reason: reason,
+      );
+    }
+
+    await _disposeSession();
+    final cpuPlan = ResolvedEngineEpPlan(
+      requestedMode: accelerationMode,
+      providerName: 'CPU',
+      ortProviders: const [OrtProvider.CPU],
+      piperProvider: PiperExecutionProvider.cpu,
+      fallbackReason: '$failedEp $stage failed ($reason); fell back to CPU',
+      hasBlacklistedEp: _effectiveGuard.hasAnyBlacklistedEntriesSync(),
+    );
+    await _ensureOrtSession(forcedPlan: cpuPlan);
+
+    return _synthesize(
+      normalizedText,
+      voiceStyle: _voiceStyle,
+      speed: rate,
+      runId: runId,
+      isCancelled: isCancelled,
+    );
+  }
+
+  Future<void> _fallbackToPiperFromSpeak({
+    required String text,
+    required double rate,
+    required double pitch,
+    required Object error,
+    required StackTrace stackTrace,
+    required UtteranceDoneCallback onDone,
+    bool Function()? isCancelled,
+    AudioBytesCallback? onAudioBytes,
+  }) async {
+    if (!enablePiperFallback) {
+      AppLogger.w(
+        '[KokoroEngineBridge] Synthesis failed ($error) with Piper fallback disabled.',
+        error,
+        stackTrace,
+      );
+      _isSpeaking = false;
+      Error.throwWithStackTrace(error, stackTrace);
+    }
+    AppLogger.w(
+      '[KokoroEngineBridge] Kokoro CPU synthesis failed ($error). Falling back to Piper.',
+      error,
+      stackTrace,
+    );
+    isKokoroSupported = false;
+    _kokoroToPiperFallbackReason =
+        'Kokoro CPU failed ($error); fell back to Piper';
+    await _disposeSession();
+    _fallbackPiperBridge = PiperEngineBridge(
+      accelerationGuard: _effectiveGuard,
+      accelerationMode: accelerationMode,
+      enableHardwareGuard: enableHardwareGuard,
+    );
+    try {
+      await _fallbackPiperBridge!.initialize(
+        voice: const TtsVoiceModel(
+          id: 'piper-fallback',
+          name: 'Piper Fallback',
+          engineType: TtsEngineType.piper,
+        ),
+        rootIsolateToken: _rootIsolateToken,
+      );
+      await _fallbackPiperBridge!.speak(
+        text,
+        rate: rate,
+        pitch: pitch,
+        isCancelled: isCancelled,
+        onDone: onDone,
+        onAudioBytes: onAudioBytes,
+      );
+    } catch (piperErr) {
+      debugPrint(
+        '[KokoroEngineBridge] Piper fallback synthesis failed: $piperErr',
+      );
+      _isSpeaking = false;
+      rethrow;
+    }
   }
 
   @override
@@ -464,7 +780,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
       final resolvedPath = await _resolveKokoroModelPath();
       final modelReady = resolvedPath != null;
 
-      if (modelReady) {
+      if (modelReady || sessionFactoryOverride != null) {
         try {
           pcm = await _synthesize(
             normalizedText,
@@ -479,9 +795,35 @@ class KokoroEngineBridge implements TtsEngineBridge {
             return;
           }
 
+          if (enableHardwareGuard && (_currentPlan?.isNonCpu ?? false)) {
+            final sanity = validateRawFloatSamples(
+              pcm,
+              sampleRate: _sampleRate,
+            );
+            if (!sanity.passed) {
+              final failedEp = _currentPlan!.providerName;
+              pcm = await _fallbackKokoroToCpuAndResynthesize(
+                normalizedText: normalizedText,
+                rate: rate,
+                runId: myRunId,
+                failedEp: failedEp,
+                stage: 'audio_sanity',
+                reason: sanity.failureReason ?? 'Audio sanity check failed',
+                isCancelled: isCancelled,
+              );
+              if (_activeSpeakRunId != myRunId ||
+                  isCancelled?.call() == true ||
+                  !_isSpeaking) {
+                return;
+              }
+            } else {
+              _verifiedNonCpuRun = true;
+            }
+          }
+
           final durationMs = (pcm.length / _sampleRate * 1000).round();
           AppLogger.d(
-            '[TTS Worker] Kokoro finished inference: ${pcm.length} samples (${durationMs}ms, $_lastChunkCount chunk(s)) for sentence: "$text"',
+            '[TTS Worker] Kokoro finished inference: ${pcm.length} samples (${durationMs}ms, $_lastChunkCount chunk(s), ep=$_activeProvider) for sentence: "$text"',
           );
         } catch (e, st) {
           if (_activeSpeakRunId != myRunId ||
@@ -489,47 +831,54 @@ class KokoroEngineBridge implements TtsEngineBridge {
               isCancelled?.call() == true) {
             return;
           }
-          if (!enablePiperFallback) {
-            AppLogger.w(
-              '[KokoroEngineBridge] Synthesis failed ($e) with Piper fallback disabled.',
-              e,
-              st,
-            );
-            _isSpeaking = false;
-            rethrow;
-          }
-          AppLogger.w(
-            '[KokoroEngineBridge] Synthesis failed ($e). Falling back to Piper.',
-            e,
-            st,
-          );
-          isKokoroSupported = false;
-          await _disposeSession();
-          _fallbackPiperBridge = PiperEngineBridge();
-          try {
-            await _fallbackPiperBridge!.initialize(
-              voice: const TtsVoiceModel(
-                id: 'piper-fallback',
-                name: 'Piper Fallback',
-                engineType: TtsEngineType.piper,
-              ),
-              rootIsolateToken: _rootIsolateToken,
-            );
-            await _fallbackPiperBridge!.speak(
-              text,
+
+          if (enableHardwareGuard && (_currentPlan?.isNonCpu ?? false)) {
+            final failedEp = _currentPlan!.providerName;
+            try {
+              pcm = await _fallbackKokoroToCpuAndResynthesize(
+                normalizedText: normalizedText,
+                rate: rate,
+                runId: myRunId,
+                failedEp: failedEp,
+                stage: 'run_inference',
+                reason: '$e',
+                isCancelled: isCancelled,
+              );
+              if (_activeSpeakRunId != myRunId ||
+                  isCancelled?.call() == true ||
+                  !_isSpeaking) {
+                return;
+              }
+            } catch (cpuErr, cpuSt) {
+              if (_activeSpeakRunId != myRunId ||
+                  !_isSpeaking ||
+                  isCancelled?.call() == true) {
+                return;
+              }
+              await _fallbackToPiperFromSpeak(
+                text: text,
+                rate: rate,
+                pitch: pitch,
+                error: cpuErr,
+                stackTrace: cpuSt,
+                onDone: onDone,
+                isCancelled: isCancelled,
+                onAudioBytes: onAudioBytes,
+              );
+              return;
+            }
+          } else {
+            await _fallbackToPiperFromSpeak(
+              text: text,
               rate: rate,
               pitch: pitch,
-              isCancelled: isCancelled,
+              error: e,
+              stackTrace: st,
               onDone: onDone,
+              isCancelled: isCancelled,
               onAudioBytes: onAudioBytes,
             );
             return;
-          } catch (piperErr) {
-            debugPrint(
-              '[KokoroEngineBridge] Piper fallback synthesis failed: $piperErr',
-            );
-            _isSpeaking = false;
-            rethrow;
           }
         }
       } else {
@@ -665,7 +1014,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
     );
     final fullPhonemes = phonemizePreservingPunctuation(
       fullPrepared,
-      _phonemizer.phonemize,
+      phonemizerOverride ?? _phonemizer.phonemize,
     );
     final fullTokens = _textCleaner.encodeAndWrap(fullPhonemes);
 
@@ -686,7 +1035,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
       countTokens: (candidate) {
         final phonemes = phonemizePreservingPunctuation(
           candidate,
-          _phonemizer.phonemize,
+          phonemizerOverride ?? _phonemizer.phonemize,
         );
         return _textCleaner.encodeAndWrap(phonemes).length;
       },
@@ -711,7 +1060,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
       if (prepared.isEmpty) continue;
       final phonemes = phonemizePreservingPunctuation(
         prepared,
-        _phonemizer.phonemize,
+        phonemizerOverride ?? _phonemizer.phonemize,
       );
       final encodedTokens = _textCleaner.encodeAndWrap(phonemes);
       final cappedTokens = encodedTokens.length > hardModelTokenLimit
@@ -1296,11 +1645,28 @@ class KokoroEngineBridge implements TtsEngineBridge {
       styleTensor = await OrtValue.fromList(style, [1, _styleDim]);
       speedTensor = await OrtValue.fromList([effectiveSpeed], [1]);
 
-      outputs = await _session!.run({
-        'input_ids': inputIds,
-        'style': styleTensor,
-        'speed': speedTensor,
-      });
+      final useSentinel =
+          enableHardwareGuard &&
+          (_currentPlan?.isNonCpu ?? false) &&
+          !_verifiedNonCpuRun;
+      if (useSentinel) {
+        _effectiveGuard.writeInflightSentinelSync(
+          engine: TtsEngineType.kokoro,
+          epName: _currentPlan!.providerName,
+          stage: 'run_inference',
+        );
+      }
+      try {
+        outputs = await _session!.run({
+          'input_ids': inputIds,
+          'style': styleTensor,
+          'speed': speedTensor,
+        });
+      } finally {
+        if (useSentinel) {
+          _effectiveGuard.clearInflightSentinelSync();
+        }
+      }
 
       if (_activeSpeakRunId != runId ||
           !_isSpeaking ||
@@ -1398,6 +1764,14 @@ class KokoroEngineBridge implements TtsEngineBridge {
       _fallbackPiperBridge = null;
       await _disposeSession();
       _resolvedModelPath = null;
+      _currentPlan = null;
+      _activeProvider = 'CPU';
+      _sessionInitMs = 0;
+      _intraOpThreads = 0;
+      _interOpThreads = 0;
+      _fallbackReason = null;
+      _kokoroToPiperFallbackReason = null;
+      _verifiedNonCpuRun = true;
       _initialized = false;
     });
   }
@@ -1429,11 +1803,27 @@ List<String> selectLinuxOrtPreloadCandidates(Iterable<String> fileNames) {
   return ordered;
 }
 
+class _PiperAudioSanityException implements Exception {
+  const _PiperAudioSanityException(this.message);
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 class PiperEngineBridge implements TtsEngineBridge {
   PiperEngineBridge({
     this.intraOpThreadsOverride,
     this.interOpThreadsOverride,
     this.graphOptimizationLevelOverride,
+    this.executionProviderOverride,
+    this.epFlagsOverride,
+    this.accelerationGuard,
+    this.accelerationMode = TtsAccelerationMode.auto,
+    this.enableHardwareGuard = true,
+    this.initModelOverride,
+    this.generateSpeechOverride,
+    this.clearModelOverride,
   });
 
   /// Optional override for Piper ONNX Runtime intra-op thread count (`0` = ORT default).
@@ -1445,6 +1835,41 @@ class PiperEngineBridge implements TtsEngineBridge {
   /// Optional override for Piper ONNX Runtime graph optimization level.
   final PiperGraphOptimizationLevel? graphOptimizationLevelOverride;
 
+  /// Optional override for Piper ONNX Runtime execution provider.
+  final PiperExecutionProvider? executionProviderOverride;
+
+  /// Optional bitmask of provider-specific EP flags (such as [PiperNnapiFlags]).
+  final int? epFlagsOverride;
+
+  /// Guard managing Android EP resolution, blacklisting, and crash sentinels.
+  final TtsAccelerationGuard? accelerationGuard;
+
+  /// Requested acceleration policy (`auto`, `cpuOnly`, `experimental`).
+  final TtsAccelerationMode accelerationMode;
+
+  /// Whether automatic hardware EP fallback & persistence are enabled.
+  final bool enableHardwareGuard;
+
+  @visibleForTesting
+  final void Function(String path, PiperSessionOptions options)?
+  initModelOverride;
+
+  @visibleForTesting
+  final Future<File> Function(String text)? generateSpeechOverride;
+
+  @visibleForTesting
+  final void Function()? clearModelOverride;
+
+  TtsAccelerationGuard? _defaultGuard;
+
+  TtsAccelerationGuard get _effectiveGuard =>
+      accelerationGuard ?? (_defaultGuard ??= TtsAccelerationGuard());
+
+  bool get _useMockNativeOverrides =>
+      initModelOverride != null ||
+      generateSpeechOverride != null ||
+      clearModelOverride != null;
+
   bool _initialized = false;
   bool _isSpeaking = false;
   bool _isPaused = false;
@@ -1453,6 +1878,35 @@ class PiperEngineBridge implements TtsEngineBridge {
   String? _activeVoiceId;
   String? _modelPath;
   String? _resolvedModelPath;
+  ResolvedEngineEpPlan? _currentPlan;
+  String _activeProvider = 'CPU';
+  int _sessionInitMs = 0;
+  int _intraOpThreads = 0;
+  int _interOpThreads = 0;
+  String? _fallbackReason;
+  double? _lastNativeRtf;
+  bool _verifiedNonCpuRun = true;
+
+  /// Active ORT execution provider name (`CPU`, `XNNPACK`, `NNAPI`).
+  String get activeProvider => _activeProvider;
+
+  /// Last ORT session creation wall time in milliseconds.
+  int get sessionInitMs => _sessionInitMs;
+
+  /// Intra-op thread count configured for the active session.
+  int get intraOpThreads => _intraOpThreads;
+
+  /// Inter-op thread count configured for the active session.
+  int get interOpThreads => _interOpThreads;
+
+  /// Reason an EP fallback occurred, or `null` when running the primary plan.
+  String? get fallbackReason => _fallbackReason;
+
+  /// Native RTF reported by the most recent [Piper.generateSpeech] call, if any.
+  double? get lastNativeRtf => _lastNativeRtf;
+
+  /// Whether any EP is currently blacklisted for this ORT + OS combination.
+  bool get hasBlacklistedEp => _effectiveGuard.hasAnyBlacklistedEntriesSync();
 
   /// Executes [op] strictly sequentially with respect to other Piper native
   /// calls (`initialize`, `generateSpeech`, `clearModel`). Chains the stored
@@ -1477,17 +1931,36 @@ class PiperEngineBridge implements TtsEngineBridge {
 
   /// Resolves the effective [PiperSessionOptions] passed to [Piper.initModel].
   ///
-  /// Defaults to [computeOnnxThreadConfig] for intra/inter-op threads and
+  /// Defaults to [computeOnnxThreadConfig] for CPU and XNNPACK (native `piper.cpp`
+  /// forwards `intraOpNumThreads` to XNNPACK's `intra_op_num_threads` while
+  /// fixing ORT threads at `1, 1`), or `(1, 1)` on Android for NNAPI, and
   /// [PiperGraphOptimizationLevel.extended] (`ORT_ENABLE_EXTENDED`). Explicit
   /// `0` overrides are preserved so benchmark A/B runs can request ORT's
   /// built-in default thread counts (`0, 0`).
   @visibleForTesting
   PiperSessionOptions buildSessionOptionsForTesting({
     OnnxThreadConfig? threadConfig,
+    PiperExecutionProvider? executionProvider,
+    int? epFlags,
+    bool? isAndroid,
   }) {
-    final config = threadConfig ?? computeOnnxThreadConfig();
-    final intraOp = intraOpThreadsOverride ?? config.intraOpNumThreads;
-    final interOp = interOpThreadsOverride ?? config.interOpNumThreads;
+    final effectiveIsAndroid = isAndroid ?? (!kIsWeb && Platform.isAndroid);
+    final effectiveEp =
+        executionProvider ??
+        executionProviderOverride ??
+        PiperExecutionProvider.cpu;
+    final effectiveFlags =
+        epFlags ?? epFlagsOverride ?? PiperNnapiFlags.none;
+    final config =
+        threadConfig ?? computeOnnxThreadConfig(isAndroid: effectiveIsAndroid);
+    final isNnapiOnAndroid =
+        effectiveIsAndroid && effectiveEp == PiperExecutionProvider.nnapi;
+    final intraOp =
+        intraOpThreadsOverride ??
+        (isNnapiOnAndroid ? 1 : config.intraOpNumThreads);
+    final interOp =
+        interOpThreadsOverride ??
+        (isNnapiOnAndroid ? 1 : config.interOpNumThreads);
     if (intraOp < 0) {
       throw ArgumentError.value(
         intraOp,
@@ -1508,6 +1981,8 @@ class PiperEngineBridge implements TtsEngineBridge {
       graphOptimizationLevel:
           graphOptimizationLevelOverride ??
           PiperGraphOptimizationLevel.extended,
+      executionProvider: effectiveEp,
+      epFlags: effectiveFlags,
     );
   }
 
@@ -1676,6 +2151,81 @@ class PiperEngineBridge implements TtsEngineBridge {
     }
   }
 
+  void _invokeNativeInitModel(String modelPath, PiperSessionOptions options) {
+    final customInit = initModelOverride;
+    if (customInit != null) {
+      customInit(modelPath, options);
+      return;
+    }
+    Piper.modelPath = modelPath;
+    Piper.initModel(
+      modelPath,
+      intraOpNumThreads: options.intraOpNumThreads,
+      interOpNumThreads: options.interOpNumThreads,
+      graphOptimizationLevel: options.graphOptimizationLevel,
+      executionProvider: options.executionProvider,
+      epFlags: options.epFlags,
+    );
+  }
+
+  void _invokeNativeClearModel() {
+    final customClear = clearModelOverride;
+    if (customClear != null) {
+      customClear();
+      return;
+    }
+    if (!_useMockNativeOverrides) {
+      Piper.clearModel();
+    }
+  }
+
+  Future<File> _invokeNativeGenerateSpeech(String text) {
+    final customGen = generateSpeechOverride;
+    if (customGen != null) {
+      return customGen(text);
+    }
+    return Piper.generateSpeech(text);
+  }
+
+  void _initPiperSessionWithPlan(
+    String modelPath,
+    ResolvedEngineEpPlan plan,
+  ) {
+    final sessionOpts = buildSessionOptionsForTesting(
+      executionProvider: plan.piperProvider,
+      epFlags: plan.epFlags,
+    );
+    _intraOpThreads = sessionOpts.intraOpNumThreads;
+    _interOpThreads = sessionOpts.interOpNumThreads;
+
+    final initWatch = Stopwatch()..start();
+    final useSentinel = enableHardwareGuard && plan.isNonCpu;
+    if (useSentinel) {
+      _effectiveGuard.writeInflightSentinelSync(
+        engine: TtsEngineType.piper,
+        epName: plan.providerName,
+        stage: 'session_init',
+      );
+    }
+    try {
+      _invokeNativeInitModel(modelPath, sessionOpts);
+    } finally {
+      if (useSentinel) {
+        _effectiveGuard.clearInflightSentinelSync();
+      }
+    }
+    initWatch.stop();
+
+    _currentPlan = plan;
+    _activeProvider = plan.providerName;
+    _sessionInitMs = initWatch.elapsedMilliseconds;
+    _fallbackReason = plan.fallbackReason;
+    _verifiedNonCpuRun = !plan.isNonCpu;
+    AppLogger.d(
+      '>>> [PIPER BRIDGE] Persistent Piper session loaded (ep: $_activeProvider, initMs: $_sessionInitMs) for: $modelPath ($sessionOpts) <<<',
+    );
+  }
+
   @override
   Future<void> initialize({
     required TtsVoiceModel voice,
@@ -1689,26 +2239,59 @@ class PiperEngineBridge implements TtsEngineBridge {
           // May already be initialized in this isolate
         }
       }
-      _ensureNativeLibrariesLoaded();
+      if (!_useMockNativeOverrides) {
+        _ensureNativeLibrariesLoaded();
+      }
       _activeVoiceId = voice.id;
       _modelPath = voice.localPath;
       _resolvedModelPath = await _resolvePiperModelPath(voice.id);
       try {
+        final plan = await _effectiveGuard.resolvePiperPlan(
+          mode: accelerationMode,
+          explicitProvider: executionProviderOverride,
+          explicitEpFlags: epFlagsOverride ?? PiperNnapiFlags.none,
+          bypassBlacklist: !enableHardwareGuard,
+        );
+        _currentPlan = plan;
+        _activeProvider = plan.providerName;
+        _fallbackReason = plan.fallbackReason;
+        _verifiedNonCpuRun = !plan.isNonCpu;
+
         if (_resolvedModelPath != null &&
             _resolvedModelPath!.isNotEmpty &&
             File(_resolvedModelPath!).existsSync()) {
-          await _configurePiperRuntimePaths();
-          final sessionOpts = buildSessionOptionsForTesting();
-          Piper.modelPath = _resolvedModelPath!;
-          Piper.initModel(
-            _resolvedModelPath!,
-            intraOpNumThreads: sessionOpts.intraOpNumThreads,
-            interOpNumThreads: sessionOpts.interOpNumThreads,
-            graphOptimizationLevel: sessionOpts.graphOptimizationLevel,
-          );
-          AppLogger.d(
-            '>>> [PIPER BRIDGE] Persistent Piper session loaded in memory for: $_resolvedModelPath ($sessionOpts) <<<',
-          );
+          if (!_useMockNativeOverrides) {
+            await _configurePiperRuntimePaths();
+          }
+          try {
+            _initPiperSessionWithPlan(_resolvedModelPath!, plan);
+          } catch (e, st) {
+            if (!(enableHardwareGuard && plan.isNonCpu)) {
+              rethrow;
+            }
+            AppLogger.w(
+              '>>> [PIPER BRIDGE] Native init failed on ${plan.providerName} ($e); falling back to CPU <<<',
+              e,
+              st,
+            );
+            _effectiveGuard.recordFailureSync(
+              engine: TtsEngineType.piper,
+              epName: plan.providerName,
+              stage: 'session_init',
+              reason: '$e',
+            );
+            _invokeNativeClearModel();
+            final cpuPlan = ResolvedEngineEpPlan(
+              requestedMode: accelerationMode,
+              providerName: 'CPU',
+              ortProviders: const [OrtProvider.CPU],
+              piperProvider: PiperExecutionProvider.cpu,
+              fallbackReason:
+                  '${plan.providerName} init failed ($e); fell back to CPU',
+              hasBlacklistedEp: _effectiveGuard.hasAnyBlacklistedEntriesSync(),
+            );
+            _initPiperSessionWithPlan(_resolvedModelPath!, cpuPlan);
+          }
         }
         AppLogger.d(
           '>>> [PIPER BRIDGE] initialize() for voice: ${voice.name} (id: ${voice.id}), resolvedPath: $_resolvedModelPath (exists: ${_resolvedModelPath != null && File(_resolvedModelPath!).existsSync()}) <<<',
@@ -1725,6 +2308,93 @@ class PiperEngineBridge implements TtsEngineBridge {
     });
   }
 
+  Future<Uint8List?> _synthesizeRawWav(
+    String normalizedText, {
+    required String modelPath,
+    required int runId,
+    required bool validateSanity,
+    bool Function()? isCancelled,
+  }) async {
+    if (_activeSpeakRunId != runId ||
+        !_isSpeaking ||
+        isCancelled?.call() == true) {
+      return null;
+    }
+
+    if (!_useMockNativeOverrides) {
+      Piper.modelPath = modelPath;
+    }
+    AppLogger.d(
+      '>>> [PIPER BRIDGE] Starting Piper speech generation (ep: $_activeProvider) for: $modelPath <<<',
+    );
+
+    final useSentinel =
+        enableHardwareGuard &&
+        (_currentPlan?.isNonCpu ?? false) &&
+        !_verifiedNonCpuRun;
+    if (useSentinel) {
+      _effectiveGuard.writeInflightSentinelSync(
+        engine: TtsEngineType.piper,
+        epName: _currentPlan!.providerName,
+        stage: 'run_inference',
+      );
+    }
+
+    final File file;
+    try {
+      file = await _invokeNativeGenerateSpeech(normalizedText);
+    } finally {
+      if (useSentinel) {
+        _effectiveGuard.clearInflightSentinelSync();
+      }
+    }
+
+    AppLogger.d(
+      '>>> [PIPER BRIDGE] Piper generateSpeech returned file: ${file.path} (exists: ${file.existsSync()}) <<<',
+    );
+
+    try {
+      if (_activeSpeakRunId != runId ||
+          !_isSpeaking ||
+          isCancelled?.call() == true) {
+        return null;
+      }
+      if (!file.existsSync()) {
+        return Uint8List(0);
+      }
+      final rawBytes = await file.readAsBytes();
+      if (_activeSpeakRunId != runId ||
+          !_isSpeaking ||
+          isCancelled?.call() == true) {
+        return null;
+      }
+      if (rawBytes.length <= 44) {
+        return rawBytes;
+      }
+      if (validateSanity) {
+        final sanity = validateBenchmarkAudio(
+          wavBytes: rawBytes,
+          trailingSilenceMs: 0,
+        );
+        if (!sanity.passed) {
+          throw _PiperAudioSanityException(
+            sanity.failureReason ?? 'Audio sanity check failed',
+          );
+        }
+      }
+      if (!_useMockNativeOverrides) {
+        _lastNativeRtf = Piper.getLastSynthesisMetrics()?.realTimeFactor;
+      }
+      return rawBytes;
+    } finally {
+      try {
+        if (file.existsSync()) {
+          file.deleteSync();
+        }
+      } catch (_) {}
+    }
+  }
+
   @override
   Future<void> speak(
     String text, {
@@ -1734,12 +2404,15 @@ class PiperEngineBridge implements TtsEngineBridge {
     required UtteranceDoneCallback onDone,
     AudioBytesCallback? onAudioBytes,
   }) async {
-    _ensureNativeLibrariesLoaded();
+    if (!_useMockNativeOverrides) {
+      _ensureNativeLibrariesLoaded();
+    }
     await stop();
     if (isCancelled?.call() == true) return;
     final myRunId = ++_activeSpeakRunId;
     _isSpeaking = true;
     _isPaused = false;
+    _lastNativeRtf = null;
 
     var cleaned = TtsTextNormalizer.filterPlaceholdersAndTags(text);
     cleaned = cleaned.replaceAll(RegExp(r'\s+'), ' ').trim();
@@ -1763,7 +2436,9 @@ class PiperEngineBridge implements TtsEngineBridge {
           _resolvedModelPath ?? await _resolvePiperModelPath(_activeVoiceId);
       if (modelPath != null && _resolvedModelPath != modelPath) {
         _resolvedModelPath = modelPath;
-        Piper.modelPath = modelPath;
+        if (!_useMockNativeOverrides) {
+          Piper.modelPath = modelPath;
+        }
       }
       AppLogger.d(
         '>>> [PIPER BRIDGE] speak() called with text: "$text", model: "$modelPath" <<<',
@@ -1771,57 +2446,105 @@ class PiperEngineBridge implements TtsEngineBridge {
 
       if (modelPath != null && File(modelPath).existsSync()) {
         try {
-          await _configurePiperRuntimePaths();
+          if (!_useMockNativeOverrides) {
+            await _configurePiperRuntimePaths();
+          }
           if (_activeSpeakRunId != myRunId ||
               !_isSpeaking ||
               isCancelled?.call() == true) {
             return;
           }
-          Piper.modelPath = modelPath;
-          AppLogger.d(
-            '>>> [PIPER BRIDGE] Starting Piper speech generation with in-memory model session: $modelPath <<<',
-          );
-          final file = await Piper.generateSpeech(normalizedText);
-          AppLogger.d(
-            '>>> [PIPER BRIDGE] Piper generateSpeech returned file: ${file.path} (exists: ${file.existsSync()}) <<<',
-          );
+
+          final isNonCpuAttempt =
+              enableHardwareGuard && (_currentPlan?.isNonCpu ?? false);
+          Uint8List? rawBytes;
           try {
+            rawBytes = await _synthesizeRawWav(
+              normalizedText,
+              modelPath: modelPath,
+              runId: myRunId,
+              validateSanity: isNonCpuAttempt,
+              isCancelled: isCancelled,
+            );
             if (_activeSpeakRunId != myRunId ||
                 !_isSpeaking ||
                 isCancelled?.call() == true) {
               return;
             }
-            if (file.existsSync()) {
-              final rawBytes = await file.readAsBytes();
-              if (_activeSpeakRunId != myRunId ||
-                  !_isSpeaking ||
-                  isCancelled?.call() == true) {
-                return;
-              }
-              if (rawBytes.length > 44) {
-                final bytes = appendSilenceToWav(
-                  rawBytes,
-                  trailingSilenceMs: kTtsTrailingSilenceMs,
-                );
-                final durationMs = estimateWavDurationMs(bytes);
-                AppLogger.d(
-                  '>>> [PIPER BRIDGE] Piper finished synthesis: ${bytes.length} bytes (${durationMs}ms) for sentence: "$text" <<<',
-                );
-                onAudioBytes?.call(bytes, durationMs);
-                return;
-              }
+            if (isNonCpuAttempt && rawBytes != null && rawBytes.length > 44) {
+              _verifiedNonCpuRun = true;
             }
+          } catch (e, st) {
             if (_activeSpeakRunId != myRunId ||
                 !_isSpeaking ||
                 isCancelled?.call() == true) {
               return;
             }
-          } finally {
-            try {
-              if (file.existsSync()) {
-                file.deleteSync();
-              }
-            } catch (_) {}
+            if (!isNonCpuAttempt) {
+              rethrow;
+            }
+            final failedEp = _currentPlan!.providerName;
+            final stage = e is _PiperAudioSanityException
+                ? 'audio_sanity'
+                : 'run_inference';
+            AppLogger.w(
+              '>>> [PIPER BRIDGE] $failedEp failed during $stage ($e); blacklisting EP and falling back to CPU <<<',
+              e,
+              st,
+            );
+            _effectiveGuard.recordFailureSync(
+              engine: TtsEngineType.piper,
+              epName: failedEp,
+              stage: stage,
+              reason: '$e',
+            );
+            _invokeNativeClearModel();
+            final cpuPlan = ResolvedEngineEpPlan(
+              requestedMode: accelerationMode,
+              providerName: 'CPU',
+              ortProviders: const [OrtProvider.CPU],
+              piperProvider: PiperExecutionProvider.cpu,
+              fallbackReason:
+                  '$failedEp $stage failed ($e); fell back to CPU',
+              hasBlacklistedEp: _effectiveGuard.hasAnyBlacklistedEntriesSync(),
+            );
+            _initPiperSessionWithPlan(modelPath, cpuPlan);
+
+            if (_activeSpeakRunId != myRunId ||
+                !_isSpeaking ||
+                isCancelled?.call() == true) {
+              return;
+            }
+            rawBytes = await _synthesizeRawWav(
+              normalizedText,
+              modelPath: modelPath,
+              runId: myRunId,
+              validateSanity: false,
+              isCancelled: isCancelled,
+            );
+            if (_activeSpeakRunId != myRunId ||
+                !_isSpeaking ||
+                isCancelled?.call() == true) {
+              return;
+            }
+          }
+
+          if (rawBytes != null && rawBytes.length > 44) {
+            final bytes = appendSilenceToWav(
+              rawBytes,
+              trailingSilenceMs: kTtsTrailingSilenceMs,
+            );
+            final durationMs = estimateWavDurationMs(bytes);
+            AppLogger.d(
+              '>>> [PIPER BRIDGE] Piper finished synthesis: ${bytes.length} bytes (${durationMs}ms, ep=$_activeProvider) for sentence: "$text" <<<',
+            );
+            onAudioBytes?.call(bytes, durationMs);
+            return;
+          }
+          if (_activeSpeakRunId != myRunId ||
+              !_isSpeaking ||
+              isCancelled?.call() == true) {
+            return;
           }
         } catch (e, st) {
           if (_activeSpeakRunId != myRunId ||
@@ -1868,8 +2591,16 @@ class PiperEngineBridge implements TtsEngineBridge {
   Future<void> dispose() async {
     await stop();
     return _runSerialized(() async {
-      Piper.clearModel();
+      _invokeNativeClearModel();
       _resolvedModelPath = null;
+      _currentPlan = null;
+      _activeProvider = 'CPU';
+      _sessionInitMs = 0;
+      _intraOpThreads = 0;
+      _interOpThreads = 0;
+      _fallbackReason = null;
+      _lastNativeRtf = null;
+      _verifiedNonCpuRun = true;
       _initialized = false;
     });
   }

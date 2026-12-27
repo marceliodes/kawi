@@ -368,24 +368,24 @@ class _TtsBenchmarkScreenState extends State<_TtsBenchmarkScreen> {
                 setState(() => _selectedEngine = v);
               },
             ),
+            _LabeledDropdown<OrtProvider>(
+              label: 'Provider',
+              value: _selectedProvider,
+              enabled: !_isRunning,
+              items: _availableProviders
+                  .map(
+                    (p) => DropdownMenuItem(
+                      value: p,
+                      child: Text(_providerLabel(p)),
+                    ),
+                  )
+                  .toList(),
+              onChanged: (v) {
+                if (v == null) return;
+                setState(() => _selectedProvider = v);
+              },
+            ),
             if (showKokoroControls) ...[
-              _LabeledDropdown<OrtProvider>(
-                label: 'Provider',
-                value: _selectedProvider,
-                enabled: !_isRunning,
-                items: _availableProviders
-                    .map(
-                      (p) => DropdownMenuItem(
-                        value: p,
-                        child: Text(_providerLabel(p)),
-                      ),
-                    )
-                    .toList(),
-                onChanged: (v) {
-                  if (v == null) return;
-                  setState(() => _selectedProvider = v);
-                },
-              ),
               _LabeledDropdown<int?>(
                 label: kokoroThreadsLabel,
                 value: _selectedThreads,

@@ -84,22 +84,34 @@ int computeLookaheadDepth({int? processorCount, bool? isAndroid}) {
   return cores <= 4 ? 1 : 3;
 }
 
-/// Lightweight debug/profile telemetry helper with zero overhead in release builds.
+/// Lightweight, release-safe telemetry helper tracking TTFA, underruns, and
+/// a bounded rolling median RTF window.
 class TtsTelemetryTracker {
+  static const int maxRtfSamples = 5;
+
   int _underrunCount = 0;
   int _lastTtfaMs = 0;
   Stopwatch? _ttfaStopwatch;
+  final List<double> _recentRtfs = <double>[];
 
   int get underrunCount => _underrunCount;
   int get lastTtfaMs => _lastTtfaMs;
 
+  double get medianRtf {
+    if (_recentRtfs.isEmpty) return 0.0;
+    final sorted = List<double>.from(_recentRtfs)..sort();
+    final mid = sorted.length ~/ 2;
+    if (sorted.length.isOdd) {
+      return sorted[mid];
+    }
+    return (sorted[mid - 1] + sorted[mid]) / 2.0;
+  }
+
   void startTtfaTimer() {
-    if (kReleaseMode) return;
     _ttfaStopwatch = Stopwatch()..start();
   }
 
   int stopTtfaTimer() {
-    if (kReleaseMode) return 0;
     final sw = _ttfaStopwatch;
     if (sw == null) return _lastTtfaMs;
     sw.stop();
@@ -109,14 +121,22 @@ class TtsTelemetryTracker {
   }
 
   void recordUnderrun() {
-    if (kReleaseMode) return;
     _underrunCount++;
+  }
+
+  void recordRtf(double rtf) {
+    if (!rtf.isFinite || rtf <= 0.0) return;
+    _recentRtfs.add(rtf);
+    if (_recentRtfs.length > maxRtfSamples) {
+      _recentRtfs.removeAt(0);
+    }
   }
 
   void reset() {
     _underrunCount = 0;
     _lastTtfaMs = 0;
     _ttfaStopwatch = null;
+    _recentRtfs.clear();
   }
 
   static double computeRtf({

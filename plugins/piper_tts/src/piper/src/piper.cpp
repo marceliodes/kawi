@@ -15,12 +15,16 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 
 #ifdef _WIN32
 #include <windows.h>
 #else
 #include <dlfcn.h>
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__ANDROID__)
+#include <nnapi_provider_factory.h>
+#include <sys/system_properties.h>
+#elif defined(__linux__)
 #include <locale.h>
 #endif
 #endif
@@ -47,6 +51,10 @@ std::string g_espeak_data_path;
 std::string g_temp_dir;
 std::string g_last_error;
 std::atomic<uint64_t> g_wav_counter{0};
+double g_last_infer_seconds = 0.0;
+double g_last_audio_seconds = 0.0;
+double g_last_real_time_factor = 0.0;
+bool g_has_last_rtf = false;
 
 #if defined(__linux__) && !defined(__ANDROID__)
 // Thread-local POSIX C numeric locale guard for desktop Linux.
@@ -96,6 +104,20 @@ GraphOptimizationLevel map_graph_optimization_level(int level) {
   }
 }
 
+#ifdef __ANDROID__
+int get_android_api_level() {
+  char sdk_str[PROP_VALUE_MAX] = {0};
+  if (__system_property_get("ro.build.version.sdk", sdk_str) > 0) {
+    char* endptr = nullptr;
+    const long val = std::strtol(sdk_str, &endptr, 10);
+    if (endptr != sdk_str && val > 0) {
+      return static_cast<int>(val);
+    }
+  }
+  return 0;
+}
+#endif
+
 void validate_session_config(const piper::SessionConfig& config) {
   if (config.intraOpNumThreads < 0) {
     throw std::invalid_argument(
@@ -106,6 +128,16 @@ void validate_session_config(const piper::SessionConfig& config) {
     throw std::invalid_argument(
         "interOpThreads must be >= 0 (got " +
         std::to_string(config.interOpNumThreads) + ")");
+  }
+  switch (config.executionProvider) {
+    case PIPER_EP_CPU:
+    case PIPER_EP_NNAPI:
+    case PIPER_EP_XNNPACK:
+      break;
+    default:
+      throw std::invalid_argument(
+          "Unsupported Piper executionProvider: " +
+          std::to_string(config.executionProvider));
   }
   (void)map_graph_optimization_level(config.graphOptimizationLevel);
 }
@@ -165,37 +197,69 @@ char* dup_c_string(const std::string& s) {
 
 extern "C" {
 
-EXPORT int piper_init_model_with_options(const char* modelPath,
-                                         int intraOpThreads,
-                                         int interOpThreads,
-                                         int graphOptimizationLevel) {
-  if (modelPath == nullptr || modelPath[0] == '\0') {
-    std::lock_guard<std::mutex> lock(g_session_mutex);
-    g_last_error = "Model path is null or empty";
-    return -1;
-  }
-  const piper::SessionConfig requested{
-      intraOpThreads, interOpThreads, graphOptimizationLevel};
+EXPORT int piper_init_model_with_ep(const char* modelPath,
+                                    int intraOpThreads,
+                                    int interOpThreads,
+                                    int graphOptimizationLevel,
+                                    int executionProvider,
+                                    unsigned int epFlags) {
   try {
     std::lock_guard<std::mutex> lock(g_session_mutex);
-    g_last_error.clear();
-    validate_session_config(requested);
-    ensure_voice_loaded_locked(std::string(modelPath), requested);
-    g_active_session_config = requested;
-    return 0;
-  } catch (const std::exception& e) {
-    g_last_error = e.what();
-    fprintf(stderr, "piper_init_model_with_options failed: %s\n", e.what());
-    return -1;
+    if (modelPath == nullptr || modelPath[0] == '\0') {
+      g_last_error = "Model path is null or empty";
+      return -1;
+    }
+    const piper::SessionConfig requested{
+        intraOpThreads,
+        interOpThreads,
+        graphOptimizationLevel,
+        executionProvider,
+        static_cast<uint32_t>(epFlags),
+    };
+    try {
+      g_last_error.clear();
+      validate_session_config(requested);
+      ensure_voice_loaded_locked(std::string(modelPath), requested);
+      g_active_session_config = requested;
+      return 0;
+    } catch (const Ort::Exception& e) {
+      g_voice.reset();
+      g_loaded_model_path.clear();
+      g_loaded_session_config = piper::SessionConfig{};
+      g_last_error = e.what();
+      fprintf(stderr, "piper_init_model_with_ep ORT error: %s\n", e.what());
+      return -1;
+    } catch (const std::exception& e) {
+      g_voice.reset();
+      g_loaded_model_path.clear();
+      g_loaded_session_config = piper::SessionConfig{};
+      g_last_error = e.what();
+      fprintf(stderr, "piper_init_model_with_ep failed: %s\n", e.what());
+      return -1;
+    } catch (...) {
+      g_voice.reset();
+      g_loaded_model_path.clear();
+      g_loaded_session_config = piper::SessionConfig{};
+      g_last_error = "Unknown native error in piper_init_model_with_ep";
+      fprintf(stderr, "piper_init_model_with_ep failed with unknown error\n");
+      return -1;
+    }
   } catch (...) {
-    g_last_error = "Unknown native error in piper_init_model_with_options";
-    fprintf(stderr, "piper_init_model_with_options failed with unknown error\n");
     return -1;
   }
 }
 
+EXPORT int piper_init_model_with_options(const char* modelPath,
+                                         int intraOpThreads,
+                                         int interOpThreads,
+                                         int graphOptimizationLevel) {
+  return piper_init_model_with_ep(modelPath, intraOpThreads, interOpThreads,
+                                  graphOptimizationLevel, PIPER_EP_CPU, 0);
+}
+
 EXPORT int piper_init_model(const char* modelPath) {
-  return piper_init_model_with_options(modelPath, 0, 0, PIPER_ORT_DISABLE_ALL);
+  return piper_init_model_with_ep(modelPath, 0, 0, PIPER_ORT_DISABLE_ALL,
+                                  PIPER_EP_CPU, 0);
 }
 
 EXPORT void piper_clear_model(void) {
@@ -205,6 +269,10 @@ EXPORT void piper_clear_model(void) {
     g_loaded_model_path.clear();
     g_loaded_session_config = piper::SessionConfig{};
     g_active_session_config = piper::SessionConfig{};
+    g_last_infer_seconds = 0.0;
+    g_last_audio_seconds = 0.0;
+    g_last_real_time_factor = 0.0;
+    g_has_last_rtf = false;
   } catch (...) {
   }
 }
@@ -251,6 +319,10 @@ EXPORT char* piper_generate_speech(const char* modelPath, const char* prompt) {
     piper::textToWavFile(*g_voice, text_prompt, audio_file, result);
     audio_file.flush();
     audio_file.close();
+    g_last_infer_seconds = result.inferSeconds;
+    g_last_audio_seconds = result.audioSeconds;
+    g_last_real_time_factor = result.realTimeFactor;
+    g_has_last_rtf = true;
 
     return dup_c_string(output_path.string());
   } catch (const std::exception& e) {
@@ -280,6 +352,29 @@ EXPORT void piper_set_temp_dir(const char* path) {
 
 EXPORT const char* piper_last_error(void) {
   return g_last_error.c_str();
+}
+
+EXPORT int piper_get_last_rtf(double* inferSeconds,
+                              double* audioSeconds,
+                              double* rtf) {
+  try {
+    std::lock_guard<std::mutex> lock(g_session_mutex);
+    if (!g_has_last_rtf) {
+      return -1;
+    }
+    if (inferSeconds != nullptr) {
+      *inferSeconds = g_last_infer_seconds;
+    }
+    if (audioSeconds != nullptr) {
+      *audioSeconds = g_last_audio_seconds;
+    }
+    if (rtf != nullptr) {
+      *rtf = g_last_real_time_factor;
+    }
+    return 0;
+  } catch (...) {
+    return -1;
+  }
 }
 
 } // extern "C"
@@ -510,12 +605,15 @@ void loadModel(std::string modelPath, ModelSession &session, bool useCuda,
   ScopedThreadCLocale c_locale_guard;
 #endif
 
-  printf("Loading onnx model from %s (intraOp=%d, interOp=%d, graphOpt=%d)\n",
-         modelPath.c_str(), sessionConfig.intraOpNumThreads,
-         sessionConfig.interOpNumThreads, sessionConfig.graphOptimizationLevel);
+  printf(
+      "Loading onnx model from %s (ep=%d, flags=0x%x, intraOp=%d, interOp=%d, graphOpt=%d)\n",
+      modelPath.c_str(), sessionConfig.executionProvider, sessionConfig.epFlags,
+      sessionConfig.intraOpNumThreads, sessionConfig.interOpNumThreads,
+      sessionConfig.graphOptimizationLevel);
   session.env = Ort::Env(OrtLoggingLevel::ORT_LOGGING_LEVEL_WARNING,
                          instanceName.c_str());
   session.env.DisableTelemetryEvents();
+  session.options.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
 
   if (useCuda) {
     OrtCUDAProviderOptions cuda_options{};
@@ -523,11 +621,50 @@ void loadModel(std::string modelPath, ModelSession &session, bool useCuda,
     session.options.AppendExecutionProvider_CUDA(cuda_options);
   }
 
-  if (sessionConfig.intraOpNumThreads > 0) {
-    session.options.SetIntraOpNumThreads(sessionConfig.intraOpNumThreads);
-  }
-  if (sessionConfig.interOpNumThreads > 0) {
-    session.options.SetInterOpNumThreads(sessionConfig.interOpNumThreads);
+  if (sessionConfig.executionProvider == PIPER_EP_XNNPACK) {
+    const int xnnThreads =
+        sessionConfig.intraOpNumThreads > 0 ? sessionConfig.intraOpNumThreads : 2;
+    session.options.SetIntraOpNumThreads(1);
+    session.options.SetInterOpNumThreads(1);
+    session.options.AddConfigEntry("session.intra_op.allow_spinning", "0");
+    std::unordered_map<std::string, std::string> xnnpackOpts{
+        {"intra_op_num_threads", std::to_string(xnnThreads)},
+    };
+    session.options.AppendExecutionProvider("XNNPACK", xnnpackOpts);
+  } else if (sessionConfig.executionProvider == PIPER_EP_NNAPI) {
+#ifdef __ANDROID__
+    const int apiLevel = get_android_api_level();
+    if (apiLevel > 0 && apiLevel < 29) {
+      throw std::runtime_error(
+          "NNAPI execution provider requires Android API >= 29 (current: " +
+          std::to_string(apiLevel) + ")");
+    }
+    if (sessionConfig.intraOpNumThreads > 0) {
+      session.options.SetIntraOpNumThreads(sessionConfig.intraOpNumThreads);
+    }
+    if (sessionConfig.interOpNumThreads > 0) {
+      session.options.SetInterOpNumThreads(sessionConfig.interOpNumThreads);
+    }
+    uint32_t nnapiFlags = static_cast<uint32_t>(NNAPI_FLAG_CPU_DISABLED);
+    if ((sessionConfig.epFlags & PIPER_NNAPI_USE_FP16) != 0) {
+      nnapiFlags |= static_cast<uint32_t>(NNAPI_FLAG_USE_FP16);
+    }
+    if ((sessionConfig.epFlags & PIPER_NNAPI_USE_NCHW) != 0) {
+      nnapiFlags |= static_cast<uint32_t>(NNAPI_FLAG_USE_NCHW);
+    }
+    Ort::ThrowOnError(OrtSessionOptionsAppendExecutionProvider_Nnapi(
+        session.options, nnapiFlags));
+#else
+    throw std::runtime_error(
+        "NNAPI execution provider is only supported on Android");
+#endif
+  } else {
+    if (sessionConfig.intraOpNumThreads > 0) {
+      session.options.SetIntraOpNumThreads(sessionConfig.intraOpNumThreads);
+    }
+    if (sessionConfig.interOpNumThreads > 0) {
+      session.options.SetInterOpNumThreads(sessionConfig.interOpNumThreads);
+    }
   }
 
   session.options.SetGraphOptimizationLevel(ortOptLevel);

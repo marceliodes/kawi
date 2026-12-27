@@ -67,11 +67,15 @@ struct SessionConfig {
   int intraOpNumThreads = 0;      // 0 = keep ORT default
   int interOpNumThreads = 0;      // 0 = keep ORT default
   int graphOptimizationLevel = 0; // PIPER_ORT_DISABLE_ALL (0) by default
+  int executionProvider = 0;      // PIPER_EP_CPU (0) by default
+  uint32_t epFlags = 0;           // Provider-specific flags (e.g. NNAPI)
 
   bool operator==(const SessionConfig &other) const {
     return intraOpNumThreads == other.intraOpNumThreads &&
            interOpNumThreads == other.interOpNumThreads &&
-           graphOptimizationLevel == other.graphOptimizationLevel;
+           graphOptimizationLevel == other.graphOptimizationLevel &&
+           executionProvider == other.executionProvider &&
+           epFlags == other.epFlags;
   }
 
   bool operator!=(const SessionConfig &other) const {

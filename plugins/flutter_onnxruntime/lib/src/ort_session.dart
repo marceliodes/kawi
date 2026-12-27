@@ -88,6 +88,12 @@ class OrtSession {
   }
 }
 
+/// ONNX Runtime graph optimization levels supported by [OrtSessionOptions].
+enum OrtGraphOptimizationLevel { disableAll, basic, extended, all }
+
+/// ONNX Runtime intra-graph execution mode supported by [OrtSessionOptions].
+enum OrtExecutionMode { sequential, parallel }
+
 class OrtSessionOptions {
   // Sets the number of threads used to parallelize the execution within nodes
   final int? intraOpNumThreads;
@@ -106,6 +112,10 @@ class OrtSessionOptions {
   final Map<String, Map<String, String>>? providerOptions;
   // ORT session config entries, e.g. {'session.intra_op.allow_spinning': '0'}
   final Map<String, String>? sessionConfigEntries;
+  // optional ONNX Runtime graph optimization level
+  final OrtGraphOptimizationLevel? graphOptimizationLevel;
+  // optional ONNX Runtime execution mode
+  final OrtExecutionMode? executionMode;
 
   OrtSessionOptions({
     this.intraOpNumThreads,
@@ -116,6 +126,8 @@ class OrtSessionOptions {
     this.deviceId,
     this.providerOptions,
     this.sessionConfigEntries,
+    this.graphOptimizationLevel,
+    this.executionMode,
   });
 
   Map<String, dynamic> toMap() {
@@ -132,6 +144,8 @@ class OrtSessionOptions {
         },
       if (sessionConfigEntries != null && sessionConfigEntries!.isNotEmpty)
         'sessionConfigEntries': Map<String, String>.from(sessionConfigEntries!),
+      if (graphOptimizationLevel != null) 'graphOptimizationLevel': graphOptimizationLevel!.name,
+      if (executionMode != null) 'executionMode': executionMode!.name,
     };
   }
 }

@@ -13,7 +13,9 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtException
 import ai.onnxruntime.OrtLoggingLevel
 import ai.onnxruntime.OrtSession
+import ai.onnxruntime.providers.NNAPIFlags
 import ai.onnxruntime.providers.OrtTensorRTProviderOptions
+import android.os.Build
 import android.util.Log
 import androidx.annotation.NonNull
 import io.flutter.embedding.engine.plugins.FlutterPlugin
@@ -27,6 +29,7 @@ import java.nio.FloatBuffer
 import java.nio.IntBuffer
 import java.nio.LongBuffer
 import java.nio.ShortBuffer
+import java.util.EnumSet
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -274,6 +277,32 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
                             if (enableMemPattern != null) {
                                 ortSessionOptions.setMemoryPatternOptimization(enableMemPattern)
                             }
+                            val graphOptimizationLevel = sessionOptions["graphOptimizationLevel"] as? String
+                            if (graphOptimizationLevel != null) {
+                                val optLevel =
+                                    when (graphOptimizationLevel) {
+                                        "disableAll" -> OrtSession.SessionOptions.OptLevel.NO_OPT
+                                        "basic" -> OrtSession.SessionOptions.OptLevel.BASIC_OPT
+                                        "extended" -> OrtSession.SessionOptions.OptLevel.EXTENDED_OPT
+                                        "all" -> OrtSession.SessionOptions.OptLevel.ALL_OPT
+                                        else -> null
+                                    }
+                                if (optLevel != null) {
+                                    ortSessionOptions.setOptimizationLevel(optLevel)
+                                }
+                            }
+                            val executionModeName = sessionOptions["executionMode"] as? String
+                            if (executionModeName != null) {
+                                val execMode =
+                                    when (executionModeName) {
+                                        "sequential" -> OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL
+                                        "parallel" -> OrtSession.SessionOptions.ExecutionMode.PARALLEL
+                                        else -> null
+                                    }
+                                if (execMode != null) {
+                                    ortSessionOptions.setExecutionMode(execMode)
+                                }
+                            }
                             var deviceId = 0
                             if (sessionOptions.containsKey("deviceId")) {
                                 deviceId = sessionOptions["deviceId"] as Int
@@ -319,7 +348,26 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
                                         ortSessionOptions.addDnnl(useArena)
                                     }
                                     "NNAPI" -> {
-                                        ortSessionOptions.addNnapi()
+                                        if (Build.VERSION.SDK_INT < 29) {
+                                            result.error(
+                                                "UNSUPPORTED_NNAPI_API_LEVEL",
+                                                "NNAPI execution provider requires Android API >= 29 (current: ${Build.VERSION.SDK_INT})",
+                                                null,
+                                            )
+                                            return
+                                        }
+                                        val nnapiOpts = providerOptionsMap["NNAPI"] ?: emptyMap()
+                                        val flags = EnumSet.noneOf(NNAPIFlags::class.java)
+                                        if (nnapiOpts["cpu_disabled"]?.toBoolean() != false) {
+                                            flags.add(NNAPIFlags.CPU_DISABLED)
+                                        }
+                                        if (nnapiOpts["use_fp16"]?.toBoolean() == true) {
+                                            flags.add(NNAPIFlags.USE_FP16)
+                                        }
+                                        if (nnapiOpts["use_nchw"]?.toBoolean() == true) {
+                                            flags.add(NNAPIFlags.USE_NCHW)
+                                        }
+                                        ortSessionOptions.addNnapi(flags)
                                     }
                                     "OPEN_VINO" -> {
                                         ortSessionOptions.addOpenVINO(deviceId.toString())
@@ -379,6 +427,8 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
                         result.error("ORT_ERROR", e.message, e.stackTraceToString())
                     } catch (e: Exception) {
                         result.error("PLUGIN_ERROR", e.message, e.stackTraceToString())
+                    } catch (t: Throwable) {
+                        result.error("ORT_FATAL_ERROR", t.message ?: t::class.java.simpleName, t.stackTraceToString())
                     }
                 }
                 "getAvailableProviders" -> {
@@ -526,6 +576,8 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
                         result.error("INFERENCE_ERROR", e.message, e.stackTraceToString())
                     } catch (e: Exception) {
                         result.error("PLUGIN_ERROR", e.message, e.stackTraceToString())
+                    } catch (t: Throwable) {
+                        result.error("ORT_FATAL_ERROR", t.message ?: t::class.java.simpleName, t.stackTraceToString())
                     }
                 }
                 "closeSession" -> {
@@ -546,6 +598,8 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
                         result.error("ORT_ERROR", e.message, e.stackTraceToString())
                     } catch (e: Exception) {
                         result.error("PLUGIN_ERROR", e.message, e.stackTraceToString())
+                    } catch (t: Throwable) {
+                        result.error("ORT_FATAL_ERROR", t.message ?: t::class.java.simpleName, t.stackTraceToString())
                     }
                 }
                 /** Get metadata about the model
@@ -584,6 +638,8 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
                         result.error("ORT_ERROR", e.message, e.stackTraceToString())
                     } catch (e: Exception) {
                         result.error("PLUGIN_ERROR", e.message, e.stackTraceToString())
+                    } catch (t: Throwable) {
+                        result.error("ORT_FATAL_ERROR", t.message ?: t::class.java.simpleName, t.stackTraceToString())
                     }
                 }
                 /** Get input info about the model
@@ -633,6 +689,8 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
                         result.error("ORT_ERROR", e.message, e.stackTraceToString())
                     } catch (e: Exception) {
                         result.error("PLUGIN_ERROR", e.message, e.stackTraceToString())
+                    } catch (t: Throwable) {
+                        result.error("ORT_FATAL_ERROR", t.message ?: t::class.java.simpleName, t.stackTraceToString())
                     }
                 }
                 /** Get output info about the model
@@ -682,6 +740,8 @@ class FlutterOnnxruntimePlugin : FlutterPlugin, MethodCallHandler {
                         result.error("ORT_ERROR", e.message, e.stackTraceToString())
                     } catch (e: Exception) {
                         result.error("PLUGIN_ERROR", e.message, e.stackTraceToString())
+                    } catch (t: Throwable) {
+                        result.error("ORT_FATAL_ERROR", t.message ?: t::class.java.simpleName, t.stackTraceToString())
                     }
                 }
                 // OrtValue methods

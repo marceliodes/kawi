@@ -3,6 +3,7 @@ import 'dart:ui' show FontVariation, TextAlign;
 import 'package:flutter/painting.dart' show Color, FontWeight, TextStyle;
 
 import '../../../core/theme/typography.dart';
+import '../../tts/models/tts_models.dart';
 
 enum ReaderTextAlignment {
   left,
@@ -62,6 +63,7 @@ class ReaderSettings {
     this.textAlignment = ReaderTextAlignment.left,
     this.ttsAutoAdvance = true,
     this.ttsHighlightStyle = TtsHighlightStyle.background,
+    this.ttsAccelerationMode = TtsAccelerationMode.auto,
   });
 
   static const double minFontSize = 12.0;
@@ -87,6 +89,7 @@ class ReaderSettings {
   final ReaderTextAlignment textAlignment;
   final bool ttsAutoAdvance;
   final TtsHighlightStyle ttsHighlightStyle;
+  final TtsAccelerationMode ttsAccelerationMode;
 
   bool get isPaginated => mode == ReadingMode.paginated;
 
@@ -127,6 +130,7 @@ class ReaderSettings {
     ReaderTextAlignment? textAlignment,
     bool? ttsAutoAdvance,
     TtsHighlightStyle? ttsHighlightStyle,
+    TtsAccelerationMode? ttsAccelerationMode,
   }) {
     return ReaderSettings(
       fontFamily: fontFamily ?? this.fontFamily,
@@ -146,6 +150,7 @@ class ReaderSettings {
       textAlignment: textAlignment ?? this.textAlignment,
       ttsAutoAdvance: ttsAutoAdvance ?? this.ttsAutoAdvance,
       ttsHighlightStyle: ttsHighlightStyle ?? this.ttsHighlightStyle,
+      ttsAccelerationMode: ttsAccelerationMode ?? this.ttsAccelerationMode,
     );
   }
 
@@ -167,6 +172,7 @@ class ReaderSettings {
       'reader_text_alignment': textAlignment.name,
       'reader_tts_auto_advance': ttsAutoAdvance.toString(),
       'reader_tts_highlight_style': ttsHighlightStyle.name,
+      'reader_tts_accel_mode': ttsAccelerationMode.name,
     };
   }
 
@@ -215,6 +221,10 @@ class ReaderSettings {
       ttsHighlightStyle: TtsHighlightStyle.values.firstWhere(
         (e) => e.name == map['reader_tts_highlight_style'],
         orElse: () => TtsHighlightStyle.background,
+      ),
+      ttsAccelerationMode: TtsAccelerationMode.values.firstWhere(
+        (e) => e.name == map['reader_tts_accel_mode'],
+        orElse: () => TtsAccelerationMode.auto,
       ),
     );
   }

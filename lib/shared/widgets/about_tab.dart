@@ -13,6 +13,7 @@ import '../../core/utils/app_info_service.dart';
 import '../../core/utils/app_update_service.dart';
 import '../../core/utils/url_launcher_helper.dart';
 import '../../features/reader/providers/reader_settings_provider.dart';
+import '../../features/tts/providers/tts_provider.dart';
 import '../../features/tts/providers/voice_manager_provider.dart';
 import 'keyboard_shortcuts_dialog.dart';
 
@@ -84,6 +85,7 @@ class _AboutTabState extends ConsumerState<AboutTab> {
   String _buildDebugInfo({
     required KawiAppInfo appInfo,
     required String ttsEngine,
+    required String ttsBackend,
     required int downloadedVoiceCount,
     required String layoutMode,
     required String themeName,
@@ -94,6 +96,7 @@ class _AboutTabState extends ConsumerState<AboutTab> {
       'OS: ${appInfo.osSummary}',
       'CPU Cores: ${appInfo.cpuCores}',
       'Active TTS Engine: $ttsEngine',
+      'TTS Backend: $ttsBackend',
       'Downloaded Voices: $downloadedVoiceCount',
       'Layout Mode: $layoutMode',
       'Theme: $themeName',
@@ -188,16 +191,29 @@ class _AboutTabState extends ConsumerState<AboutTab> {
     final settings = ref.watch(readerSettingsProvider);
     final activePreset = ref.watch(themePresetProvider);
     final voiceState = ref.watch(voiceManagerProvider);
+    final telemetry = ref.watch(ttsTelemetryProvider);
 
     final activeVoice = voiceState.activeVoice;
     final ttsEngine = activeVoice != null
         ? '${activeVoice.engineType.name} (${activeVoice.name})'
         : 'None';
+    final effectiveRtf = telemetry.medianRtf > 0
+        ? telemetry.medianRtf
+        : telemetry.rtf;
+    final backendParts = <String>[
+      telemetry.activeProvider,
+      'mode: ${telemetry.requestedMode.shortLabel}',
+      if (telemetry.sessionInitMs > 0) 'init: ${telemetry.sessionInitMs}ms',
+      if (effectiveRtf > 0) 'median RTF: ${effectiveRtf.toStringAsFixed(2)}x',
+      if (telemetry.fallbackReason != null)
+        'fallback: ${telemetry.fallbackReason}',
+    ];
     final downloadedVoiceCount = voiceState.installedVoices.length;
 
     final debugInfo = _buildDebugInfo(
       appInfo: appInfo,
       ttsEngine: ttsEngine,
+      ttsBackend: backendParts.join(' · '),
       downloadedVoiceCount: downloadedVoiceCount,
       layoutMode: settings.mode.displayName,
       themeName: activePreset.displayName,

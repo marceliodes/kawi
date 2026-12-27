@@ -14,6 +14,7 @@ import '../../reader/models/reading_anchor.dart';
 import '../models/tts_models.dart';
 import 'kokoro_model_storage.dart';
 import 'media_session_bridge.dart';
+import 'tts_acceleration_guard.dart';
 import 'tts_isolate_worker.dart';
 import 'tts_text_normalizer.dart';
 
@@ -312,6 +313,7 @@ class AudioPlaybackService {
   bool _isDisposed = false;
   Future<void>? _initFuture;
   TtsVoiceModel? _activeVoice;
+  TtsAccelerationMode _accelerationMode = TtsAccelerationMode.auto;
 
   TtsState get currentState => stateNotifier.value;
 
@@ -394,6 +396,7 @@ class AudioPlaybackService {
           InitIsolateCommand(
             fromPort.sendPort,
             rootIsolateToken: rootToken,
+            accelerationMode: _accelerationMode,
           ),
         );
 
@@ -409,6 +412,7 @@ class AudioPlaybackService {
               voice: _activeVoice,
               rootIsolateToken: rootToken,
               generation: _playbackGeneration,
+              accelerationMode: _accelerationMode,
             ),
           );
         }
@@ -459,17 +463,10 @@ class AudioPlaybackService {
         }
         _handleWorkerStateUpdate(message.state);
       } else if (message is TtsTelemetryEvent) {
-        if (!kReleaseMode) {
-          telemetryNotifier.value = TtsTelemetrySnapshot(
-            ttfaMs: message.snapshot.ttfaMs,
-            lastSynthesisMs: message.snapshot.lastSynthesisMs,
-            lastAudioDurationMs: message.snapshot.lastAudioDurationMs,
-            rtf: message.snapshot.rtf,
-            underrunCount: _underrunCount,
-            ringBufferDepth: message.snapshot.ringBufferDepth,
-          );
-          AppLogger.d('[TTS Telemetry] ${telemetryNotifier.value}');
-        }
+        telemetryNotifier.value = message.snapshot.copyWith(
+          underrunCount: _underrunCount,
+        );
+        AppLogger.d('[TTS Telemetry] ${telemetryNotifier.value}');
       } else if (message is PauseAudioEvent) {
         if (message.generation != 0 &&
             message.generation != _playbackGeneration) {
@@ -1332,7 +1329,7 @@ class AudioPlaybackService {
       );
       await _startPlayingChunk(pre);
     } else {
-      if (!kReleaseMode && currentState.totalSentences > nextIndex) {
+      if (currentState.totalSentences > nextIndex) {
         _underrunCount++;
       }
       _activePlayingIndex = null;
@@ -1422,8 +1419,37 @@ class AudioPlaybackService {
         rootIsolateToken: RootIsolateToken.instance,
         initializeImmediately: initializeImmediately,
         generation: _playbackGeneration,
+        accelerationMode: _accelerationMode,
       ),
     );
+  }
+
+  /// Updates the Android ONNX Runtime hardware acceleration preference and
+  /// forwards it to the TTS worker isolate.
+  void setAccelerationMode(TtsAccelerationMode mode) {
+    if (_accelerationMode == mode) return;
+    _accelerationMode = mode;
+    telemetryNotifier.value = telemetryNotifier.value.copyWith(
+      requestedMode: mode,
+    );
+    if (_toIsolatePort == null) {
+      _pendingCommands.removeWhere(
+        (cmd) => cmd is ConfigureAccelerationCommand,
+      );
+    }
+    _sendCommand(
+      ConfigureAccelerationCommand(mode, generation: _playbackGeneration),
+    );
+  }
+
+  /// Clears any persisted EP blacklist entries and notifies the worker isolate.
+  Future<void> resetAccelerationBlacklist() async {
+    await TtsAccelerationGuard.clearPersistedFiles();
+    telemetryNotifier.value = telemetryNotifier.value.copyWith(
+      hasBlacklistedEp: false,
+      clearFallbackReason: true,
+    );
+    _sendCommand(ResetEpBlacklistCommand(generation: _playbackGeneration));
   }
 
   /// Loads text into the worker queue, replacing soft line breaks within paragraphs.

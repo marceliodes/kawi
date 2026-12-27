@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/database/database_provider.dart';
+import '../../tts/models/tts_models.dart';
 import '../models/reader_settings.dart';
 
 final readerSettingsProvider =
@@ -115,6 +116,11 @@ class ReaderSettingsNotifier extends Notifier<ReaderSettings> {
   Future<void> setTtsHighlightStyle(TtsHighlightStyle style) async {
     state = state.copyWith(ttsHighlightStyle: style);
     await _persist('reader_tts_highlight_style', style.name);
+  }
+
+  Future<void> setTtsAccelerationMode(TtsAccelerationMode mode) async {
+    state = state.copyWith(ttsAccelerationMode: mode);
+    await _persist('reader_tts_accel_mode', mode.name);
   }
 
   Future<void> _persist(String key, String value) async {

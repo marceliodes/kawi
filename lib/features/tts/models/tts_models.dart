@@ -19,6 +19,18 @@ enum TtsEngineType {
   };
 }
 
+/// User-selectable Android TTS hardware acceleration policy.
+enum TtsAccelerationMode {
+  auto('Auto (Recommended)', 'Auto'),
+  cpuOnly('CPU Only', 'CPU Only'),
+  experimental('Experimental Acceleration', 'Experimental');
+
+  const TtsAccelerationMode(this.label, this.shortLabel);
+
+  final String label;
+  final String shortLabel;
+}
+
 /// Represents a downloadable or installed TTS voice model.
 class TtsVoiceModel {
   const TtsVoiceModel({
@@ -148,27 +160,85 @@ class SentenceChunk {
       'SentenceChunk(index: $index, anchor: $startAnchor..$endAnchor, text: "$text")';
 }
 
-/// Debug/profile telemetry snapshot for TTS synthesis and streaming health.
+/// Telemetry snapshot for TTS synthesis, active EP backend, and streaming health.
 class TtsTelemetrySnapshot {
   const TtsTelemetrySnapshot({
     this.ttfaMs = 0,
     this.lastSynthesisMs = 0,
     this.lastAudioDurationMs = 0,
     this.rtf = 0.0,
+    this.medianRtf = 0.0,
     this.underrunCount = 0,
     this.ringBufferDepth = 0,
+    this.engineType,
+    this.requestedMode = TtsAccelerationMode.auto,
+    this.activeProvider = 'CPU',
+    this.sessionInitMs = 0,
+    this.intraOpThreads = 0,
+    this.interOpThreads = 0,
+    this.fallbackReason,
+    this.hasBlacklistedEp = false,
   });
 
   final int ttfaMs;
   final int lastSynthesisMs;
   final int lastAudioDurationMs;
   final double rtf;
+  final double medianRtf;
   final int underrunCount;
   final int ringBufferDepth;
+  final TtsEngineType? engineType;
+  final TtsAccelerationMode requestedMode;
+  final String activeProvider;
+  final int sessionInitMs;
+  final int intraOpThreads;
+  final int interOpThreads;
+  final String? fallbackReason;
+  final bool hasBlacklistedEp;
+
+  TtsTelemetrySnapshot copyWith({
+    int? ttfaMs,
+    int? lastSynthesisMs,
+    int? lastAudioDurationMs,
+    double? rtf,
+    double? medianRtf,
+    int? underrunCount,
+    int? ringBufferDepth,
+    TtsEngineType? engineType,
+    bool clearEngineType = false,
+    TtsAccelerationMode? requestedMode,
+    String? activeProvider,
+    int? sessionInitMs,
+    int? intraOpThreads,
+    int? interOpThreads,
+    String? fallbackReason,
+    bool clearFallbackReason = false,
+    bool? hasBlacklistedEp,
+  }) {
+    return TtsTelemetrySnapshot(
+      ttfaMs: ttfaMs ?? this.ttfaMs,
+      lastSynthesisMs: lastSynthesisMs ?? this.lastSynthesisMs,
+      lastAudioDurationMs: lastAudioDurationMs ?? this.lastAudioDurationMs,
+      rtf: rtf ?? this.rtf,
+      medianRtf: medianRtf ?? this.medianRtf,
+      underrunCount: underrunCount ?? this.underrunCount,
+      ringBufferDepth: ringBufferDepth ?? this.ringBufferDepth,
+      engineType: clearEngineType ? null : (engineType ?? this.engineType),
+      requestedMode: requestedMode ?? this.requestedMode,
+      activeProvider: activeProvider ?? this.activeProvider,
+      sessionInitMs: sessionInitMs ?? this.sessionInitMs,
+      intraOpThreads: intraOpThreads ?? this.intraOpThreads,
+      interOpThreads: interOpThreads ?? this.interOpThreads,
+      fallbackReason: clearFallbackReason
+          ? null
+          : (fallbackReason ?? this.fallbackReason),
+      hasBlacklistedEp: hasBlacklistedEp ?? this.hasBlacklistedEp,
+    );
+  }
 
   @override
   String toString() =>
-      'TtsTelemetry(ttfa: ${ttfaMs}ms, synth: ${lastSynthesisMs}ms, audio: ${lastAudioDurationMs}ms, rtf: ${rtf.toStringAsFixed(2)}, underruns: $underrunCount, depth: $ringBufferDepth)';
+      'TtsTelemetry(ep: $activeProvider, mode: ${requestedMode.name}, init: ${sessionInitMs}ms, ttfa: ${ttfaMs}ms, synth: ${lastSynthesisMs}ms, audio: ${lastAudioDurationMs}ms, rtf: ${rtf.toStringAsFixed(2)}, medianRtf: ${medianRtf.toStringAsFixed(2)}, underruns: $underrunCount, depth: $ringBufferDepth${fallbackReason != null ? ', fallback: $fallbackReason' : ''})';
 }
 
 /// State of TTS playback exposed to the UI.
@@ -252,9 +322,14 @@ sealed class TtsCommand {
 }
 
 class InitIsolateCommand extends TtsCommand {
-  const InitIsolateCommand(this.mainSendPort, {this.rootIsolateToken});
+  const InitIsolateCommand(
+    this.mainSendPort, {
+    this.rootIsolateToken,
+    this.accelerationMode,
+  });
   final SendPort mainSendPort;
   final RootIsolateToken? rootIsolateToken;
+  final TtsAccelerationMode? accelerationMode;
 }
 
 class ConfigureVoiceCommand extends TtsCommand {
@@ -263,10 +338,23 @@ class ConfigureVoiceCommand extends TtsCommand {
     this.rootIsolateToken,
     this.initializeImmediately = false,
     this.generation,
+    this.accelerationMode,
   });
   final TtsVoiceModel? voice;
   final RootIsolateToken? rootIsolateToken;
   final bool initializeImmediately;
+  final int? generation;
+  final TtsAccelerationMode? accelerationMode;
+}
+
+class ConfigureAccelerationCommand extends TtsCommand {
+  const ConfigureAccelerationCommand(this.mode, {this.generation});
+  final TtsAccelerationMode mode;
+  final int? generation;
+}
+
+class ResetEpBlacklistCommand extends TtsCommand {
+  const ResetEpBlacklistCommand({this.generation});
   final int? generation;
 }
 

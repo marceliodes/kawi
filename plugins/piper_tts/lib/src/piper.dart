@@ -28,12 +28,37 @@ enum PiperGraphOptimizationLevel {
   final String shortLabel;
 }
 
+/// ONNX Runtime execution providers supported by `piper_tts`.
+enum PiperExecutionProvider {
+  cpu(0, 'CPU'),
+  nnapi(1, 'NNAPI'),
+  xnnpack(2, 'XNNPACK');
+
+  const PiperExecutionProvider(this.ffiValue, this.ortName);
+
+  /// Explicit integer constant passed across the C FFI boundary (`piper.h`).
+  final int ffiValue;
+
+  /// Canonical ONNX Runtime provider name for logs and telemetry.
+  final String ortName;
+}
+
+/// Explicit NNAPI flag bits matching `enum PiperNnapiFlagBits` in `piper.h`.
+abstract final class PiperNnapiFlags {
+  static const int none = 0x000;
+  static const int useFp16 = 0x001;
+  static const int useNchw = 0x002;
+  static const int cpuDisabled = 0x004;
+}
+
 /// ONNX Runtime session options for loading a Piper voice model.
 class PiperSessionOptions {
   const PiperSessionOptions({
     this.intraOpNumThreads = 0,
     this.interOpNumThreads = 0,
     this.graphOptimizationLevel = PiperGraphOptimizationLevel.disableAll,
+    this.executionProvider = PiperExecutionProvider.cpu,
+    this.epFlags = PiperNnapiFlags.none,
   }) : assert(intraOpNumThreads >= 0, 'intraOpNumThreads must be >= 0'),
        assert(interOpNumThreads >= 0, 'interOpNumThreads must be >= 0');
 
@@ -46,22 +71,37 @@ class PiperSessionOptions {
   /// ONNX Runtime graph optimization level.
   final PiperGraphOptimizationLevel graphOptimizationLevel;
 
+  /// ONNX Runtime execution provider.
+  final PiperExecutionProvider executionProvider;
+
+  /// Bitmask of provider-specific flags (such as [PiperNnapiFlags]).
+  final int epFlags;
+
   @override
   bool operator ==(Object other) {
     return identical(this, other) ||
         (other is PiperSessionOptions &&
             other.intraOpNumThreads == intraOpNumThreads &&
             other.interOpNumThreads == interOpNumThreads &&
-            other.graphOptimizationLevel == graphOptimizationLevel);
+            other.graphOptimizationLevel == graphOptimizationLevel &&
+            other.executionProvider == executionProvider &&
+            other.epFlags == epFlags);
   }
 
   @override
-  int get hashCode =>
-      Object.hash(intraOpNumThreads, interOpNumThreads, graphOptimizationLevel);
+  int get hashCode => Object.hash(
+    intraOpNumThreads,
+    interOpNumThreads,
+    graphOptimizationLevel,
+    executionProvider,
+    epFlags,
+  );
 
   @override
   String toString() =>
-      'PiperSessionOptions(intraOp=$intraOpNumThreads, '
+      'PiperSessionOptions(ep=${executionProvider.ortName}, '
+      'epFlags=0x${epFlags.toRadixString(16)}, '
+      'intraOp=$intraOpNumThreads, '
       'interOp=$interOpNumThreads, '
       'graphOpt=${graphOptimizationLevel.ortName})';
 }
@@ -134,6 +174,31 @@ class Piper {
     return ptr.cast<Utf8>().toDartString();
   }
 
+  /// Returns the synthesis timing metrics from the most recent [generateSpeech]
+  /// call, or `null` if unavailable.
+  static ({double inferSeconds, double audioSeconds, double realTimeFactor})?
+  getLastSynthesisMetrics() {
+    if (_lib == null) return null;
+    final inferPtr = calloc<Double>();
+    final audioPtr = calloc<Double>();
+    final rtfPtr = calloc<Double>();
+    try {
+      final rc = lib.piper_get_last_rtf(inferPtr, audioPtr, rtfPtr);
+      if (rc != 0) return null;
+      return (
+        inferSeconds: inferPtr.value,
+        audioSeconds: audioPtr.value,
+        realTimeFactor: rtfPtr.value,
+      );
+    } catch (_) {
+      return null;
+    } finally {
+      calloc.free(inferPtr);
+      calloc.free(audioPtr);
+      calloc.free(rtfPtr);
+    }
+  }
+
   /// Loads and caches the Piper voice model in native memory so subsequent
   /// [generateSpeech] calls reuse the persistent ONNX session.
   ///
@@ -146,6 +211,8 @@ class Piper {
     int interOpNumThreads = 0,
     PiperGraphOptimizationLevel graphOptimizationLevel =
         PiperGraphOptimizationLevel.disableAll,
+    PiperExecutionProvider executionProvider = PiperExecutionProvider.cpu,
+    int epFlags = PiperNnapiFlags.none,
   }) {
     if (intraOpNumThreads < 0) {
       throw ArgumentError.value(
@@ -164,12 +231,23 @@ class Piper {
     modelPath = path;
     final pathPtr = path.toNativeUtf8().cast<Char>();
     try {
-      final result = lib.piper_init_model_with_options(
-        pathPtr,
-        intraOpNumThreads,
-        interOpNumThreads,
-        graphOptimizationLevel.ffiValue,
-      );
+      final result =
+          (executionProvider == PiperExecutionProvider.cpu &&
+                  epFlags == PiperNnapiFlags.none)
+              ? lib.piper_init_model_with_options(
+                  pathPtr,
+                  intraOpNumThreads,
+                  interOpNumThreads,
+                  graphOptimizationLevel.ffiValue,
+                )
+              : lib.piper_init_model_with_ep(
+                  pathPtr,
+                  intraOpNumThreads,
+                  interOpNumThreads,
+                  graphOptimizationLevel.ffiValue,
+                  executionProvider.ffiValue,
+                  epFlags,
+                );
       if (result != 0) {
         final err = lastError;
         throw Exception(
