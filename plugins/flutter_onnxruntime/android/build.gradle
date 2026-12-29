@@ -36,6 +36,7 @@ android {
 
     defaultConfig {
         minSdk = project.hasProperty("flutter") ? flutter.minSdkVersion : 24
+        consumerProguardFiles "consumer-rules.pro"
     }
 
     testOptions {

@@ -220,6 +220,14 @@ The release bundle is written to `build\windows\x64\runner\Release\kawi.exe`. Fo
 
 The compiled APK is written to `build/app/outputs/flutter-apk/app-release.apk`.
 
+> **R8 / ProGuard requirement for Kokoro TTS:** Android release builds enable R8 shrinking/obfuscation, and `onnxruntime-android:1.32.0`'s bundled `proguard.txt` omits the `ai.onnxruntime.*` classes resolved via JNI by `libonnxruntime4j_jni.so`. Kawi enforces `-keep class ai.onnxruntime.** { *; }` (and keeps `com.masicai.flutteronnxruntime.FlutterOnnxruntimePlugin`) in both `plugins/flutter_onnxruntime/android/consumer-rules.pro` and `android/app/proguard-rules.pro` (wired in `android/app/build.gradle.kts` via `getDefaultProguardFile("proguard-android-optimize.txt")` for AGP 9+). After a release build, verify the R8 outputs with:
+>
+> ```bash
+> bash ./scripts/verify_android_r8_mapping.sh
+> ```
+>
+> Release CI runs this check automatically after `flutter build apk --release`.
+
 ## Contributing and documentation
 
 - **Contributing guide:** See [CONTRIBUTING.md](CONTRIBUTING.md) for the branch workflow, code checks, and pull request guidelines.

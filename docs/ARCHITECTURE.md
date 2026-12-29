@@ -43,6 +43,7 @@ kawi/
 ### 3. Offline neural TTS (`lib/features/tts/`)
 - `voice_manager_service.dart` & `kokoro_model_storage.dart` manage downloaded Piper and Kokoro voice models locally.
 - `tts_engine_bridge.dart` abstracts `PiperEngineBridge` (via `plugins/piper_tts`) and `KokoroEngineBridge` (via `plugins/flutter_onnxruntime`, with automatic fallback to Piper if ONNX initialization fails).
+- **Android release R8 keep rules:** Because `libonnxruntime4j_jni.so` resolves `ai.onnxruntime.*` classes via JNI (`FindClass`/`GetMethodID`) and `onnxruntime-android:1.32.0`'s bundled `proguard.txt` omits them, `-keep class ai.onnxruntime.** { *; }` and `-keep class com.masicai.flutteronnxruntime.FlutterOnnxruntimePlugin { *; }` are enforced in both `plugins/flutter_onnxruntime/android/consumer-rules.pro` and `android/app/proguard-rules.pro` (using `proguard-android-optimize.txt` under AGP 9+). Verify release outputs with `bash ./scripts/verify_android_r8_mapping.sh` (run automatically in `.github/workflows/release.yml`).
 - `tts_isolate_worker.dart` runs neural synthesis off the UI thread, streaming synthesized PCM/WAV audio to `audio_playback_service.dart` (`audioplayers`). On Android, `media_session_bridge.dart` wires lock-screen and notification media controls.
 - `tts_session_provider.dart` decouples playback from visual reading so users can browse pages or switch tabs without interrupting speech.
 

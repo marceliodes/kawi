@@ -1,0 +1,224 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  group('Android R8 keep rules for Kokoro TTS / ONNX Runtime', () {
+    const ortKeepRule = '-keep class ai.onnxruntime.** { *; }';
+    const pluginKeepRule =
+        '-keep class com.masicai.flutteronnxruntime.FlutterOnnxruntimePlugin '
+        '{ *; }';
+
+    test('app and vendored plugin rule files declare required keep rules', () {
+      final ruleFiles = <String>[
+        'android/app/proguard-rules.pro',
+        'plugins/flutter_onnxruntime/android/consumer-rules.pro',
+      ];
+
+      for (final relativePath in ruleFiles) {
+        final file = File(relativePath);
+        expect(file.existsSync(), isTrue, reason: '$relativePath must exist');
+        final content = file.readAsStringSync();
+        expect(
+          content,
+          contains(ortKeepRule),
+          reason: '$relativePath must keep ai.onnxruntime.**',
+        );
+        expect(
+          content,
+          contains(pluginKeepRule),
+          reason: '$relativePath must keep FlutterOnnxruntimePlugin',
+        );
+      }
+    });
+
+    test(
+      'android/app/build.gradle.kts wires release proguardFiles for AGP 9',
+      () {
+        final gradleFile = File('android/app/build.gradle.kts');
+        expect(gradleFile.existsSync(), isTrue);
+        final content = gradleFile.readAsStringSync();
+
+        expect(
+          content,
+          contains('getDefaultProguardFile("proguard-android-optimize.txt")'),
+        );
+        expect(content, contains('"proguard-rules.pro"'));
+        expect(content, isNot(contains('"proguard-android.txt"')));
+        expect(content, isNot(contains("'proguard-android.txt'")));
+        expect(
+          RegExp(
+            r'buildTypes\s*\{[\s\S]*?release\s*\{[\s\S]*?proguardFiles\s*\(',
+          ).hasMatch(content),
+          isTrue,
+          reason: 'buildTypes.release must invoke proguardFiles(...)',
+        );
+      },
+    );
+
+    test('flutter_onnxruntime build.gradle declares consumerProguardFiles', () {
+      final gradleFile = File(
+        'plugins/flutter_onnxruntime/android/build.gradle',
+      );
+      expect(gradleFile.existsSync(), isTrue);
+      final content = gradleFile.readAsStringSync();
+
+      expect(
+        RegExp(
+          r'defaultConfig\s*\{[\s\S]*?consumerProguardFiles\s+"consumer-rules\.pro"',
+        ).hasMatch(content),
+        isTrue,
+        reason: 'defaultConfig must wire consumerProguardFiles "consumer-rules.pro"',
+      );
+    });
+
+    test('release workflow invokes verify_android_r8_mapping.sh via bash', () {
+      final workflowFile = File('.github/workflows/release.yml');
+      expect(workflowFile.existsSync(), isTrue);
+      final content = workflowFile.readAsStringSync();
+
+      expect(content, contains('bash ./scripts/verify_android_r8_mapping.sh'));
+    });
+
+    test('verify_android_r8_mapping.sh validates valid, synthesized, and broken R8 outputs', () async {
+      final scriptFile = File('scripts/verify_android_r8_mapping.sh');
+      expect(scriptFile.existsSync(), isTrue);
+
+      final tempDir = Directory.systemTemp.createTempSync('kawi_r8_verify_');
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      Future<ProcessResult> runScript(String mappingPath) {
+        return Process.run('bash', [scriptFile.path, mappingPath]);
+      }
+
+      void writeValidDiagnostics(Directory dir) {
+        File('${dir.path}/configuration.txt')
+            .writeAsStringSync('-keep class ai.onnxruntime.** { *; }\n');
+        // Include >128 KB of trailing seed entries (matching real AGP 9.1.1
+        // seeds.txt size) plus CRLF/trailing-colon variants to guard against
+        // pipefail/SIGPIPE regressions.
+        final seedPadding = List.filled(
+          4000,
+          'com.example.generated.SomeKeptClassName',
+        );
+        File('${dir.path}/seeds.txt').writeAsStringSync(
+          [
+            'ai.onnxruntime.TensorInfo',
+            'ai.onnxruntime.OnnxTensor:',
+            '  ai.onnxruntime.OrtSession  \r',
+            'ai.onnxruntime.NodeInfo',
+            'ai.onnxruntime.OrtException',
+            ...seedPadding,
+          ].join('\n'),
+        );
+        File('${dir.path}/usage.txt').writeAsStringSync(
+          [
+            'com.example.UnusedHelper',
+            'ai.onnxruntime.Foo\$\$ExternalSyntheticLambda0',
+            'ai.onnxruntime.OrtSession-IA',
+            'ai.onnxruntime.OrtSession-CC',
+          ].join('\n'),
+        );
+      }
+
+      // 1) Valid mapping + synthesized helpers + inlined external frame passes.
+      final validDir = Directory('${tempDir.path}/valid')..createSync();
+      writeValidDiagnostics(validDir);
+      final validMapping = File('${validDir.path}/mapping.txt')
+        ..writeAsStringSync('''
+# compiler: R8
+ai.onnxruntime.TensorInfo -> ai.onnxruntime.TensorInfo:
+# {"id":"sourceFile","fileName":"TensorInfo.java"}
+    long[] shape -> shape
+    1:1:void java.util.Objects.requireNonNull(java.lang.Object):50:50 -> <init>
+    1:1:void <init>(long[],int):10:10 -> <init>
+    1:1:long[] getShape():20:20 -> getShape
+    1:1:void lambda\$init\$0():30:30 -> a
+    # {"id":"com.android.tools.r8.synthesized"}
+ai.onnxruntime.TensorInfo\$\$ExternalSyntheticLambda0 -> ai.onnxruntime.a:
+    1:1:void apply():1:1 -> a
+ai.onnxruntime.SynthesizedAfterHeader -> ai.onnxruntime.b:
+# {"id":"sourceFile","fileName":"R8\$\$SyntheticClass"}
+# {"id":"com.android.tools.r8.synthesized"}
+    1:1:void run():1:1 -> a
+# {"id":"com.android.tools.r8.synthesized"}
+ai.onnxruntime.SynthesizedBeforeHeader -> ai.onnxruntime.c:
+    1:1:void call():1:1 -> a
+''');
+      final validResult = await runScript(validMapping.path);
+      expect(
+        validResult.exitCode,
+        equals(0),
+        reason: 'Expected pass, got stderr: ${validResult.stderr}',
+      );
+
+      // 2) Obfuscated ai.onnxruntime.TensorInfo class fails even immediately
+      //    after an ExternalSynthetic class carrying a synthesized comment.
+      final renamedClassDir = Directory('${tempDir.path}/renamed_class')
+        ..createSync();
+      final renamedClassMapping = File('${renamedClassDir.path}/mapping.txt')
+        ..writeAsStringSync('''
+ai.onnxruntime.Helper\$\$ExternalSyntheticLambda0 -> ai.onnxruntime.z:
+# {"id":"com.android.tools.r8.synthesized"}
+    1:1:void apply():1:1 -> a
+ai.onnxruntime.TensorInfo -> a.b.c:
+    long[] shape -> shape
+''');
+      final renamedClassResult = await runScript(renamedClassMapping.path);
+      expect(renamedClassResult.exitCode, isNonZero);
+      expect(
+        renamedClassResult.stderr.toString(),
+        contains('ai.onnxruntime.TensorInfo'),
+      );
+
+      // 3) Obfuscated member inside kept ai.onnxruntime.TensorInfo fails.
+      final renamedMemberDir = Directory('${tempDir.path}/renamed_member')
+        ..createSync();
+      final renamedMemberMapping = File('${renamedMemberDir.path}/mapping.txt')
+        ..writeAsStringSync('''
+ai.onnxruntime.TensorInfo -> ai.onnxruntime.TensorInfo:
+    1:1:long[] getShape():20:20 -> a
+''');
+      final renamedMemberResult = await runScript(renamedMemberMapping.path);
+      expect(renamedMemberResult.exitCode, isNonZero);
+      expect(renamedMemberResult.stderr.toString(), contains('getShape'));
+
+      // 4) Stripped ai.onnxruntime.TensorInfo in usage.txt fails.
+      final strippedDir = Directory('${tempDir.path}/stripped')..createSync();
+      writeValidDiagnostics(strippedDir);
+      File('${strippedDir.path}/usage.txt')
+          .writeAsStringSync('ai.onnxruntime.TensorInfo\n');
+      final strippedMapping = File('${strippedDir.path}/mapping.txt')
+        ..writeAsStringSync(
+          'ai.onnxruntime.OrtSession -> ai.onnxruntime.OrtSession:\n',
+        );
+      final strippedResult = await runScript(strippedMapping.path);
+      expect(strippedResult.exitCode, isNonZero);
+      expect(
+        strippedResult.stderr.toString(),
+        contains('ai.onnxruntime.TensorInfo'),
+      );
+
+      // 5) Missing core JNI class in seeds.txt fails.
+      final missingSeedDir = Directory('${tempDir.path}/missing_seed')
+        ..createSync();
+      writeValidDiagnostics(missingSeedDir);
+      File('${missingSeedDir.path}/seeds.txt')
+          .writeAsStringSync('ai.onnxruntime.OrtSession\n');
+      final missingSeedMapping = File('${missingSeedDir.path}/mapping.txt')
+        ..writeAsStringSync(
+          'ai.onnxruntime.OrtSession -> ai.onnxruntime.OrtSession:\n',
+        );
+      final missingSeedResult = await runScript(missingSeedMapping.path);
+      expect(missingSeedResult.exitCode, isNonZero);
+      expect(
+        missingSeedResult.stderr.toString(),
+        contains('ai.onnxruntime.TensorInfo'),
+      );
+    }, skip: Platform.isWindows);
+  });
+}

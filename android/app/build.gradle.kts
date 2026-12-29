@@ -62,6 +62,10 @@ android {
 
     buildTypes {
         release {
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             if (hasKeystoreProperties) {
                 signingConfig = signingConfigs.getByName("release")
             } else if (System.getenv("CI") == "true") {

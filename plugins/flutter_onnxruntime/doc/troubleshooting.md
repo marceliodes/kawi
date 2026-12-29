@@ -4,14 +4,14 @@ Common issues and their solutions.
 
 
 ## Android
-* `JNI DETECTED ERROR IN APPLICATION: mid == null`
-    For Android consumers using the library with R8-minimized builds, currently you need to add the following line to your `proguard-rules.pro` inside your Android project at `android/app/` ([reference](https://onnxruntime.ai/docs/build/android.html#note-proguard-rules-for-r8-minimization-android-app-builds-to-work))
+* `JNI DETECTED ERROR IN APPLICATION: mid == null` / `java_class == null in call to GetMethodID`
+    This vendored `flutter_onnxruntime` plugin now ships `android/consumer-rules.pro` (wired via `consumerProguardFiles "consumer-rules.pro"`) to keep `ai.onnxruntime.**` and `com.masicai.flutteronnxruntime.FlutterOnnxruntimePlugin` automatically for R8-minified builds. Consuming apps should also ensure `buildTypes.release` includes their `proguard-rules.pro` via `proguardFiles` (using `getDefaultProguardFile("proguard-android-optimize.txt")` on AGP 9+; `proguard-android.txt` was removed in AGP 9) with ([reference](https://onnxruntime.ai/docs/build/android.html#note-proguard-rules-for-r8-minimization-android-app-builds-to-work)):
     ```
     -keep class ai.onnxruntime.** { *; }
     ```
-    or run the below bash command from the project root:
+    After building a release APK in Kawi, verify `mapping.txt` (and sibling `configuration.txt`, `seeds.txt`, and `usage.txt` if present) with:
     ```bash
-    echo "-keep class ai.onnxruntime.** { *; }" > android/app/proguard-rules.pro
+    bash ./scripts/verify_android_r8_mapping.sh
     ```
 * `...Module was compiled with an incompatible version of Kotlin. The binary version of its metadata is 2.1.0, expected version is 1.8.0`: update your Kotlin version to 2.1.0 in `android/settings.gradle.kts`:
     ```kotlin
