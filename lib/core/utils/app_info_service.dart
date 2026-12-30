@@ -16,8 +16,8 @@ class KawiAppInfo {
   });
 
   static const String defaultAppId = 'id.web.marcelio.kawi';
-  static const String fallbackVersion = '1.5.0';
-  static const String fallbackBuildNumber = '8';
+  static const String fallbackVersion = '1.6.0';
+  static const String fallbackBuildNumber = '9';
 
   final String appName;
   final String appId;

@@ -2,6 +2,26 @@
 
 All notable changes to Kawi are documented in this file.
 
+## [1.6.0] - 2026-12-31
+
+### Added
+- **Live On-Device Voice Preview:** Audition installed Piper voices and Kokoro speaker styles directly from the Voice Manager and Settings → Audio tab using Kawi's live local synthesis pipeline (zero bundled audio assets, doubling as a hardware self-test), with single-isolate serialization, warm Kokoro `OrtSession` reuse across speakers, non-destructive auditioning that preserves persisted voice settings, safe book pause/resume at sentence boundaries, instant cancellation, and honest Kokoro error reporting.
+- **Per-Voice Storage Clarity:** Added asynchronous on-disk byte accounting per installed Piper voice (`.onnx`, `.onnx.json`, and sidecars) and for the shared Kokoro bundle (`Kokoro-82M-ONNX/` + `espeak-ng-data/`), with unambiguous installed engine/voice summaries and automatic post-download/delete refreshes in the Voice Manager.
+- **Active TTS Status in About & Diagnostics:** Added a compact read-only **TTS Status** card in **Settings → About** (active engine/voice, acceleration mode, resolved execution provider + fallback status, blacklisted EPs, and installed voice storage) backed by `TtsDiagnosticStatus` and `DiagnosticLogCoordinator.buildDebugInfo(...)` so UI previews, clipboard Markdown, and exported `.txt` logs stay in lockstep.
+- **Android TTS Hardware Acceleration Controls:** Added **Auto**, **CPU Only**, and **Experimental** acceleration modes with 4-layer automatic fallback, scoped per-runtime EP blacklisting (`TtsAccelerationGuard`), rolling median RTF telemetry, and Helio G99 hardware benchmarks (`docs/TTS_HW_ACCEL_BENCHMARKS.md`).
+- **Release Verification Scripts:** Added `scripts/verify_android_r8_mapping.sh`, `scripts/verify_android_apk_abis.sh`, and `scripts/verify_linux_bundle.sh` wired into `.github/workflows/release.yml` with automated unit-test coverage.
+
+### Changed & Performance
+- **Android ARM64 APK Size Reduction (-72.4 MB / -38.4%):** Reduced the Android `arm64-v8a` release APK from `188.8 MB` to `116.3 MB` by overriding Flutter Gradle Plugin's default `ndk.abiFilters` to `arm64-v8a` (stripping leaked `armeabi-v7a` and `x86_64` binaries) and dropping unused `-DANDROID_STL=c++_shared` from pure-C `flutter_kokoro_tts`.
+- **Audio Tab Deduplication:** Consolidated Kokoro into a single `Kokoro Neural` top dropdown entry in Settings → Audio with a conditional `Speaker Style:` dropdown and `last_kokoro_voice_id` persistence across Piper/Kokoro switches.
+- **Android 15/16 Edge-to-Edge & HyperOS 3 Compatibility:** Adopted `WindowCompat.setDecorFitsSystemWindows`, `SystemUiMode.edgeToEdge`, theme-matched `SystemUiOverlayStyle`, predictive back support, and safe-area/cutout/keyboard inset handling across Library, Reader, and Modals.
+- **AGP 9 Built-in Kotlin Migration:** Enabled `android.builtInKotlin=true`, pinned KGP `2.4.20`, and vendored FFI-only `plugins/flutter_kokoro_tts` with 16 KB page-size alignment (`-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON`).
+- **Linux Portable Bundle Hygiene:** Standardized `$ORIGIN` `RUNPATH` entries, removed unused `libdartjni.so` from Linux builds, and aligned Wayland `app_id` with `id.web.marcelio.kawi.desktop`.
+- **UI & Codebase Quality:** Completed the `material_ui` migration, burned down static analysis findings from `160` to `0` under `flutter analyze --fatal-infos`, and expanded the automated test suite to `729` passing tests.
+
+### Fixed
+- **Android Release-Only R8 JNI Crash:** Fixed Kokoro `OrtSession.run` crashes in minified Android release builds by adding `ai.onnxruntime.**` and `FlutterOnnxruntimePlugin` keep rules in both app ProGuard rules and `flutter_onnxruntime` consumer rules, guarded by `scripts/verify_android_r8_mapping.sh`.
+
 ## [1.5.0] - 2026-12-26
 
 ### Added
