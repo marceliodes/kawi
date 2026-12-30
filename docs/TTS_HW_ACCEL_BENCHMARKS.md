@@ -165,6 +165,24 @@ All 11 `arm64-v8a` `.so` libraries packaged in Android builds passed 16 KB (`0x4
 
 ---
 
+### Phase 2 Step 4: Android Piper Execution Provider A/B (Helio G99, ORT 1.32.0)
+
+Verified on-device Android 14 (`UP1A.231005.007`, `android_arm64`, `--profile` build, 3 runs/sentence, MediaTek Helio G99 8-core `big.LITTLE`) comparing Kokoro CPU baseline against Piper (`piper-en_US-amy-medium.onnx`, 60.3 MB) across Tuned CPU, XNNPACK, and NNAPI:
+
+| Engine / Configuration | Cold Init (ms) | First Infer (ms) | Short (RTF) | Medium (RTF) | Long (RTF) | Peak RSS (MB) | Sanity / Verdict |
+| :--- | ---: | ---: | :--- | :--- | :--- | ---: | :--- |
+| **Kokoro CPU** (`model_quantized.onnx`, 88.1 MB, `intraOp=2, interOp=1, memPattern=OFF`) | 1,584.3–1,650.2 | 4,004.3–4,072.9 | 0.689x–0.693x | 0.693x–0.751x | 0.717x–0.719x | 668.3–701.6 | PASS (10/10) **[ANDROID DEFAULT]** |
+| **Piper Tuned CPU** (`piper-en_US-amy-medium.onnx`, 60.3 MB, `intraOp=2, interOp=1, ORT_ENABLE_EXTENDED`) | **877.3–997.8** | **718.3–845.0** | **0.158x–0.184x** | **0.156x–0.170x** | **0.160x–0.162x** | — | **PASS (10/10) [AUTO DEFAULT]** |
+| **Piper XNNPACK** (`xnnThreads=2, ORT 1/1, ORT_ENABLE_EXTENDED`) | 2,014.0 | 1,474.2 | 0.297x | 0.318x | 0.320x | 504.4 | PASS (10/10) (~2x slower than Tuned CPU) |
+| **Piper NNAPI** (`CPU_DISABLED, intraOp=1, interOp=1`) | FAIL (`code: -1`) | — | — | — | — | — | **[NO-GO]** (caught cleanly) |
+
+**Why `Auto` stays mapped to Tuned CPU**:
+- **vs XNNPACK**: Tuned CPU (`intraOp=2, interOp=1, ORT_ENABLE_EXTENDED`) is roughly **2x faster** across every sentence length (`0.156x–0.184x` vs `0.297x–0.320x` RTF), with **>2x faster** Cold Init (`877.3–997.8 ms` vs `2,014.0 ms`) and nearly **2x faster** First Infer (`718.3–845.0 ms` vs `1,474.2 ms`).
+- **vs NNAPI**: On Helio G99 / MediaTek Android 14, MediaTek NNAPI shims (`mtk-gpu_shim`, `mtk-neuron_shim`) reject the Piper graph at session initialization (`code: -1`). The C++ FFI exception guard catches `Ort::Exception` cleanly without aborting the process, confirming NNAPI is `[NO-GO]` for Piper on this hardware.
+- `TtsAccelerationGuard` therefore keeps `Auto` mapped to Tuned CPU on Android while leaving `Experimental` (XNNPACK) strictly opt-in for manual A/B benchmarking.
+
+---
+
 ### Final Phase 2 Production Defaults
 
 | Subsystem | Desktop (Linux / Windows) | Android (`arm64`) |
@@ -175,6 +193,6 @@ All 11 `arm64-v8a` `.so` libraries packaged in Android builds passed 16 KB (`0x4
 | **Kokoro Memory Arena (`useArena`)** | `false` | `false` |
 | **Kokoro Memory Pattern (`enableMemPattern`)** | `null` (ORT default `ON`) | `false` (`OFF` by default) |
 | **Threading (`computeOnnxThreadConfig()`)** | Dedicated native FIFO worker queue; `<= 3` cores: `1`; `4` cores: `2`; `5-8` cores: `cores - 3`; `> 8` cores: `(cores - 4).clamp(4, 6)`; `interOp=1` | Native async executor; `<= 4` cores: `1`; `> 4` cores: `2` (`big.LITTLE` cap); `interOp=1` |
-| **Piper Session Options** | `computeOnnxThreadConfig()`, `DisableCpuMemArena()`, `DisableMemPattern()`, `ORT_ENABLE_EXTENDED` | `computeOnnxThreadConfig()`, `DisableCpuMemArena()`, `DisableMemPattern()`, `ORT_ENABLE_EXTENDED` |
+| **Piper Session Options** | `computeOnnxThreadConfig()`, `DisableCpuMemArena()`, `DisableMemPattern()`, `ORT_ENABLE_EXTENDED` | CPU EP (`Auto` default; XNNPACK ~2x slower, NNAPI `[NO-GO]` on Helio G99); `computeOnnxThreadConfig()`, `DisableCpuMemArena()`, `DisableMemPattern()`, `ORT_ENABLE_EXTENDED` |
 | **WebGPU Status** | Opt-in R&D only (`ORT_ENABLE_WEBGPU_EP=OFF`, 0 bytes added to release bundles) | Opt-in R&D only (`[NO-GO]` on Mali-G57 MC2; 0 bytes added via plugin EP) |
 | **Benchmark Harness Defaults** | Aligned to production (`Auto` threads, `MemPattern` `Auto (ON)`, Piper `ORT_ENABLE_EXTENDED`); `on`, `off`, and `default` selectable for A/B testing | Aligned to production (`Auto` threads, `MemPattern` `Auto (OFF)`, Piper `ORT_ENABLE_EXTENDED`); `on`, `off`, and `default` selectable for A/B testing |
