@@ -25,6 +25,7 @@ class VoiceManagerScreen extends ConsumerWidget {
     return showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (context) => const VoiceManagerScreen(),
     );
@@ -34,6 +35,7 @@ class VoiceManagerScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = ReaderTheme.of(context);
     final voiceState = ref.watch(voiceManagerProvider);
+    final mediaPadding = MediaQuery.paddingOf(context);
 
     return Container(
       constraints: BoxConstraints(
@@ -72,9 +74,11 @@ class VoiceManagerScreen extends ConsumerWidget {
 
           // Header
           Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: Spacing.lg,
-              vertical: Spacing.xs,
+            padding: EdgeInsets.fromLTRB(
+              Spacing.lg + mediaPadding.left,
+              Spacing.xs,
+              Spacing.lg + mediaPadding.right,
+              Spacing.xs,
             ),
             child: Row(
               children: [
@@ -125,7 +129,12 @@ class VoiceManagerScreen extends ConsumerWidget {
                     ),
                   )
                 : ListView(
-                    padding: const EdgeInsets.all(Spacing.md),
+                    padding: EdgeInsets.fromLTRB(
+                      Spacing.md + mediaPadding.left,
+                      Spacing.md,
+                      Spacing.md + mediaPadding.right,
+                      Spacing.md + mediaPadding.bottom,
+                    ),
                     children: [
                       // Zero-Model warning banner
                       if (!voiceState.hasInstalledModels)

@@ -96,9 +96,10 @@ class _HighlightNoteDialogState extends State<HighlightNoteDialog> {
       ),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 480),
-        child: Padding(
-          padding: const EdgeInsets.all(Spacing.md),
-          child: Column(
+        child: SingleChildScrollView(
+          child: Padding(
+            padding: const EdgeInsets.all(Spacing.md),
+            child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -312,6 +313,7 @@ class _HighlightNoteDialogState extends State<HighlightNoteDialog> {
                 ],
               ),
             ],
+          ),
           ),
         ),
       ),

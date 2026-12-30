@@ -26,9 +26,11 @@ class SidebarWidget extends ConsumerWidget {
         color: theme.bgCanvas,
         border: Border(right: BorderSide(color: theme.borderSubtle)),
       ),
-      child: Padding(
-        padding: const EdgeInsets.all(Spacing.md),
-        child: Column(
+      child: SafeArea(
+        right: false,
+        child: Padding(
+          padding: const EdgeInsets.all(Spacing.md),
+          child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const SizedBox(height: Spacing.lg),
@@ -141,6 +143,7 @@ class SidebarWidget extends ConsumerWidget {
             ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -410,6 +413,7 @@ class _ShelfNameDialogState extends State<_ShelfNameDialog> {
 
     return RepaintBoundary(
       child: AlertDialog(
+        scrollable: true,
         backgroundColor: theme.bgCard,
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(

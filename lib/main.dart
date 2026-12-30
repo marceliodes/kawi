@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -22,6 +23,11 @@ final GlobalKey<NavigatorState> kawiNavigatorKey = GlobalKey<NavigatorState>();
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  final isFlutterTest =
+      !kIsWeb && Platform.environment.containsKey('FLUTTER_TEST');
+  if (!kIsWeb && Platform.isAndroid && !isFlutterTest) {
+    unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+  }
   _configureImageCacheForDevice();
   _initializeErrorLogging();
   runApp(const ProviderScope(child: KawiApp()));
@@ -177,6 +183,10 @@ class _MaterialShell extends StatelessWidget {
       title: 'Kawi',
       debugShowCheckedModeBanner: false,
       theme: readerTheme.toMaterialTheme(),
+      builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
+        value: readerTheme.systemUiOverlayStyle,
+        child: child ?? const SizedBox.shrink(),
+      ),
       home: const KawiShell(),
     );
   }

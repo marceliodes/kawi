@@ -171,8 +171,11 @@ class _TtsControlBarState extends ConsumerState<TtsControlBar> {
     final hasSentences = ttsState.totalSentences > 0;
     final currentSpeed = ttsState.speechRate;
 
+    final mediaPadding = MediaQuery.paddingOf(context);
     final isCompact = MediaQuery.sizeOf(context).width < 420.0;
-    final maxPillWidth = (MediaQuery.sizeOf(context).width - (isCompact ? 12.0 : 16.0))
+    final maxPillWidth = (MediaQuery.sizeOf(context).width -
+            mediaPadding.horizontal -
+            (isCompact ? 12.0 : 16.0))
         .clamp(240.0, 620.0);
     final isSleepTimerActive = ref.watch(
       ttsSleepTimerProvider.select((s) => s.isActive),

@@ -2146,13 +2146,17 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
             ),
             body: LayoutBuilder(
               builder: (context, constraints) {
+                final mediaPadding = MediaQuery.paddingOf(context);
                 final columnWidth = EpubPaginationMetrics.computeColumnWidth(
                   viewportWidth: constraints.maxWidth,
                   horizontalPadding: settings.horizontalPadding,
                   maxContentWidth: settings.contentMaxWidth,
+                  horizontalInset: mediaPadding.horizontal,
                 );
                 final columnHeight = EpubPaginationMetrics.computeColumnHeight(
                   constraints.maxHeight,
+                  topInset: mediaPadding.top,
+                  bottomInset: mediaPadding.bottom,
                 );
                 _currentColumnWidth = columnWidth;
                 _currentColumnHeight = columnHeight;
@@ -2479,13 +2483,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                     // Floating Search HUD (Ctrl+F)
                     if (_isSearchHudVisible)
                       Positioned(
-                        top:
-                            (isMobile
-                                ? MediaQuery.paddingOf(context).top
-                                : 0) +
-                            (_isChromeVisible ? 64 : 16),
-                        left: isMobile ? Spacing.md : null,
-                        right: isMobile ? Spacing.md : 24,
+                        top: mediaPadding.top + (_isChromeVisible ? 64 : 16),
+                        left: isMobile ? Spacing.md + mediaPadding.left : null,
+                        right: (isMobile ? Spacing.md : 24) + mediaPadding.right,
                         child: RepaintBoundary(
                           child: ReaderSearchHud(
                             onClose: () {
@@ -2542,8 +2542,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       padding: EdgeInsets.only(
         top: MediaQuery.paddingOf(context).top + Spacing.xs,
         bottom: Spacing.xs,
-        left: Spacing.md,
-        right: Spacing.md,
+        left: Spacing.md + MediaQuery.paddingOf(context).left,
+        right: Spacing.md + MediaQuery.paddingOf(context).right,
       ),
       child: Row(
         children: [

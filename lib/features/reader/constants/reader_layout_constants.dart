@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 /// Single source of truth for EPUB pagination viewport measurements and padding metrics.
@@ -49,20 +51,38 @@ abstract final class EpubPaginationMetrics {
     height: 1.0,
   );
 
+  /// Effective top padding taking system status bar / cutout insets into account.
+  /// Keeps the existing [topPadding] floor (64.0) for standard status bars and desktop.
+  static double effectiveTopPadding(double topInset) =>
+      math.max(topPadding, topInset + 16.0);
+
+  /// Effective bottom padding taking navigation bar insets into account.
+  static double effectiveBottomPadding(double bottomInset) =>
+      bottomPadding + bottomInset;
+
   /// Calculates the exact content column width for pagination and canvas constraints.
   static double computeColumnWidth({
     required double viewportWidth,
     required double horizontalPadding,
     required double maxContentWidth,
+    double horizontalInset = 0.0,
   }) {
-    return (viewportWidth - (horizontalPadding * 2)).clamp(
+    return (viewportWidth - horizontalInset - (horizontalPadding * 2)).clamp(
       100.0,
       maxContentWidth,
     );
   }
 
   /// Calculates the exact content column height for pagination and canvas constraints.
-  static double computeColumnHeight(double viewportHeight) {
-    return (viewportHeight - verticalChromeHeight).clamp(100.0, viewportHeight);
+  static double computeColumnHeight(
+    double viewportHeight, {
+    double topInset = 0.0,
+    double bottomInset = 0.0,
+  }) {
+    final verticalChrome =
+        effectiveTopPadding(topInset) +
+        effectiveBottomPadding(bottomInset) +
+        pageHeaderHeight;
+    return (viewportHeight - verticalChrome).clamp(100.0, viewportHeight);
   }
 }

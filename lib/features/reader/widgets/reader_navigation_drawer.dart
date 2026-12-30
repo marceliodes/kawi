@@ -235,12 +235,18 @@ class _ReaderNavigationDrawerState
     final isQueryNotEmpty =
         isTextSearchable && _searchController.text.trim().isNotEmpty;
 
+    final keyboardBottom = MediaQuery.viewInsetsOf(context).bottom;
+
     return Drawer(
       backgroundColor: theme.bgCard,
       surfaceTintColor: Colors.transparent,
       width: 360,
-      child: SafeArea(
-        child: Column(
+      child: AnimatedPadding(
+        duration: const Duration(milliseconds: 120),
+        curve: Curves.easeOut,
+        padding: EdgeInsets.only(bottom: keyboardBottom),
+        child: SafeArea(
+          child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             // Drawer Top Bar: 3 Tabs & Close Button
@@ -274,6 +280,7 @@ class _ReaderNavigationDrawerState
                     },
             ),
           ],
+        ),
         ),
       ),
     );

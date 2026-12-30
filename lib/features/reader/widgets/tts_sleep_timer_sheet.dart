@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
@@ -24,6 +26,7 @@ abstract final class TtsSleepTimerPicker {
       await showModalBottomSheet<void>(
         context: context,
         isScrollControlled: true,
+        useSafeArea: true,
         backgroundColor: Colors.transparent,
         builder: (sheetContext) {
           return ReaderTheme(
@@ -61,10 +64,14 @@ abstract final class TtsSleepTimerPicker {
                         borderRadius: BorderRadius.circular(2),
                       ),
                     ),
-                    TtsSleepTimerMenuContent(
-                      isReflowable: isReflowable,
-                      documentId: documentId,
-                      onClose: () => Navigator.of(sheetContext).pop(),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        child: TtsSleepTimerMenuContent(
+                          isReflowable: isReflowable,
+                          documentId: documentId,
+                          onClose: () => Navigator.of(sheetContext).pop(),
+                        ),
+                      ),
                     ),
                   ],
                 ),
@@ -129,23 +136,32 @@ class _SleepTimerPopoverRoute extends PopupRoute<void> {
     Animation<double> secondaryAnimation,
   ) {
     final screen = MediaQuery.sizeOf(context);
+    final mediaPadding = MediaQuery.paddingOf(context);
     const double popoverWidth = 264.0;
     const double margin = 12.0;
+
+    final double minLeft = mediaPadding.left + margin;
+    final double maxLeft = math.max(
+      minLeft,
+      screen.width - mediaPadding.right - popoverWidth - margin,
+    );
+    final double minBottom = mediaPadding.bottom + margin;
+    final double maxBottom = math.max(
+      minBottom,
+      screen.height - mediaPadding.top - 100.0,
+    );
 
     final double left;
     final double bottom;
     if (anchorRect != null) {
-      left = (anchorRect!.center.dx - popoverWidth / 2).clamp(
-        margin,
-        (screen.width - popoverWidth - margin).clamp(margin, screen.width),
-      );
+      left = (anchorRect!.center.dx - popoverWidth / 2).clamp(minLeft, maxLeft);
       bottom = (screen.height - anchorRect!.top + 10.0).clamp(
-        margin,
-        screen.height - 100.0,
+        minBottom,
+        maxBottom,
       );
     } else {
-      left = (screen.width - popoverWidth) / 2;
-      bottom = 96.0;
+      left = ((screen.width - popoverWidth) / 2).clamp(minLeft, maxLeft);
+      bottom = math.max(minBottom, 96.0);
     }
 
     return ReaderTheme(

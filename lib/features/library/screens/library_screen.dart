@@ -147,7 +147,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
 
     return Scaffold(
       backgroundColor: Colors.transparent,
-      body: Center(
+      body: SafeArea(
+        top: false,
+        child: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -268,6 +270,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
               ),
           ],
         ),
+        ),
       ),
     );
   }
@@ -297,6 +300,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     final allSelectedCompleted =
         selectedDocs.isNotEmpty && selectedDocs.every((doc) => doc.isCompleted);
 
+    final mediaPadding = MediaQuery.paddingOf(context);
+
     return PopScope(
       canPop: !_isSelectionMode,
       onPopInvokedWithResult: (didPop, _) {
@@ -318,9 +323,11 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         child: Scaffold(
           backgroundColor: Colors.transparent,
           body: Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: Spacing.lg,
-              vertical: Spacing.md,
+            padding: EdgeInsets.fromLTRB(
+              Spacing.lg + mediaPadding.left,
+              Spacing.md + mediaPadding.top,
+              Spacing.lg + mediaPadding.right,
+              Spacing.md,
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -383,7 +390,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                             (baseAspect / (1.0 + (textScale - 1.0) * 0.45))
                                 .clamp(0.28, baseAspect);
                         return GridView.builder(
-                          padding: const EdgeInsets.only(bottom: Spacing.xl),
+                          padding: EdgeInsets.only(
+                            bottom: Spacing.xl + mediaPadding.bottom,
+                          ),
                           gridDelegate:
                               SliverGridDelegateWithMaxCrossAxisExtent(
                                 maxCrossAxisExtent: 180,

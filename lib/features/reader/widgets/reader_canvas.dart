@@ -2540,15 +2540,19 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
           child: _isEpub
               ? LayoutBuilder(
                   builder: (context, constraints) {
+                    final mediaPadding = MediaQuery.paddingOf(context);
                     final columnWidth =
                         EpubPaginationMetrics.computeColumnWidth(
                           viewportWidth: constraints.maxWidth,
                           horizontalPadding: widget.settings.horizontalPadding,
                           maxContentWidth: widget.settings.contentMaxWidth,
+                          horizontalInset: mediaPadding.horizontal,
                         );
                     final columnHeight =
                         EpubPaginationMetrics.computeColumnHeight(
                           constraints.maxHeight,
+                          topInset: mediaPadding.top,
+                          bottomInset: mediaPadding.bottom,
                         );
 
                     return isPaginated
@@ -2863,17 +2867,27 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
                 );
               }
 
-              return Align(
-                alignment: Alignment.topCenter,
-                child: SizedBox(
-                  width: columnWidth,
-                  height: double.infinity,
-                  child: Padding(
-                    padding: const EdgeInsets.only(
-                      top: EpubPaginationMetrics.topPadding,
-                      bottom: EpubPaginationMetrics.bottomPadding,
-                    ),
-                    child: ClipRect(
+              final mediaPadding = MediaQuery.paddingOf(context);
+              return Padding(
+                padding: EdgeInsets.only(
+                  left: mediaPadding.left,
+                  right: mediaPadding.right,
+                ),
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  child: SizedBox(
+                    width: columnWidth,
+                    height: double.infinity,
+                    child: Padding(
+                      padding: EdgeInsets.only(
+                        top: EpubPaginationMetrics.effectiveTopPadding(
+                          mediaPadding.top,
+                        ),
+                        bottom: EpubPaginationMetrics.effectiveBottomPadding(
+                          mediaPadding.bottom,
+                        ),
+                      ),
+                      child: ClipRect(
                       child: OverflowBox(
                         alignment: Alignment.topCenter,
                         minHeight: 0.0,
@@ -2949,6 +2963,7 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
                     ),
                   ),
                 ),
+              ),
               );
             },
           ),
@@ -2962,9 +2977,9 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
 
         // Default Page Progress Footer in Paginated Mode (smoothly cross-fades when TTS transport bar is visible)
         Positioned(
-          left: 0,
-          right: 0,
-          bottom: 0,
+          left: MediaQuery.paddingOf(context).left,
+          right: MediaQuery.paddingOf(context).right,
+          bottom: MediaQuery.paddingOf(context).bottom,
           height: EpubPaginationMetrics.bottomHeadroom,
           child: AnimatedOpacity(
             opacity:
@@ -3040,10 +3055,13 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
         minCacheExtent: 2500.0,
         physics: const AlwaysScrollableScrollPhysics(),
         padding: EdgeInsets.only(
-          left: horizontalPadding,
-          right: horizontalPadding,
-          top: Spacing.xl + 40.0,
-          bottom: 96.0,
+          left: horizontalPadding + MediaQuery.paddingOf(context).left,
+          right: horizontalPadding + MediaQuery.paddingOf(context).right,
+          top: math.max(
+            Spacing.xl + 40.0,
+            MediaQuery.paddingOf(context).top + Spacing.xl,
+          ),
+          bottom: 96.0 + MediaQuery.paddingOf(context).bottom,
         ),
         itemCount: totalChapters,
         itemBuilder: (context, chapterIdx) {
@@ -3155,10 +3173,14 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
               parent: const AlwaysScrollableScrollPhysics(),
             ),
             padding: EdgeInsets.only(
-              left: outerHorizontalPadding,
-              right: outerHorizontalPadding,
-              top: Spacing.xl + 40.0,
-              bottom: 96.0,
+              left: outerHorizontalPadding + MediaQuery.paddingOf(context).left,
+              right:
+                  outerHorizontalPadding + MediaQuery.paddingOf(context).right,
+              top: math.max(
+                Spacing.xl + 40.0,
+                MediaQuery.paddingOf(context).top + Spacing.xl,
+              ),
+              bottom: 96.0 + MediaQuery.paddingOf(context).bottom,
             ),
             itemCount: effectivePageCount,
             itemBuilder: (context, index) {
@@ -3266,9 +3288,15 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
                     final outerHorizontalPadding = isCompact
                         ? PdfPageLayoutMetrics.compactOuterHorizontalPadding
                         : widget.settings.horizontalPadding;
-                    const topPadding = Spacing.xl + 40.0;
-                    const bottomPadding =
-                        EpubPaginationMetrics.bottomHeadroom + Spacing.md;
+                    final mediaPadding = MediaQuery.paddingOf(context);
+                    final topPadding = math.max(
+                      Spacing.xl + 40.0,
+                      mediaPadding.top + Spacing.xl,
+                    );
+                    final bottomPadding =
+                        EpubPaginationMetrics.bottomHeadroom +
+                        Spacing.md +
+                        mediaPadding.bottom;
                     final minContentHeight =
                         (viewportConstraints.maxHeight -
                                 topPadding -
@@ -3286,9 +3314,9 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
                       scaledSheetWidth: metrics.scaledSheetWidth,
                       minContentHeight: minContentHeight,
                       padding: EdgeInsets.fromLTRB(
-                        outerHorizontalPadding,
+                        outerHorizontalPadding + mediaPadding.left,
                         topPadding,
-                        outerHorizontalPadding,
+                        outerHorizontalPadding + mediaPadding.right,
                         bottomPadding,
                       ),
                       shouldBlockScroll: _shouldBlockPdfScroll,
@@ -3317,9 +3345,9 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
 
           // Default Page Progress Footer for PDF/paginated mode (smoothly cross-fades when TTS transport bar is visible)
           Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
+            left: MediaQuery.paddingOf(context).left,
+            right: MediaQuery.paddingOf(context).right,
+            bottom: MediaQuery.paddingOf(context).bottom,
             height: EpubPaginationMetrics.bottomHeadroom,
             child: AnimatedOpacity(
               opacity:

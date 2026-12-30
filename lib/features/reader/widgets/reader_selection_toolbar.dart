@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
@@ -47,22 +49,35 @@ class ReaderSelectionToolbar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = ReaderTheme.of(context);
-    final screenSize = MediaQuery.of(context).size;
+    final screenSize = MediaQuery.sizeOf(context);
+    final mediaPadding = MediaQuery.paddingOf(context);
+    final bottomInset = math.max(
+      mediaPadding.bottom,
+      MediaQuery.viewInsetsOf(context).bottom,
+    );
 
     const double toolbarHeight = 44.0;
     const double toolbarWidth = 320.0;
-    final bool flipBelow = anchors.primaryAnchor.dy < 80.0;
+    final bool flipBelow =
+        anchors.primaryAnchor.dy < mediaPadding.top + toolbarHeight + 24.0;
 
     final double rawDy = flipBelow
         ? (anchors.secondaryAnchor?.dy ?? anchors.primaryAnchor.dy) + 12.0
         : anchors.primaryAnchor.dy - toolbarHeight - 12.0;
-    final double dy = rawDy.clamp(
-      12.0,
-      screenSize.height - toolbarHeight - 12.0,
+    final double minDy = mediaPadding.top + 12.0;
+    final double maxDy = math.max(
+      minDy,
+      screenSize.height - bottomInset - toolbarHeight - 12.0,
     );
+    final double dy = rawDy.clamp(minDy, maxDy);
 
     final double rawDx = anchors.primaryAnchor.dx - (toolbarWidth / 2);
-    final double dx = rawDx.clamp(16.0, screenSize.width - toolbarWidth - 16.0);
+    final double minDx = mediaPadding.left + 16.0;
+    final double maxDx = math.max(
+      minDx,
+      screenSize.width - mediaPadding.right - toolbarWidth - 16.0,
+    );
+    final double dx = rawDx.clamp(minDx, maxDx);
 
     return Stack(
       children: [
