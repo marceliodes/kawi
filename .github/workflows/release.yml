@@ -266,6 +266,7 @@ jobs:
           flutter pub get
           flutter build apk --release --target-platform android-arm64
           bash ./scripts/verify_android_r8_mapping.sh
+          bash ./scripts/verify_android_apk_abis.sh
           mkdir -p dist
           cp build/app/outputs/flutter-apk/app-release.apk \
             "dist/kawi-${VERSION}-android-arm64.apk"

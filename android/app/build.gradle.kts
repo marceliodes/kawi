@@ -14,6 +14,8 @@ val hasKeystoreProperties = keystorePropertiesFile.exists()
 if (hasKeystoreProperties) {
     FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
 }
+val isSplitPerAbi =
+    project.findProperty("split-per-abi")?.toString()?.toBoolean() == true
 
 android {
     namespace = "id.web.marcelio.kawi"
@@ -38,6 +40,18 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+
+        // Kawi targets arm64-v8a exclusively on Android (MuPDF, Piper, and Kokoro
+        // only ship arm64-v8a native libraries). Override Flutter Gradle Plugin's
+        // default PLATFORM_ABI_LIST so third-party AAR/plugin binaries for
+        // armeabi-v7a and x86_64 (e.g., onnxruntime-android, jni) are not leaked
+        // into the APK. Guarded against --split-per-abi to avoid AGP conflicts.
+        if (!isSplitPerAbi) {
+            ndk {
+                abiFilters.clear()
+                abiFilters.add("arm64-v8a")
+            }
+        }
     }
 
     signingConfigs {
