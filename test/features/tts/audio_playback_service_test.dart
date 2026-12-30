@@ -714,7 +714,7 @@ void main() {
         sampleRate: 24000,
         trailingSilenceMs: 150,
       );
-      final expectedSilenceBytes = 3600 * 2; // 24000 * 0.15s * 2 bytes/sample
+      const expectedSilenceBytes = 3600 * 2; // 24000 * 0.15s * 2 bytes/sample
       expect(encodedWithSilence.length, equals(base.length + expectedSilenceBytes));
 
       final encodedView = ByteData.sublistView(encodedWithSilence);

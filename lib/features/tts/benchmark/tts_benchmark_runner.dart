@@ -192,7 +192,7 @@ class TtsBenchmarkConfig {
     );
     const piperThreadsRaw = String.fromEnvironment('BENCH_PIPER_THREADS');
 
-    final threadsOverride = threadsRaw > 0 ? threadsRaw : null;
+    const threadsOverride = threadsRaw > 0 ? threadsRaw : null;
     final piperThreads = parsePiperThreadSelection(
       piperThreadsRaw: piperThreadsRaw,
       globalThreadsOverride: threadsOverride,
@@ -219,6 +219,7 @@ class TtsBenchmarkConfig {
       piperGraphOptLevel: parsePiperOptLevel(piperOptRaw),
       piperThreadMode: piperThreads.mode,
       piperThreadsOverride: piperThreads.explicitThreads,
+      // ignore: avoid_redundant_argument_values
       includeStressSoak: includeStressSoak,
     );
   }

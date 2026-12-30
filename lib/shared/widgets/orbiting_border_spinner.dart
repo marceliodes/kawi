@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Wraps a rounded-rectangle or pill-shaped [child] with a non-blocking,
 /// orbiting perimeter loading stroke that adapts live to [child]'s size.

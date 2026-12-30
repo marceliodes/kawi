@@ -545,7 +545,6 @@ void main() {
         final stitched = KokoroEngineBridge.stitchPcmSubchunks(
           parts,
           naturalPauseFlags: List.filled(parts.length, false),
-          sampleRate: 24000,
         );
         for (final s in stitched) {
           expect(s.isFinite, isTrue);
@@ -580,7 +579,6 @@ void main() {
       final stitchedWs = KokoroEngineBridge.stitchPcmSubchunks(
         [c1Ws, c2],
         naturalPauseFlags: const [false, true],
-        sampleRate: 24000,
       );
       // Expected: (1000 + 1440) + (600 + 1000) - 144 crossfade = 3896 samples
       expect(stitchedWs.length, equals(1000 + 1440 + 600 + 1000 - 144));
@@ -589,7 +587,6 @@ void main() {
       final stitchedClause = KokoroEngineBridge.stitchPcmSubchunks(
         [c1Ws, c2],
         naturalPauseFlags: const [true, true],
-        sampleRate: 24000,
       );
       expect(stitchedClause.length, equals(1000 + 2880 + 600 + 1000 - 144));
     });

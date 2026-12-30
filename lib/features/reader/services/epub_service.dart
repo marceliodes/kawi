@@ -434,7 +434,7 @@ class EpubService implements DocumentService {
       return _buildOrderedWeights(cached);
     }
 
-    final book = await openEpub(filePath, includeCover: false);
+    final book = await openEpub(filePath);
     if (book.chapterCharLengths.isNotEmpty || book.chapterByteSizes.isNotEmpty) {
       return _buildOrderedWeights(book);
     }

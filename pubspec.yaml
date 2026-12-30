@@ -30,6 +30,7 @@ dependencies:
   flutter_riverpod: ^3.4.3
   html: ^0.15.0
   http: ^1.6.0
+  material_ui: ^1.1.0
   path: ^1.9.1
   path_provider: ^2.1.6
   phosphoricons_flutter: ^1.0.0

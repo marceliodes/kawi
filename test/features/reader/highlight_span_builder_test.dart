@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kawi/core/theme/reader_theme_preset.dart';
 import 'package:kawi/core/theme/reader_theme_tokens.dart';
@@ -621,7 +621,6 @@ void main() {
         highlights: const [],
         theme: lightTheme,
         ttsSentenceRange: (start: 16, end: 32),
-        ttsHighlightStyle: TtsHighlightStyle.background,
       );
       final fillMid = fillSpan.children![1] as TextSpan;
       expect(fillMid.style?.backgroundColor, lightTheme.ttsHighlight);
@@ -752,7 +751,6 @@ void main() {
         theme: lightTheme,
         ttsSentenceRange: (start: 19, end: 29),
         ttsHighlightStyle: TtsHighlightStyle.fillAndUnderline,
-        colorblindSafe: false,
       );
       final safeSpan = HighlightSpanBuilder.buildSpans(
         node: node,

@@ -844,7 +844,6 @@ void main() {
         _spyIdleEntryPoint(
           spyPort.sendPort,
           const Duration(minutes: 5),
-          lookaheadDepth: 1,
           memoryPressureCooldownUtterances: 2,
         ),
         workerPort.sendPort,
@@ -952,7 +951,7 @@ void main() {
       port.send(const LoadTextCommand('Gated zero. Gated one.'));
       port.send(const PlayCommand());
 
-      await waitUntil(() => enteredFile.existsSync());
+      await waitUntil(enteredFile.existsSync);
 
       // While speak() is blocked inside the bridge, issue pause + UnloadEngineCommand +
       // MemoryPressureCommand(isPlaying: false).

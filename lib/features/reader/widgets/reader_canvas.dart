@@ -4,7 +4,7 @@ import 'dart:math' as math;
 import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -664,7 +664,7 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
 
     _pendingContinuousScrollAnchor = anchor;
     _isProgrammaticReanchoring = true;
-    if (_scrollToAnchorNode(anchor, jump: true)) {
+    if (_scrollToAnchorNode(anchor)) {
       _pendingContinuousScrollAnchor = null;
       return;
     }
@@ -682,7 +682,7 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
           index: _pendingContinuousScrollAnchor!.chapterIndex,
         );
       }
-      if (_scrollToAnchorNode(_pendingContinuousScrollAnchor!, jump: true)) {
+      if (_scrollToAnchorNode(_pendingContinuousScrollAnchor!)) {
         _pendingContinuousScrollAnchor = null;
       }
     });
@@ -911,7 +911,7 @@ class ReaderCanvasState extends ConsumerState<ReaderCanvas> {
         : pending;
     _pendingContinuousScrollAnchor = targetAnchor;
 
-    if (_scrollToAnchorNode(targetAnchor, jump: true)) {
+    if (_scrollToAnchorNode(targetAnchor)) {
       _pendingContinuousScrollAnchor = null;
     }
   }

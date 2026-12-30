@@ -45,8 +45,8 @@ class PdfPageWordLayout {
   static const PdfPageWordLayout empty = PdfPageWordLayout(
     pageWidth: 612.0,
     pageHeight: 792.0,
-    words: const [],
-    normalizedWords: const [],
+    words: [],
+    normalizedWords: [],
   );
 }
 

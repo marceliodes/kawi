@@ -3,7 +3,7 @@ import 'dart:io';
 import 'dart:ui';
 
 import 'package:drift/drift.dart' hide Column;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
@@ -2524,8 +2524,6 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
     return FrostedSurface(
       suspendBlur: _isSettingsOpen,
-      blurSigma: FrostedSurface.defaultBlurSigma,
-      tintOpacity: FrostedSurface.defaultBarTintOpacity,
       border: Border(
         bottom: BorderSide(
           color: theme.isDark
@@ -2724,8 +2722,6 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   Widget _buildMobileTopBar(ReaderThemeData theme) {
     return FrostedSurface(
       suspendBlur: _isSettingsOpen,
-      blurSigma: FrostedSurface.defaultBlurSigma,
-      tintOpacity: FrostedSurface.defaultBarTintOpacity,
       border: Border(
         bottom: BorderSide(
           color: theme.isDark
@@ -2846,8 +2842,6 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
     return FrostedSurface(
       suspendBlur: _isSettingsOpen,
-      blurSigma: FrostedSurface.defaultBlurSigma,
-      tintOpacity: FrostedSurface.defaultBarTintOpacity,
       border: Border(
         top: BorderSide(
           color: theme.isDark

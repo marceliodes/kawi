@@ -57,12 +57,11 @@ class AudioPlaybackService {
     AudioPlayer? audioPlayer,
     MediaSessionBridge? mediaSessionBridge,
     @visibleForTesting void Function(SendPort)? workerEntryPoint,
-    @visibleForTesting Duration? completionWatchdogGrace,
+    @visibleForTesting this._completionWatchdogGrace,
   }) : _audioPlayer = audioPlayer ?? AudioPlayer(),
        _mediaSessionBridge =
            mediaSessionBridge ?? createPlatformMediaSessionBridge(),
-       _workerEntryPoint = workerEntryPoint ?? TtsIsolateWorker.entryPoint,
-       _completionWatchdogGrace = completionWatchdogGrace {
+       _workerEntryPoint = workerEntryPoint ?? TtsIsolateWorker.entryPoint {
     stateNotifier.addListener(_syncMediaSessionState);
     _mediaSessionBridge.bindCallbacks(
       MediaSessionCallbacks(
@@ -199,7 +198,7 @@ class AudioPlaybackService {
       _pausedAtSentenceBoundary = true;
     }
     if (_isInitialized || _toIsolatePort != null || _activePlayingIndex != null) {
-      _enqueuePlayerOpSafe(() => _audioPlayer.stop());
+      _enqueuePlayerOpSafe(_audioPlayer.stop);
     }
     if (_toIsolatePort != null) {
       _toIsolatePort!.send(
@@ -227,7 +226,7 @@ class AudioPlaybackService {
       _pausedAtSentenceBoundary = true;
     }
     if (_isInitialized || _toIsolatePort != null || _activePlayingIndex != null) {
-      _enqueuePlayerOpSafe(() => _audioPlayer.stop());
+      _enqueuePlayerOpSafe(_audioPlayer.stop);
     }
     if (_toIsolatePort != null) {
       _toIsolatePort!.send(
@@ -476,7 +475,7 @@ class AudioPlaybackService {
           return;
         }
         _cancelCompletionWatchdog(recordElapsed: true);
-        _enqueuePlayerOpSafe(() => _audioPlayer.pause());
+        _enqueuePlayerOpSafe(_audioPlayer.pause);
       } else if (message is StopAudioEvent) {
         if (message.generation != 0 &&
             message.generation != _playbackGeneration) {
@@ -490,7 +489,7 @@ class AudioPlaybackService {
         _activePlayToken++;
         _clearPrebufferedQueue();
         unawaited(_cleanupTempFiles());
-        _enqueuePlayerOpSafe(() => _audioPlayer.stop());
+        _enqueuePlayerOpSafe(_audioPlayer.stop);
       } else if (message is EngineSessionUnloadedEvent) {
         if (message.generation != 0 &&
             message.generation != _playbackGeneration) {
@@ -506,7 +505,7 @@ class AudioPlaybackService {
         if (currentState.isPaused) {
           _pausedAtSentenceBoundary = true;
         }
-        _enqueuePlayerOpSafe(() => _audioPlayer.stop());
+        _enqueuePlayerOpSafe(_audioPlayer.stop);
       } else if (message is TtsWorkerLogEvent) {
         final level = switch (message.levelName) {
           'fatal' => LogLevel.fatal,
@@ -589,7 +588,7 @@ class AudioPlaybackService {
     _cancelCompletionWatchdog();
     _clearPrebufferedQueue();
     unawaited(_cleanupTempFiles());
-    _enqueuePlayerOpSafe(() => _audioPlayer.stop());
+    _enqueuePlayerOpSafe(_audioPlayer.stop);
 
     if (!_isDisposed) {
       stateNotifier.value = stateNotifier.value.copyWith(
@@ -700,7 +699,7 @@ class AudioPlaybackService {
       if (currentState.isPaused) {
         _pausedAtSentenceBoundary = true;
       }
-      _enqueuePlayerOpSafe(() => _audioPlayer.stop());
+      _enqueuePlayerOpSafe(_audioPlayer.stop);
     }
   }
 
@@ -1278,7 +1277,7 @@ class AudioPlaybackService {
       // Allow audioplayers_windows's OnPlaybackEnded() teardown to complete
       // before starting the next detached SetSourceUrl thread.
       try {
-        await _enqueuePlayerOp(() => _audioPlayer.stop());
+        await _enqueuePlayerOp(_audioPlayer.stop);
       } catch (_) {}
       await Future<void>.delayed(const Duration(milliseconds: 25));
       unawaited(_deleteTempWavFile(completedIndex, completionGen));
@@ -1360,7 +1359,7 @@ class AudioPlaybackService {
     unawaited(_mediaSessionBridge.releaseAudioSession());
     _bumpGenerationAndCleanupTempFiles();
     _awaitingSentenceIndex = clampedIndex;
-    _enqueuePlayerOpSafe(() => _audioPlayer.stop());
+    _enqueuePlayerOpSafe(_audioPlayer.stop);
 
     final s = currentState;
     stateNotifier.value = s.copyWith(
@@ -1405,7 +1404,7 @@ class AudioPlaybackService {
     if (waitForVoiceSwitch) {
       _isWaitingForAudio = true;
       _awaitingSentenceIndex = currentState.currentSentenceIndex;
-      _enqueuePlayerOpSafe(() => _audioPlayer.stop());
+      _enqueuePlayerOpSafe(_audioPlayer.stop);
     }
     stateNotifier.value = stateNotifier.value.copyWith(
       activeVoice: voice,
@@ -1551,7 +1550,7 @@ class AudioPlaybackService {
           _playbackGeneration,
           _activeChunkDurationMs,
         );
-        _enqueuePlayerOpSafe(() => _audioPlayer.resume());
+        _enqueuePlayerOpSafe(_audioPlayer.resume);
       }
     } else if (!_isAudioPlaying) {
       _hasPendingLoad = false;
@@ -1592,7 +1591,7 @@ class AudioPlaybackService {
       if (currentState.isLoadingAudio) {
         stateNotifier.value = currentState.copyWith(isLoadingAudio: false);
       }
-      _enqueuePlayerOpSafe(() => _audioPlayer.pause());
+      _enqueuePlayerOpSafe(_audioPlayer.pause);
       return;
     }
 
@@ -1625,7 +1624,7 @@ class AudioPlaybackService {
         isLoadingAudio: false,
         currentSentenceIndex: targetIndex,
       );
-      _enqueuePlayerOpSafe(() => _audioPlayer.stop());
+      _enqueuePlayerOpSafe(_audioPlayer.stop);
       _sendCommand(
         PauseAtSentenceCommand(targetIndex, generation: _playbackGeneration),
       );
@@ -1638,7 +1637,7 @@ class AudioPlaybackService {
         isLoadingAudio: false,
       );
     }
-    _enqueuePlayerOpSafe(() => _audioPlayer.pause());
+    _enqueuePlayerOpSafe(_audioPlayer.pause);
     _sendCommand(PauseCommand(generation: _playbackGeneration));
   }
 
@@ -1653,7 +1652,7 @@ class AudioPlaybackService {
     if (currentState.isLoadingAudio) {
       stateNotifier.value = currentState.copyWith(isLoadingAudio: false);
     }
-    _enqueuePlayerOpSafe(() => _audioPlayer.stop());
+    _enqueuePlayerOpSafe(_audioPlayer.stop);
     _sendCommand(StopCommand(generation: _playbackGeneration));
   }
 
@@ -1675,7 +1674,7 @@ class AudioPlaybackService {
         stateNotifier.value = currentState.copyWith(isLoadingAudio: true);
       }
     }
-    _enqueuePlayerOpSafe(() => _audioPlayer.stop());
+    _enqueuePlayerOpSafe(_audioPlayer.stop);
     _sendCommand(NextSentenceCommand(generation: _playbackGeneration));
   }
 
@@ -1697,7 +1696,7 @@ class AudioPlaybackService {
         stateNotifier.value = currentState.copyWith(isLoadingAudio: true);
       }
     }
-    _enqueuePlayerOpSafe(() => _audioPlayer.stop());
+    _enqueuePlayerOpSafe(_audioPlayer.stop);
     _sendCommand(PreviousSentenceCommand(generation: _playbackGeneration));
   }
 
@@ -1715,7 +1714,7 @@ class AudioPlaybackService {
         stateNotifier.value = currentState.copyWith(isLoadingAudio: true);
       }
     }
-    _enqueuePlayerOpSafe(() => _audioPlayer.stop());
+    _enqueuePlayerOpSafe(_audioPlayer.stop);
     _sendCommand(
       SeekSentenceCommand(sentenceIndex, generation: _playbackGeneration),
     );

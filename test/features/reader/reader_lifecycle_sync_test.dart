@@ -3,7 +3,7 @@ import 'dart:isolate';
 
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kawi/core/database/app_database.dart';
@@ -12,7 +12,6 @@ import 'package:kawi/core/theme/reader_theme.dart';
 import 'package:kawi/core/theme/reader_theme_preset.dart';
 import 'package:kawi/core/theme/reader_theme_tokens.dart';
 import 'package:kawi/features/reader/models/document_models.dart';
-import 'package:kawi/features/reader/models/reading_anchor.dart';
 import 'package:kawi/features/reader/providers/document_content_provider.dart';
 import 'package:kawi/features/reader/screens/reader_screen.dart';
 import 'package:kawi/features/reader/widgets/tts_control_bar.dart';

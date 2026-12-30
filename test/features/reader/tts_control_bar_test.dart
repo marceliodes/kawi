@@ -1,6 +1,6 @@
 import 'package:clock/clock.dart';
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kawi/core/theme/reader_theme.dart';
@@ -696,9 +696,7 @@ void main() {
       (tester) async {
         final mockNotifier = MockTtsNotifier(
           const TtsState(
-            playbackState: TtsPlaybackState.stopped,
             totalSentences: 5,
-            isLoadingAudio: false,
           ),
         );
         var closed = false;
@@ -774,7 +772,6 @@ void main() {
         final mockNotifier = MockTtsNotifier(
           const TtsState(
             playbackState: TtsPlaybackState.playing,
-            currentSentenceIndex: 0,
             totalSentences: 5,
             isLoadingAudio: true,
           ),

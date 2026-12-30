@@ -1,6 +1,6 @@
 import 'dart:ui' show ImageFilter, TileMode;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/reader_theme.dart';
@@ -88,7 +88,7 @@ class FrostedSurface extends ConsumerWidget {
       final resolvedSolidBorder =
           solidBorder ??
           border ??
-          Border.all(color: theme.borderSubtle, width: 1.0);
+          Border.all(color: theme.borderSubtle);
       return DecoratedBox(
         decoration: BoxDecoration(
           color: effectiveBaseColor.withValues(alpha: 1.0),
@@ -104,7 +104,7 @@ class FrostedSurface extends ConsumerWidget {
         ? Colors.white.withValues(alpha: 0.12)
         : Colors.black.withValues(alpha: 0.10);
     final resolvedBorder =
-        border ?? Border.all(color: hairlineColor, width: 1.0);
+        border ?? Border.all(color: hairlineColor);
 
     final innerContent = DecoratedBox(
       decoration: BoxDecoration(

@@ -1,5 +1,5 @@
 import 'package:drift/native.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
@@ -172,7 +172,6 @@ void main() {
         ReadingProgressCalculator.computeAnchorIntraChapterFraction(
           chapterNodes: nodes,
           paragraphIndex: 0,
-          charOffset: 0,
         ),
         closeTo(0.0, 1e-6),
       );
@@ -271,7 +270,6 @@ void main() {
         lastReadPageIndex: 2,
         lastReadSentenceIndex: 0,
         lastReadScrollOffset: 0.0,
-        progressFraction: null,
         updatedAt: DateTime(2026),
       );
 

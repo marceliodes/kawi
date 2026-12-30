@@ -28,7 +28,7 @@ Run these checks before you push:
 
 ```bash
 dart format .
-flutter analyze --no-pub --no-fatal-infos
+flutter analyze --no-pub --fatal-infos
 flutter test
 ```
 

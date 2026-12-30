@@ -1,11 +1,10 @@
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, kIsWeb;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
 import '../../core/theme/reader_theme.dart';
-import '../../core/theme/reader_theme_data.dart';
 import '../../core/theme/spacing.dart';
 import '../../core/theme/typography.dart';
 
@@ -442,7 +441,6 @@ class _ShortcutRow extends StatelessWidget {
         vertical: Spacing.xs + 2,
       ),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Expanded(
             child: Text(

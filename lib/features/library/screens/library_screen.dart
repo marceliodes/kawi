@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
@@ -377,7 +377,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                         final textScale = MediaQuery.textScalerOf(context)
                             .scale(1.0)
                             .clamp(1.0, 2.2);
-                        final baseAspect = 0.46;
+                        const baseAspect = 0.46;
                         // Extra vertical room for scaled title/author/progress text
                         final scaledAspect =
                             (baseAspect / (1.0 + (textScale - 1.0) * 0.45))

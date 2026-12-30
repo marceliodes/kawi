@@ -1,5 +1,5 @@
 import 'package:drift/native.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kawi/core/database/app_database.dart';
@@ -112,7 +112,6 @@ void main() {
                   const TtsState(
                     playbackState: TtsPlaybackState.playing,
                     currentSentenceText: 'Sentence in chapter two.',
-                    currentSentenceIndex: 0,
                     totalSentences: 3,
                   ),
                 ),
@@ -208,7 +207,6 @@ void main() {
                   const TtsState(
                     playbackState: TtsPlaybackState.playing,
                     currentSentenceText: 'Different spoken sentence.',
-                    currentSentenceIndex: 0,
                     totalSentences: 3,
                   ),
                 ),
@@ -217,7 +215,6 @@ void main() {
                 () => _FixedTtsSessionNotifier(
                   TtsSessionState(
                     activeDocument: activeDoc,
-                    activeChapterIndex: 0, // Matches rendered chapter 0
                     totalChapters: 2,
                   ),
                 ),
@@ -297,7 +294,6 @@ void main() {
                     playbackState: TtsPlaybackState.paused,
                     currentSentenceIndex: 1,
                     totalSentences: 5,
-                    speechRate: 1.0,
                   ),
                 ),
               ),

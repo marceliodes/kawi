@@ -798,7 +798,6 @@ class KokoroEngineBridge implements TtsEngineBridge {
           if (enableHardwareGuard && (_currentPlan?.isNonCpu ?? false)) {
             final sanity = validateRawFloatSamples(
               pcm,
-              sampleRate: _sampleRate,
             );
             if (!sanity.passed) {
               final failedEp = _currentPlan!.providerName;
@@ -1092,7 +1091,6 @@ class KokoroEngineBridge implements TtsEngineBridge {
     final stitched = stitchPcmSubchunks(
       parts,
       naturalPauseFlags: naturalPauseFlags,
-      sampleRate: _sampleRate,
     );
     parts.clear();
     return stitched;

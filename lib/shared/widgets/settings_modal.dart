@@ -1,7 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
@@ -137,10 +137,8 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 560, maxHeight: 680),
               child: FrostedSurface(
-                blurSigma: FrostedSurface.defaultBlurSigma,
                 tintOpacity: FrostedSurface.defaultSheetTintOpacity,
                 borderRadius: BorderRadius.circular(Radii.lg),
-                solidBorder: Border.all(color: theme.borderSubtle, width: 1.0),
                 boxShadow: [
                   BoxShadow(
                     color: Colors.black.withValues(alpha: 0.16),

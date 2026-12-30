@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:drift/native.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kawi/core/database/app_database.dart';
@@ -122,7 +122,6 @@ void main() {
 
         const settings = ReaderSettings(
           mode: ReadingMode.paginated,
-          fontSize: 18.0,
           lineHeight: 1.5,
           contentMaxWidth: 600.0,
         );
@@ -227,7 +226,6 @@ void main() {
         final container = createContainer(
           settings: const ReaderSettings(
             mode: ReadingMode.paginated,
-            fontSize: 18.0,
             lineHeight: 1.5,
             contentMaxWidth: 600.0,
           ),
@@ -298,7 +296,6 @@ void main() {
           settings: const ReaderSettings(
             mode: ReadingMode.paginated,
             fontSize: 24.0,
-            lineHeight: 1.6,
             contentMaxWidth: 600.0,
           ),
         );
@@ -328,8 +325,6 @@ void main() {
         addTearDown(tester.view.resetPhysicalSize);
 
         const continuousSettings = ReaderSettings(
-          mode: ReadingMode.continuous,
-          fontSize: 18.0,
           lineHeight: 1.5,
           contentMaxWidth: 600.0,
         );
@@ -413,7 +408,6 @@ void main() {
         final container1 = createContainer(
           settings: const ReaderSettings(
             mode: ReadingMode.paginated,
-            fontSize: 18.0,
             lineHeight: 1.5,
             contentMaxWidth: 600.0,
           ),
@@ -443,8 +437,6 @@ void main() {
         // Reopen in Continuous mode -> should restore to saved paragraph
         final container2 = createContainer(
           settings: const ReaderSettings(
-            mode: ReadingMode.continuous,
-            fontSize: 18.0,
             lineHeight: 1.5,
             contentMaxWidth: 600.0,
           ),
@@ -481,7 +473,6 @@ void main() {
         final container = createContainer(
           settings: const ReaderSettings(
             mode: ReadingMode.paginated,
-            fontSize: 18.0,
             lineHeight: 1.5,
             contentMaxWidth: 600.0,
           ),
@@ -550,7 +541,6 @@ void main() {
         final container = createContainer(
           settings: const ReaderSettings(
             mode: ReadingMode.paginated,
-            fontSize: 18.0,
             lineHeight: 1.5,
             contentMaxWidth: 600.0,
           ),

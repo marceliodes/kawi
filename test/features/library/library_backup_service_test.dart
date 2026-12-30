@@ -419,7 +419,7 @@ void main() {
     test(
       'round-trips readingProgress anchor fields and imports legacy backups without them',
       () async {
-        final t0 = DateTime.utc(2026, 4, 1);
+        final t0 = DateTime.utc(2026, 4);
         await sourceDb.insertOrUpdateDocument(
           DocumentsCompanion.insert(
             id: 'hash-anchor',

@@ -149,7 +149,7 @@ sudo pacman -S --needed \
 
    ```bash
    flutter pub get
-   flutter analyze --no-pub --no-fatal-infos
+   flutter analyze --no-pub --fatal-infos
    flutter test
    flutter build linux --release
    ```

@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
@@ -194,63 +194,44 @@ class _TtsControlBarState extends ConsumerState<TtsControlBar> {
                 isLoading: ttsState.isLoadingAudio,
                 borderRadius: _isCollapsed ? 18.0 : 32.0,
                 color: theme.accent,
-                strokeWidth: 2.0,
                 child: FrostedSurface(
                   suspendBlur: widget.suspendBlur,
-                  blurSigma: FrostedSurface.defaultBlurSigma,
-                  tintOpacity: FrostedSurface.defaultBarTintOpacity,
-                  borderRadius: BorderRadius.circular(
-                    _isCollapsed ? 18.0 : 32.0,
+                  borderRadius: BorderRadius.circular(_isCollapsed ? 18.0 : 32.0),
+                  border: Border.all(
+                    color: theme.isDark
+                        ? Colors.white.withValues(alpha: 0.14)
+                        : Colors.black.withValues(alpha: 0.10),
                   ),
-                  solidBorder: Border.all(
-                    color: theme.borderSubtle,
-                    width: 1.2,
-                  ),
+                  solidBorder: Border.all(color: theme.borderSubtle),
                   boxShadow: [
                     BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.12),
+                      color: Colors.black.withValues(
+                        alpha: theme.isDark ? 0.35 : 0.12,
+                      ),
                       blurRadius: 16,
-                      offset: const Offset(0, 4),
+                      offset: const Offset(0, 6),
                     ),
                   ],
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 250),
-                    curve: Curves.easeInOutCubic,
-                    constraints: BoxConstraints(
-                      minHeight: _isCollapsed
-                          ? 36.0
-                          : (isCompact ? 56.0 : 52.0),
-                    ),
-                    padding: _isCollapsed
-                        ? const EdgeInsets.symmetric(
-                            horizontal: Spacing.sm,
-                            vertical: 2.0,
-                          )
-                        : EdgeInsets.symmetric(
-                            horizontal: isCompact ? 6.0 : Spacing.md,
-                            vertical: Spacing.xs,
-                          ),
-                    child: AnimatedSwitcher(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.translucent,
+                    onTap: _isCollapsed ? _expandAndResetTimer : null,
+                    child: AnimatedContainer(
                       duration: const Duration(milliseconds: 250),
-                      switchInCurve: Curves.easeInOutCubic,
-                      switchOutCurve: Curves.easeInOutCubic,
+                      curve: Curves.easeInOutCubic,
+                      height: _isCollapsed ? 36.0 : 52.0,
+                      padding: EdgeInsets.symmetric(
+                        horizontal: _isCollapsed
+                            ? Spacing.sm
+                            : (isCompact ? Spacing.xs : Spacing.sm),
+                      ),
                       child: _isCollapsed
-                          ? ConstrainedBox(
-                              constraints: BoxConstraints(
-                                minWidth: isSleepTimerActive ? 176.0 : 130.0,
-                                maxWidth: (maxPillWidth - 24.0).clamp(
-                                  130.0,
-                                  maxPillWidth,
-                                ),
-                              ),
-                              child: _buildMiniCapsule(
-                                theme: theme,
-                                ttsState: ttsState,
-                                ttsNotifier: ttsNotifier,
-                                isPlaying: isPlaying,
-                                hasSentences: hasSentences,
-                                isSleepTimerActive: isSleepTimerActive,
-                              ),
+                          ? _buildMiniCapsule(
+                              theme: theme,
+                              ttsState: ttsState,
+                              ttsNotifier: ttsNotifier,
+                              isPlaying: isPlaying,
+                              hasSentences: hasSentences,
+                              isSleepTimerActive: isSleepTimerActive,
                             )
                           : _buildExpandedPill(
                               theme: theme,

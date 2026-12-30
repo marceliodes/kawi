@@ -65,15 +65,12 @@ class RecoveredInflightEpCrash {
 class TtsAccelerationGuard {
   TtsAccelerationGuard({
     Future<Directory> Function()? supportDirProvider,
-    bool? isAndroidOverride,
-    int? androidApiLevelOverride,
-    String? osVersionOverride,
+    this._isAndroidOverride,
+    this._androidApiLevelOverride,
+    this._osVersionOverride,
     this.ortVersion = kBundledOrtVersion,
   }) : _hasExplicitSupportDirProvider = supportDirProvider != null,
-       _supportDirProvider = supportDirProvider ?? getApplicationSupportDirectory,
-       _isAndroidOverride = isAndroidOverride,
-       _androidApiLevelOverride = androidApiLevelOverride,
-       _osVersionOverride = osVersionOverride;
+       _supportDirProvider = supportDirProvider ?? getApplicationSupportDirectory;
 
   final bool _hasExplicitSupportDirProvider;
   final Future<Directory> Function() _supportDirProvider;
