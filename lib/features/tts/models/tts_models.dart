@@ -4,6 +4,59 @@ import 'package:flutter/services.dart';
 
 import '../../reader/models/reading_anchor.dart';
 
+/// Short ~3-3.5s sample phrase synthesized live for voice auditioning & self-test.
+const String kVoicePreviewSampleText =
+    'The lantern flickered softly as the story began on a quiet evening.';
+
+/// Playback states for live on-device voice preview.
+enum VoicePreviewStatus { idle, loading, playing, error }
+
+/// Reactive state of the active voice preview request.
+class VoicePreviewState {
+  const VoicePreviewState({
+    this.status = VoicePreviewStatus.idle,
+    this.voiceId,
+    this.requestId = 0,
+    this.errorMessage,
+  });
+
+  const VoicePreviewState.idle() : this();
+
+  final VoicePreviewStatus status;
+  final String? voiceId;
+  final int requestId;
+  final String? errorMessage;
+
+  bool isLoadingVoice(String id) =>
+      status == VoicePreviewStatus.loading && voiceId == id;
+  bool isPlayingVoice(String id) =>
+      status == VoicePreviewStatus.playing && voiceId == id;
+  bool isActiveForVoice(String id) =>
+      (status == VoicePreviewStatus.loading ||
+          status == VoicePreviewStatus.playing) &&
+      voiceId == id;
+  bool get isBusy =>
+      status == VoicePreviewStatus.loading ||
+      status == VoicePreviewStatus.playing;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is VoicePreviewState &&
+          runtimeType == other.runtimeType &&
+          status == other.status &&
+          voiceId == other.voiceId &&
+          requestId == other.requestId &&
+          errorMessage == other.errorMessage;
+
+  @override
+  int get hashCode => Object.hash(status, voiceId, requestId, errorMessage);
+
+  @override
+  String toString() =>
+      'VoicePreviewState(status: $status, voiceId: $voiceId, requestId: $requestId${errorMessage != null ? ', error: $errorMessage' : ''})';
+}
+
 /// Supported offline TTS engine families.
 enum TtsEngineType {
   kokoro,
@@ -451,6 +504,34 @@ class MemoryPressureCommand extends TtsCommand {
   final int? generation;
 }
 
+class PreviewVoiceCommand extends TtsCommand {
+  const PreviewVoiceCommand({
+    required this.voice,
+    required this.text,
+    required this.requestId,
+    this.rate = 1.0,
+    this.pitch = 1.0,
+    this.rootIsolateToken,
+    this.accelerationMode,
+  });
+  final TtsVoiceModel voice;
+  final String text;
+  final int requestId;
+  final double rate;
+  final double pitch;
+  final RootIsolateToken? rootIsolateToken;
+  final TtsAccelerationMode? accelerationMode;
+}
+
+class CancelPreviewCommand extends TtsCommand {
+  const CancelPreviewCommand({
+    required this.requestId,
+    this.unloadIfNonActive = false,
+  });
+  final int requestId;
+  final bool unloadIfNonActive;
+}
+
 class DisposeCommand extends TtsCommand {
   const DisposeCommand();
 }
@@ -596,6 +677,57 @@ class TtsTelemetryEvent extends TtsEvent {
 
 class TtsErrorEvent extends TtsEvent {
   const TtsErrorEvent(this.errorMessage);
+  final String errorMessage;
+}
+
+class PreviewAudioBytesEvent extends TtsEvent {
+  PreviewAudioBytesEvent({
+    required this.requestId,
+    required this.voiceId,
+    Uint8List? wavBytes,
+    TransferableTypedData? transferableWav,
+    this.durationMs = 0,
+  }) : assert(
+         wavBytes != null || transferableWav != null,
+         'Either wavBytes or transferableWav must be provided.',
+       ),
+       _wavBytes = wavBytes,
+       _transferableWav = transferableWav;
+
+  final int requestId;
+  final String voiceId;
+  Uint8List? _wavBytes;
+  TransferableTypedData? _transferableWav;
+  final int durationMs;
+
+  /// Materializes the transferred WAV buffer at most once, caching the
+  /// resulting [Uint8List] and clearing the single-use [TransferableTypedData].
+  Uint8List materializeWavBytes() {
+    final cached = _wavBytes;
+    if (cached != null) return cached;
+    final transferable = _transferableWav;
+    if (transferable != null) {
+      _transferableWav = null;
+      final bytes = transferable.materialize().asUint8List();
+      _wavBytes = bytes;
+      return bytes;
+    }
+    final empty = Uint8List(0);
+    _wavBytes = empty;
+    return empty;
+  }
+
+  Uint8List get wavBytes => materializeWavBytes();
+}
+
+class PreviewFailedEvent extends TtsEvent {
+  const PreviewFailedEvent({
+    required this.requestId,
+    required this.voiceId,
+    required this.errorMessage,
+  });
+  final int requestId;
+  final String voiceId;
   final String errorMessage;
 }
 

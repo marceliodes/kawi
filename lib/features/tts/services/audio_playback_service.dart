@@ -308,6 +308,18 @@ class AudioPlaybackService {
   final ValueNotifier<TtsTelemetrySnapshot> telemetryNotifier =
       ValueNotifier<TtsTelemetrySnapshot>(const TtsTelemetrySnapshot());
 
+  /// Reactive state for live on-device voice previews (isolated from book playback).
+  final ValueNotifier<VoicePreviewState> previewStateNotifier =
+      ValueNotifier<VoicePreviewState>(const VoicePreviewState.idle());
+
+  int _previewRequestCounter = 0;
+  int? _activePreviewRequestId;
+  bool _isPreviewAudioPlaying = false;
+  int _previewPlayToken = 0;
+  int? _armedPreviewPlayToken;
+  Timer? _previewWatchdog;
+  Future<void> _previewCleanupQueue = _completedFuture;
+
   bool _isInitialized = false;
   bool _isDisposed = false;
   Future<void>? _initFuture;
@@ -358,6 +370,12 @@ class AudioPlaybackService {
     await _playerCompleteSubscription?.cancel();
     _playerCompleteSubscription = _audioPlayer.onPlayerComplete.listen(
       (_) {
+        if (_isPreviewAudioPlaying && _activePreviewRequestId != null) {
+          unawaited(
+            _onPreviewPlaybackComplete(expectedToken: _armedPreviewPlayToken),
+          );
+          return;
+        }
         unawaited(_onAudioPlaybackComplete(expectedToken: _armedPlayToken));
       },
       onError: (Object error, StackTrace st) {
@@ -366,6 +384,15 @@ class AudioPlaybackService {
           error,
           st,
         );
+        if (_isPreviewAudioPlaying && _armedPreviewPlayToken != null) {
+          unawaited(
+            _onPreviewPlaybackComplete(
+              expectedToken: _armedPreviewPlayToken,
+              fromWatchdog: true,
+            ),
+          );
+          return;
+        }
         if (_isAudioPlaying && _armedPlayToken != null) {
           unawaited(
             _onAudioPlaybackComplete(
@@ -522,6 +549,10 @@ class AudioPlaybackService {
               : null,
           echoToConsole: false,
         );
+      } else if (message is PreviewAudioBytesEvent) {
+        _handlePreviewAudioBytes(message);
+      } else if (message is PreviewFailedEvent) {
+        _handlePreviewFailed(message);
       } else if (message is TtsErrorEvent) {
         debugPrint(
           '[AudioPlaybackService] TTS Isolate Error: ${message.errorMessage}',
@@ -685,6 +716,10 @@ class AudioPlaybackService {
         ),
         isPrebuffer: true,
       );
+    } else if (event is PreviewAudioBytesEvent) {
+      _handlePreviewAudioBytes(event);
+    } else if (event is PreviewFailedEvent) {
+      _handlePreviewFailed(event);
     } else if (event is EngineSessionUnloadedEvent) {
       if (event.generation != 0 && event.generation != _playbackGeneration) {
         return;
@@ -1382,6 +1417,332 @@ class AudioPlaybackService {
     _onGracefulPauseCompleted?.call(clampedIndex);
   }
 
+  /// Starts a live on-device voice preview isolated from book playback state.
+  ///
+  /// Suspends any active book playback safely (marking `_pausedAtSentenceBoundary`
+  /// and clearing book playback flags before stopping `_audioPlayer`) so the
+  /// reading session is preserved and `onPlayerComplete` cannot advance the book.
+  Future<void> previewVoice(
+    TtsVoiceModel voice, {
+    String text = kVoicePreviewSampleText,
+    double? rate,
+    double? pitch,
+  }) async {
+    if (_isDisposed) return;
+
+    // 1. Suspend active book playback safely without clearing activeDocument.
+    if (currentState.isPlaying || _isAudioPlaying || _isWaitingForAudio) {
+      pause();
+      _pausedAtSentenceBoundary = true;
+      _isAudioPlaying = false;
+      _isWaitingForAudio = false;
+      _armedPlayToken = null;
+      _activePlayToken++;
+      _cancelCompletionWatchdog();
+      _enqueuePlayerOpSafe(_audioPlayer.stop);
+    } else if (currentState.isPaused) {
+      _pausedAtSentenceBoundary = true;
+      _isAudioPlaying = false;
+      _isWaitingForAudio = false;
+      _armedPlayToken = null;
+      _activePlayToken++;
+      _cancelCompletionWatchdog();
+    }
+
+    // 2. Cancel any prior preview request and schedule cleanup of stale preview files.
+    final reqId = ++_previewRequestCounter;
+    _activePreviewRequestId = reqId;
+    _cancelPreviewWatchdog();
+    _armedPreviewPlayToken = null;
+    _previewPlayToken++;
+    if (_isPreviewAudioPlaying) {
+      _isPreviewAudioPlaying = false;
+      _enqueuePlayerOpSafe(_audioPlayer.stop);
+    }
+    unawaited(_cleanupPreviewTempFiles());
+
+    previewStateNotifier.value = VoicePreviewState(
+      status: VoicePreviewStatus.loading,
+      voiceId: voice.id,
+      requestId: reqId,
+    );
+
+    final effectiveRate = rate ?? currentState.speechRate;
+    final effectivePitch = pitch ?? currentState.pitch;
+
+    try {
+      await initialize();
+    } catch (e) {
+      if (_isDisposed || _activePreviewRequestId != reqId) return;
+      _activePreviewRequestId = null;
+      previewStateNotifier.value = VoicePreviewState(
+        status: VoicePreviewStatus.error,
+        voiceId: voice.id,
+        requestId: reqId,
+        errorMessage: 'Failed to start TTS worker: $e',
+      );
+      return;
+    }
+
+    if (_isDisposed || _activePreviewRequestId != reqId) return;
+
+    _sendCommand(
+      PreviewVoiceCommand(
+        voice: voice,
+        text: text,
+        requestId: reqId,
+        rate: effectiveRate,
+        pitch: effectivePitch,
+        rootIsolateToken: RootIsolateToken.instance,
+        accelerationMode: _accelerationMode,
+      ),
+    );
+  }
+
+  /// Stops any active or loading voice preview and removes preview temp files.
+  void stopPreview({bool unloadNonActivePreviewEngine = false}) {
+    final hasActivePreview =
+        _activePreviewRequestId != null ||
+        _isPreviewAudioPlaying ||
+        previewStateNotifier.value.status != VoicePreviewStatus.idle;
+    if (!hasActivePreview && !unloadNonActivePreviewEngine) return;
+
+    final cancelId = ++_previewRequestCounter;
+    _activePreviewRequestId = null;
+    _cancelPreviewWatchdog();
+    _armedPreviewPlayToken = null;
+    _previewPlayToken++;
+    if (_isPreviewAudioPlaying) {
+      _isPreviewAudioPlaying = false;
+      _enqueuePlayerOpSafe(_audioPlayer.stop);
+    }
+    if (!_isDisposed) {
+      previewStateNotifier.value = const VoicePreviewState.idle();
+    }
+    unawaited(_cleanupPreviewTempFiles());
+
+    if (_toIsolatePort != null) {
+      _toIsolatePort!.send(
+        CancelPreviewCommand(
+          requestId: cancelId,
+          unloadIfNonActive: unloadNonActivePreviewEngine,
+        ),
+      );
+    }
+  }
+
+  void _cancelPreviewWatchdog() {
+    _previewWatchdog?.cancel();
+    _previewWatchdog = null;
+  }
+
+  void _armPreviewWatchdog(int token, int reqId, int durationMs) {
+    _cancelPreviewWatchdog();
+    if (durationMs <= 0) return;
+    final timeout =
+        Duration(milliseconds: durationMs) + _computeWatchdogGrace(durationMs);
+    _previewWatchdog = Timer(timeout, () {
+      _previewWatchdog = null;
+      if (_isDisposed ||
+          !_isPreviewAudioPlaying ||
+          _activePreviewRequestId != reqId ||
+          _armedPreviewPlayToken != token) {
+        return;
+      }
+      unawaited(
+        _onPreviewPlaybackComplete(expectedToken: token, fromWatchdog: true),
+      );
+    });
+  }
+
+  Future<Directory> _getPreviewTempDir() async {
+    final tempRoot = await _getTempRootDir();
+    return Directory('${tempRoot.path}/kawi_tts_preview');
+  }
+
+  Future<void> _cleanupPreviewTempFiles({int? keepRequestId}) {
+    final prev = _previewCleanupQueue;
+    Future<void> run() async {
+      try {
+        final dir = await _getPreviewTempDir();
+        if (!await dir.exists()) return;
+        if (keepRequestId == null) {
+          try {
+            await dir.delete(recursive: true);
+          } catch (_) {}
+          return;
+        }
+        final keepName = 'preview_$keepRequestId.wav';
+        await for (final entity in dir.list(followLinks: false)) {
+          final name = entity.path.split(Platform.pathSeparator).last;
+          if (name != keepName) {
+            try {
+              await entity.delete(recursive: true);
+            } catch (_) {}
+          }
+        }
+      } catch (_) {}
+    }
+
+    final future = (prev == _completedFuture ? run() : prev.then((_) => run()))
+        .catchError((Object _) {});
+    _previewCleanupQueue = future;
+    future.whenComplete(() {
+      if (identical(_previewCleanupQueue, future)) {
+        _previewCleanupQueue = _completedFuture;
+      }
+    });
+    return future;
+  }
+
+  Future<void> _handlePreviewAudioBytes(PreviewAudioBytesEvent event) async {
+    if (_isDisposed || event.requestId != _activePreviewRequestId) {
+      return;
+    }
+
+    final wavBytes = event.materializeWavBytes();
+    if (wavBytes.isEmpty) {
+      _handlePreviewFailed(
+        PreviewFailedEvent(
+          requestId: event.requestId,
+          voiceId: event.voiceId,
+          errorMessage: 'Preview synthesis produced no audio.',
+        ),
+      );
+      return;
+    }
+
+    final reqId = event.requestId;
+    final token = ++_previewPlayToken;
+    final effectiveDurationMs = event.durationMs > 0
+        ? event.durationMs
+        : estimateWavDurationMs(wavBytes);
+
+    bool isStale() =>
+        _isDisposed ||
+        _activePreviewRequestId != reqId ||
+        _previewPlayToken != token;
+
+    File? previewFile;
+    try {
+      final dir = await _getPreviewTempDir();
+      if (isStale()) return;
+      await dir.create(recursive: true);
+      if (isStale()) return;
+      previewFile = File('${dir.path}/preview_$reqId.wav');
+      await previewFile.writeAsBytes(wavBytes, flush: true);
+      if (isStale()) {
+        try {
+          if (await previewFile.exists()) {
+            await previewFile.delete();
+          }
+        } catch (_) {}
+        return;
+      }
+
+      await _enqueuePlayerOp(
+        () => _audioPlayer.play(DeviceFileSource(previewFile!.path)),
+      );
+      if (isStale()) {
+        _enqueuePlayerOpSafe(_audioPlayer.stop);
+        try {
+          if (await previewFile.exists()) {
+            await previewFile.delete();
+          }
+        } catch (_) {}
+        return;
+      }
+
+      _isPreviewAudioPlaying = true;
+      _armedPreviewPlayToken = token;
+      previewStateNotifier.value = VoicePreviewState(
+        status: VoicePreviewStatus.playing,
+        voiceId: event.voiceId,
+        requestId: reqId,
+      );
+      _armPreviewWatchdog(token, reqId, effectiveDurationMs);
+    } catch (e, st) {
+      if (isStale()) return;
+      AppLogger.e('[AudioPlaybackService] Preview playback failed: $e', e, st);
+      if (previewFile != null) {
+        try {
+          if (await previewFile.exists()) {
+            await previewFile.delete();
+          }
+        } catch (_) {}
+      }
+      _activePreviewRequestId = null;
+      _isPreviewAudioPlaying = false;
+      _armedPreviewPlayToken = null;
+      _cancelPreviewWatchdog();
+      previewStateNotifier.value = VoicePreviewState(
+        status: VoicePreviewStatus.error,
+        voiceId: event.voiceId,
+        requestId: reqId,
+        errorMessage: 'Preview playback failed: $e',
+      );
+    }
+  }
+
+  void _handlePreviewFailed(PreviewFailedEvent event) {
+    if (_isDisposed || event.requestId != _activePreviewRequestId) {
+      return;
+    }
+    _activePreviewRequestId = null;
+    _isPreviewAudioPlaying = false;
+    _armedPreviewPlayToken = null;
+    _cancelPreviewWatchdog();
+    unawaited(_cleanupPreviewTempFiles());
+    previewStateNotifier.value = VoicePreviewState(
+      status: VoicePreviewStatus.error,
+      voiceId: event.voiceId,
+      requestId: event.requestId,
+      errorMessage: event.errorMessage,
+    );
+  }
+
+  Future<void> _onPreviewPlaybackComplete({
+    int? expectedToken,
+    bool fromWatchdog = false,
+  }) async {
+    if (_isDisposed || !_isPreviewAudioPlaying || _armedPreviewPlayToken == null) {
+      return;
+    }
+    if (expectedToken != null && expectedToken != _armedPreviewPlayToken) {
+      return;
+    }
+
+    final completedReqId = _activePreviewRequestId;
+    _isPreviewAudioPlaying = false;
+    _armedPreviewPlayToken = null;
+    _cancelPreviewWatchdog();
+
+    if (fromWatchdog) {
+      try {
+        await _enqueuePlayerOp(() async {
+          await _audioPlayer.stop();
+          try {
+            await _audioPlayer.release();
+          } catch (_) {}
+        });
+      } catch (_) {}
+    } else if (!kIsWeb &&
+        Platform.isWindows &&
+        !Platform.environment.containsKey('FLUTTER_TEST')) {
+      try {
+        await _enqueuePlayerOp(_audioPlayer.stop);
+      } catch (_) {}
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
+
+    unawaited(_cleanupPreviewTempFiles());
+
+    if (!_isDisposed && _activePreviewRequestId == completedReqId) {
+      _activePreviewRequestId = null;
+      previewStateNotifier.value = const VoicePreviewState.idle();
+    }
+  }
+
   /// Sets the active voice model and informs the isolate.
   void setActiveVoice(
     TtsVoiceModel? voice, {
@@ -1394,6 +1755,7 @@ class AudioPlaybackService {
         _activeVoice?.localPath == voice?.localPath) {
       return;
     }
+    stopPreview();
     AppLogger.d(
       '>>> [Kawi TTS] setActiveVoice called (voice: ${voice?.name}, engine: ${voice?.engineType}, installed: ${voice?.isInstalled}, initImmediately: $initializeImmediately) <<<',
     );
@@ -1506,6 +1868,7 @@ class AudioPlaybackService {
 
   /// Starts or resumes playback.
   void play() {
+    stopPreview();
     initialize();
     AppLogger.d(
       '[Kawi TTS] play called (hasVoice: ${_activeVoice != null}, isPaused: ${currentState.isPaused})',
@@ -1643,6 +2006,7 @@ class AudioPlaybackService {
 
   /// Stops playback on the main thread and instructs the isolate.
   void stop() {
+    stopPreview();
     _pauseAfterCurrentSentence = false;
     _pausedAtSentenceBoundary = false;
     _mediaSessionBridge.clearTransientInterruption();
@@ -1759,6 +2123,10 @@ class AudioPlaybackService {
     _activePlayingIndex = null;
     _armedPlayToken = null;
     _cancelCompletionWatchdog();
+    _cancelPreviewWatchdog();
+    _activePreviewRequestId = null;
+    _isPreviewAudioPlaying = false;
+    _armedPreviewPlayToken = null;
     final existingTempRootFuture = _tempRootDirFuture;
     _tempRootDirFuture = null;
     _ensuredGeneration = null;
@@ -1772,6 +2140,16 @@ class AudioPlaybackService {
     } catch (_) {}
     if (existingTempRootFuture != null) {
       unawaited(_cleanupTempFiles(tempRootOverride: existingTempRootFuture));
+      unawaited(
+        existingTempRootFuture.then((root) async {
+          try {
+            final previewDir = Directory('${root.path}/kawi_tts_preview');
+            if (await previewDir.exists()) {
+              await previewDir.delete(recursive: true);
+            }
+          } catch (_) {}
+        }).catchError((Object _) {}),
+      );
     }
     _sendCommand(const DisposeCommand());
     final pendingInit = _initCompleter;
@@ -1789,6 +2167,7 @@ class AudioPlaybackService {
     stateNotifier.removeListener(_syncMediaSessionState);
     unawaited(_mediaSessionBridge.dispose());
     telemetryNotifier.dispose();
+    previewStateNotifier.dispose();
     stateNotifier.dispose();
   }
 }

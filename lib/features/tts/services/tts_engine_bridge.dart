@@ -554,6 +554,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
 
   Future<Float32List> _fallbackKokoroToCpuAndResynthesize({
     required String normalizedText,
+    required String voiceStyle,
     required double rate,
     required int runId,
     required String failedEp,
@@ -593,7 +594,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
 
     return _synthesize(
       normalizedText,
-      voiceStyle: _voiceStyle,
+      voiceStyle: voiceStyle,
       speed: rate,
       runId: runId,
       isCancelled: isCancelled,
@@ -609,8 +610,9 @@ class KokoroEngineBridge implements TtsEngineBridge {
     required UtteranceDoneCallback onDone,
     bool Function()? isCancelled,
     AudioBytesCallback? onAudioBytes,
+    bool allowPiperFallback = true,
   }) async {
-    if (!enablePiperFallback) {
+    if (!enablePiperFallback || !allowPiperFallback) {
       AppLogger.w(
         '[KokoroEngineBridge] Synthesis failed ($error) with Piper fallback disabled.',
         error,
@@ -663,7 +665,9 @@ class KokoroEngineBridge implements TtsEngineBridge {
   Future<void> initialize({
     required TtsVoiceModel voice,
     RootIsolateToken? rootIsolateToken,
+    bool allowPiperFallback = true,
   }) async {
+    final effectivePiperFallback = enablePiperFallback && allowPiperFallback;
     return _runSerialized(() async {
       _voiceStyle = voice.voiceStyle ?? 'Default';
       _modelPath = voice.localPath;
@@ -679,7 +683,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
 
       _resolvedModelPath = await _resolveKokoroModelPath();
 
-      if (!isKokoroSupported && enablePiperFallback) {
+      if (!isKokoroSupported && effectivePiperFallback) {
         debugPrint(
           '[KokoroEngineBridge] Kokoro marked unsupported on this runtime. Falling back to Piper.',
         );
@@ -694,7 +698,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
           '>>> [KOKORO BRIDGE] Persistent ONNX session initialized successfully <<<',
         );
       } catch (e, st) {
-        if (!enablePiperFallback) {
+        if (!effectivePiperFallback) {
           AppLogger.e(
             '[KokoroEngineBridge] Initialization failed ($e) with Piper fallback disabled.',
             e,
@@ -724,8 +728,17 @@ class KokoroEngineBridge implements TtsEngineBridge {
     bool Function()? isCancelled,
     required UtteranceDoneCallback onDone,
     AudioBytesCallback? onAudioBytes,
+    String? voiceStyleOverride,
+    bool allowPiperFallback = true,
   }) async {
+    final effectiveVoiceStyle = voiceStyleOverride ?? _voiceStyle;
+    final effectivePiperFallback = enablePiperFallback && allowPiperFallback;
     if (_fallbackPiperBridge != null) {
+      if (!effectivePiperFallback) {
+        throw StateError(
+          'Kokoro engine is unavailable (Piper fallback is active).',
+        );
+      }
       return _fallbackPiperBridge!.speak(
         text,
         rate: rate,
@@ -737,7 +750,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
     }
 
     AppLogger.d(
-      '>>> [KOKORO BRIDGE] speak() called with: "$text" (rate=$rate, modelPath=$_resolvedModelPath) <<<',
+      '>>> [KOKORO BRIDGE] speak() called with: "$text" (rate=$rate, style=$effectiveVoiceStyle, modelPath=$_resolvedModelPath) <<<',
     );
     await stop();
     if (isCancelled?.call() == true) return;
@@ -765,6 +778,11 @@ class KokoroEngineBridge implements TtsEngineBridge {
       }
 
       if (_fallbackPiperBridge != null) {
+        if (!effectivePiperFallback) {
+          throw StateError(
+            'Kokoro engine is unavailable (Piper fallback is active).',
+          );
+        }
         await _fallbackPiperBridge!.speak(
           text,
           rate: rate,
@@ -784,7 +802,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
         try {
           pcm = await _synthesize(
             normalizedText,
-            voiceStyle: _voiceStyle,
+            voiceStyle: effectiveVoiceStyle,
             speed: rate,
             runId: myRunId,
             isCancelled: isCancelled,
@@ -803,6 +821,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
               final failedEp = _currentPlan!.providerName;
               pcm = await _fallbackKokoroToCpuAndResynthesize(
                 normalizedText: normalizedText,
+                voiceStyle: effectiveVoiceStyle,
                 rate: rate,
                 runId: myRunId,
                 failedEp: failedEp,
@@ -836,6 +855,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
             try {
               pcm = await _fallbackKokoroToCpuAndResynthesize(
                 normalizedText: normalizedText,
+                voiceStyle: effectiveVoiceStyle,
                 rate: rate,
                 runId: myRunId,
                 failedEp: failedEp,
@@ -863,6 +883,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
                 onDone: onDone,
                 isCancelled: isCancelled,
                 onAudioBytes: onAudioBytes,
+                allowPiperFallback: effectivePiperFallback,
               );
               return;
             }
@@ -876,6 +897,7 @@ class KokoroEngineBridge implements TtsEngineBridge {
               onDone: onDone,
               isCancelled: isCancelled,
               onAudioBytes: onAudioBytes,
+              allowPiperFallback: effectivePiperFallback,
             );
             return;
           }

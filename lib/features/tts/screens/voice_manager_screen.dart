@@ -7,6 +7,7 @@ import '../../../core/theme/spacing.dart';
 import '../../../core/theme/typography.dart';
 import '../models/tts_models.dart';
 import '../providers/voice_manager_provider.dart';
+import '../providers/voice_preview_provider.dart';
 
 /// Modal bottom sheet or dedicated view for managing TTS voice models.
 ///
@@ -17,7 +18,7 @@ import '../providers/voice_manager_provider.dart';
 /// - Piper: Individual downloadable models with individual download buttons.
 /// - Percentage progress bar: Shows clear percentage and progress indicator for active downloads.
 /// - Zero-Model state: Informative alert banner when no engines are installed.
-class VoiceManagerScreen extends ConsumerWidget {
+class VoiceManagerScreen extends ConsumerStatefulWidget {
   const VoiceManagerScreen({super.key});
 
   static Future<void> show(BuildContext context) {
@@ -32,9 +33,30 @@ class VoiceManagerScreen extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<VoiceManagerScreen> createState() => _VoiceManagerScreenState();
+}
+
+class _VoiceManagerScreenState extends ConsumerState<VoiceManagerScreen> {
+  late final VoicePreviewNotifier _previewNotifier;
+  String? _auditionKokoroVoiceId;
+
+  @override
+  void initState() {
+    super.initState();
+    _previewNotifier = ref.read(voicePreviewProvider.notifier);
+  }
+
+  @override
+  void dispose() {
+    _previewNotifier.stopPreview(unloadNonActivePreviewEngine: true);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final theme = ReaderTheme.of(context);
     final voiceState = ref.watch(voiceManagerProvider);
+    final previewState = ref.watch(voicePreviewProvider);
     final mediaPadding = MediaQuery.paddingOf(context);
 
     return Container(
@@ -119,6 +141,22 @@ class VoiceManagerScreen extends ConsumerWidget {
 
           const Divider(height: 1),
 
+          // Inline preview error banner (always visible regardless of scroll offset)
+          if (previewState.status == VoicePreviewStatus.error &&
+              previewState.errorMessage != null)
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                Spacing.md + mediaPadding.left,
+                Spacing.sm,
+                Spacing.md + mediaPadding.right,
+                0,
+              ),
+              child: _buildPreviewErrorBanner(
+                previewState.errorMessage!,
+                theme,
+              ),
+            ),
+
           // Content body
           Flexible(
             child: voiceState.isLoading
@@ -179,8 +217,8 @@ class VoiceManagerScreen extends ConsumerWidget {
                       const SizedBox(height: Spacing.xs),
                       _buildKokoroEngineCard(
                         context: context,
-                        ref: ref,
                         voiceState: voiceState,
+                        previewState: previewState,
                         theme: theme,
                       ),
 
@@ -196,13 +234,13 @@ class VoiceManagerScreen extends ConsumerWidget {
                       ...voiceState.piperVoices.map(
                         (voice) => _buildPiperVoiceCard(
                           context: context,
-                          ref: ref,
                           voice: voice,
                           isActive: voiceState.activeVoice?.id == voice.id,
                           isDownloading:
                               voiceState.downloadingModelId == voice.id,
                           downloadProgress: voiceState.downloadProgress,
                           downloadStatus: voiceState.downloadStatus,
+                          previewState: previewState,
                           theme: theme,
                         ),
                       ),
@@ -249,8 +287,8 @@ class VoiceManagerScreen extends ConsumerWidget {
 
   Widget _buildKokoroEngineCard({
     required BuildContext context,
-    required WidgetRef ref,
     required VoiceManagerState voiceState,
+    required VoicePreviewState previewState,
     required ReaderThemeData theme,
   }) {
     final isInstalled = voiceState.isKokoroInstalled;
@@ -258,12 +296,16 @@ class VoiceManagerScreen extends ConsumerWidget {
     final isKokoroActive =
         voiceState.activeVoice?.engineType == TtsEngineType.kokoro;
 
-    // The default or active Kokoro voice model
-    final activeKokoroVoice =
-        voiceState.activeVoice?.engineType == TtsEngineType.kokoro
+    // When Kokoro is active, reflect the persisted active speaker.
+    // When another engine (e.g., Piper) is active, use local audition state so
+    // users can preview all 6 Kokoro speakers non-destructively.
+    final activeKokoroVoice = isKokoroActive
         ? voiceState.activeVoice
-        : voiceState.kokoroVoices.where((v) => v.isInstalled).firstOrNull ??
-              voiceState.kokoroVoices.firstOrNull;
+        : (voiceState.kokoroVoices
+                  .where((v) => v.id == _auditionKokoroVoiceId)
+                  .firstOrNull ??
+              voiceState.preferredKokoroVoice ??
+              voiceState.kokoroVoices.firstOrNull);
 
     return Container(
       margin: const EdgeInsets.only(bottom: Spacing.xs),
@@ -495,9 +537,15 @@ class VoiceManagerScreen extends ConsumerWidget {
                                   .where((v) => v.id == newId)
                                   .firstOrNull;
                               if (picked != null) {
-                                ref
-                                    .read(voiceManagerProvider.notifier)
-                                    .selectVoice(picked);
+                                if (isKokoroActive) {
+                                  ref
+                                      .read(voiceManagerProvider.notifier)
+                                      .selectVoice(picked);
+                                } else {
+                                  setState(() {
+                                    _auditionKokoroVoiceId = picked.id;
+                                  });
+                                }
                               }
                             }
                           },
@@ -505,6 +553,14 @@ class VoiceManagerScreen extends ConsumerWidget {
                       ),
                     ),
                   ),
+                  if (activeKokoroVoice != null) ...[
+                    const SizedBox(width: Spacing.xs),
+                    _buildPreviewButton(
+                      voice: activeKokoroVoice,
+                      previewState: previewState,
+                      theme: theme,
+                    ),
+                  ],
                 ],
               ),
             ],
@@ -516,12 +572,12 @@ class VoiceManagerScreen extends ConsumerWidget {
 
   Widget _buildPiperVoiceCard({
     required BuildContext context,
-    required WidgetRef ref,
     required TtsVoiceModel voice,
     required bool isActive,
     required bool isDownloading,
     required double downloadProgress,
     required String downloadStatus,
+    required VoicePreviewState previewState,
     required ReaderThemeData theme,
   }) {
     return Container(
@@ -613,17 +669,27 @@ class VoiceManagerScreen extends ConsumerWidget {
                   ),
                 ),
 
-                // Action button: Delete if installed, Download if available
+                // Action buttons: Preview + Delete if installed, Download if available
                 if (voice.isInstalled)
-                  IconButton(
-                    tooltip: 'Delete voice model',
-                    icon: PhosphorIcon(
-                      PhosphorIconsLight.trash,
-                      size: 20,
-                      color: Colors.redAccent.withValues(alpha: 0.8),
-                    ),
-                    onPressed: () =>
-                        _confirmDeletePiper(context, ref, voice, theme),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _buildPreviewButton(
+                        voice: voice,
+                        previewState: previewState,
+                        theme: theme,
+                      ),
+                      IconButton(
+                        tooltip: 'Delete voice model',
+                        icon: PhosphorIcon(
+                          PhosphorIconsLight.trash,
+                          size: 20,
+                          color: Colors.redAccent.withValues(alpha: 0.8),
+                        ),
+                        onPressed: () =>
+                            _confirmDeletePiper(context, ref, voice, theme),
+                      ),
+                    ],
                   )
                 else if (isDownloading)
                   Row(
@@ -695,6 +761,102 @@ class VoiceManagerScreen extends ConsumerWidget {
             ],
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildPreviewButton({
+    required TtsVoiceModel voice,
+    required VoicePreviewState previewState,
+    required ReaderThemeData theme,
+  }) {
+    final isLoading = previewState.isLoadingVoice(voice.id);
+    final isPlaying = previewState.isPlayingVoice(voice.id);
+
+    if (isLoading) {
+      return IconButton(
+        tooltip: 'Cancel preview',
+        visualDensity: VisualDensity.compact,
+        icon: SizedBox(
+          width: 18,
+          height: 18,
+          child: CircularProgressIndicator(
+            strokeWidth: 2,
+            color: theme.accent,
+          ),
+        ),
+        onPressed: () => ref.read(voicePreviewProvider.notifier).stopPreview(),
+      );
+    }
+
+    if (isPlaying) {
+      return IconButton(
+        tooltip: 'Stop preview',
+        visualDensity: VisualDensity.compact,
+        icon: PhosphorIcon(
+          PhosphorIconsFill.stopCircle,
+          size: 22,
+          color: theme.accent,
+        ),
+        onPressed: () => ref.read(voicePreviewProvider.notifier).stopPreview(),
+      );
+    }
+
+    return IconButton(
+      tooltip: 'Preview ${voice.name}',
+      visualDensity: VisualDensity.compact,
+      icon: PhosphorIcon(
+        PhosphorIconsLight.playCircle,
+        size: 22,
+        color: theme.accent,
+      ),
+      onPressed: () =>
+          ref.read(voicePreviewProvider.notifier).togglePreview(voice),
+    );
+  }
+
+  Widget _buildPreviewErrorBanner(String message, ReaderThemeData theme) {
+    return Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: Spacing.md,
+        vertical: Spacing.sm,
+      ),
+      decoration: BoxDecoration(
+        color: Colors.redAccent.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.redAccent.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        children: [
+          const PhosphorIcon(
+            PhosphorIconsFill.warningCircle,
+            color: Colors.redAccent,
+            size: 20,
+          ),
+          const SizedBox(width: Spacing.sm),
+          Expanded(
+            child: Text(
+              message,
+              style: AppTypography.micro.copyWith(
+                color: theme.textPrimary,
+                fontSize: 12,
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Dismiss preview error',
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+            icon: PhosphorIcon(
+              PhosphorIconsLight.x,
+              size: 16,
+              color: theme.textMuted,
+            ),
+            onPressed: () =>
+                ref.read(voicePreviewProvider.notifier).clearError(),
+          ),
+        ],
       ),
     );
   }

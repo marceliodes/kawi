@@ -7,6 +7,7 @@ import '../services/kokoro_model_storage.dart';
 import '../services/tts_engine_bridge.dart';
 import '../services/voice_manager_service.dart';
 import 'tts_provider.dart';
+import 'voice_preview_provider.dart';
 
 /// State of voice model management.
 class VoiceManagerState {
@@ -355,6 +356,20 @@ class VoiceManagerNotifier extends Notifier<VoiceManagerState> {
 
   Future<void> deleteVoice(TtsVoiceModel voice) async {
     try {
+      if (ref.exists(voicePreviewProvider)) {
+        ref
+            .read(voicePreviewProvider.notifier)
+            .stopPreview(unloadNonActivePreviewEngine: true);
+      }
+      if (ref.exists(ttsServiceProvider)) {
+        final service = ref.read(ttsServiceProvider);
+        final active = state.activeVoice;
+        if (active?.id == voice.id ||
+            (voice.engineType == TtsEngineType.kokoro &&
+                active?.engineType == TtsEngineType.kokoro)) {
+          service.unloadIdleEngine();
+        }
+      }
       await _service.deleteVoiceModel(voice);
       await refresh();
     } catch (e) {

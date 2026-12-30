@@ -17,6 +17,7 @@ import '../../features/reader/providers/reader_settings_provider.dart';
 import '../../features/tts/models/tts_models.dart';
 import '../../features/tts/providers/tts_provider.dart';
 import '../../features/tts/providers/voice_manager_provider.dart';
+import '../../features/tts/providers/voice_preview_provider.dart';
 import '../../features/tts/screens/voice_manager_screen.dart';
 import 'about_tab.dart';
 import 'data_backup_tab.dart';
@@ -84,16 +85,19 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
 
   late SettingsTab _selectedTab;
   late final ScrollController _scrollController;
+  late final VoicePreviewNotifier _previewNotifier;
 
   @override
   void initState() {
     super.initState();
     _selectedTab = widget.initialTab;
     _scrollController = ScrollController();
+    _previewNotifier = ref.read(voicePreviewProvider.notifier);
   }
 
   @override
   void dispose() {
+    _previewNotifier.stopPreview(unloadNonActivePreviewEngine: true);
     _scrollController.dispose();
     super.dispose();
   }
@@ -209,8 +213,15 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
                             ],
                             selected: {_selectedTab},
                             onSelectionChanged: (selection) {
+                              final nextTab = selection.first;
+                              if (_selectedTab == SettingsTab.audio &&
+                                  nextTab != SettingsTab.audio) {
+                                _previewNotifier.stopPreview(
+                                  unloadNonActivePreviewEngine: true,
+                                );
+                              }
                               setState(() {
-                                _selectedTab = selection.first;
+                                _selectedTab = nextTab;
                               });
                               if (_scrollController.hasClients) {
                                 _scrollController.jumpTo(0.0);
@@ -733,6 +744,7 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
   }) {
     final voiceState = ref.watch(voiceManagerProvider);
     final voiceNotifier = ref.read(voiceManagerProvider.notifier);
+    final previewState = ref.watch(voicePreviewProvider);
     final ttsState = ref.watch(ttsStateProvider);
     final ttsNotifier = ref.read(ttsStateProvider.notifier);
     final showAndroidAcceleration =
@@ -872,6 +884,16 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
                   ),
                 ),
               ),
+              if (!isKokoroSelected &&
+                  activeVoice != null &&
+                  activeVoice.isInstalled) ...[
+                const SizedBox(width: Spacing.xs),
+                _buildPreviewIconButton(
+                  voice: activeVoice,
+                  previewState: previewState,
+                  theme: theme,
+                ),
+              ],
               const SizedBox(width: Spacing.xs),
               IconButton(
                 tooltip: 'Open Voice Manager',
@@ -880,7 +902,10 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
                   size: 20,
                   color: theme.textMuted,
                 ),
-                onPressed: () => VoiceManagerScreen.show(context),
+                onPressed: () {
+                  _previewNotifier.stopPreview();
+                  VoiceManagerScreen.show(context);
+                },
               ),
             ],
           ),
@@ -895,67 +920,132 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
 
           if (isKokoroSelected) ...[
             const SizedBox(height: Spacing.sm),
-            Row(
-              children: [
-                Text(
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+                final activeKokoroVoice = installedKokoroVoices.any(
+                  (v) => v.id == activeVoice?.id,
+                )
+                    ? activeVoice!
+                    : installedKokoroVoices.first;
+                final label = Text(
                   'Speaker Style:',
                   style: AppTypography.micro.copyWith(
                     color: theme.textMuted,
                     fontWeight: FontWeight.w600,
                   ),
-                ),
-                const SizedBox(width: Spacing.sm),
-                Expanded(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: Spacing.sm),
-                    decoration: BoxDecoration(
-                      color: theme.bgCanvas,
-                      borderRadius: BorderRadius.circular(Radii.sm),
-                      border: Border.all(color: theme.borderSubtle),
-                    ),
-                    child: DropdownButtonHideUnderline(
-                      child: DropdownButton<String>(
-                        value:
-                            installedKokoroVoices.any(
-                              (v) => v.id == activeVoice?.id,
-                            )
-                            ? activeVoice!.id
-                            : installedKokoroVoices.first.id,
-                        isExpanded: true,
-                        dropdownColor: theme.bgCard,
-                        icon: PhosphorIcon(
-                          PhosphorIconsLight.caretDown,
-                          size: 16,
-                          color: theme.textMuted,
-                        ),
-                        items: installedKokoroVoices.map((voice) {
-                          return DropdownMenuItem<String>(
-                            value: voice.id,
-                            child: Text(
-                              _formatKokoroSpeakerLabel(voice),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: AppTypography.body.copyWith(
-                                color: theme.textPrimary,
-                                fontSize: 13,
-                              ),
-                            ),
-                          );
-                        }).toList(),
-                        onChanged: (newId) {
-                          if (newId == null || newId == activeVoice?.id) {
-                            return;
-                          }
-                          final picked = installedKokoroVoices
-                              .where((v) => v.id == newId)
-                              .firstOrNull;
-                          if (picked != null) {
-                            voiceNotifier.selectVoice(picked);
-                          }
-                        },
+                );
+                final dropdownBox = Container(
+                  padding: const EdgeInsets.symmetric(horizontal: Spacing.sm),
+                  decoration: BoxDecoration(
+                    color: theme.bgCanvas,
+                    borderRadius: BorderRadius.circular(Radii.sm),
+                    border: Border.all(color: theme.borderSubtle),
+                  ),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      value: activeKokoroVoice.id,
+                      isExpanded: true,
+                      dropdownColor: theme.bgCard,
+                      icon: PhosphorIcon(
+                        PhosphorIconsLight.caretDown,
+                        size: 16,
+                        color: theme.textMuted,
                       ),
+                      items: installedKokoroVoices.map((voice) {
+                        return DropdownMenuItem<String>(
+                          value: voice.id,
+                          child: Text(
+                            _formatKokoroSpeakerLabel(voice),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTypography.body.copyWith(
+                              color: theme.textPrimary,
+                              fontSize: 13,
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                      onChanged: (newId) {
+                        if (newId == null || newId == activeVoice?.id) {
+                          return;
+                        }
+                        final picked = installedKokoroVoices
+                            .where((v) => v.id == newId)
+                            .firstOrNull;
+                        if (picked != null) {
+                          voiceNotifier.selectVoice(picked);
+                        }
+                      },
                     ),
                   ),
+                );
+                final previewButton = _buildPreviewIconButton(
+                  voice: activeKokoroVoice,
+                  previewState: previewState,
+                  theme: theme,
+                );
+
+                if (constraints.maxWidth < 260 || textScale > 1.3) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      label,
+                      const SizedBox(height: Spacing.xxs),
+                      Row(
+                        children: [
+                          Expanded(child: dropdownBox),
+                          const SizedBox(width: Spacing.xs),
+                          previewButton,
+                        ],
+                      ),
+                    ],
+                  );
+                }
+
+                return Row(
+                  children: [
+                    label,
+                    const SizedBox(width: Spacing.sm),
+                    Expanded(child: dropdownBox),
+                    const SizedBox(width: Spacing.xs),
+                    previewButton,
+                  ],
+                );
+              },
+            ),
+          ],
+          if (previewState.status == VoicePreviewStatus.error &&
+              previewState.errorMessage != null) ...[
+            const SizedBox(height: Spacing.xs),
+            Row(
+              children: [
+                const PhosphorIcon(
+                  PhosphorIconsFill.warningCircle,
+                  size: 14,
+                  color: Colors.redAccent,
+                ),
+                const SizedBox(width: Spacing.xs),
+                Expanded(
+                  child: Text(
+                    previewState.errorMessage!,
+                    style: AppTypography.micro.copyWith(
+                      color: Colors.redAccent,
+                      fontSize: 11,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Dismiss preview error',
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                  icon: PhosphorIcon(
+                    PhosphorIconsLight.x,
+                    size: 14,
+                    color: theme.textMuted,
+                  ),
+                  onPressed: _previewNotifier.clearError,
                 ),
               ],
             ),
@@ -1310,6 +1400,55 @@ class _SettingsModalState extends ConsumerState<SettingsModal> {
           ),
         ],
       ],
+    );
+  }
+
+  Widget _buildPreviewIconButton({
+    required TtsVoiceModel voice,
+    required VoicePreviewState previewState,
+    required ReaderThemeData theme,
+  }) {
+    final isLoading = previewState.isLoadingVoice(voice.id);
+    final isPlaying = previewState.isPlayingVoice(voice.id);
+
+    if (isLoading) {
+      return IconButton(
+        tooltip: 'Cancel preview',
+        visualDensity: VisualDensity.compact,
+        icon: SizedBox(
+          width: 18,
+          height: 18,
+          child: CircularProgressIndicator(
+            strokeWidth: 2,
+            color: theme.accent,
+          ),
+        ),
+        onPressed: _previewNotifier.stopPreview,
+      );
+    }
+
+    if (isPlaying) {
+      return IconButton(
+        tooltip: 'Stop preview',
+        visualDensity: VisualDensity.compact,
+        icon: PhosphorIcon(
+          PhosphorIconsFill.stopCircle,
+          size: 22,
+          color: theme.accent,
+        ),
+        onPressed: _previewNotifier.stopPreview,
+      );
+    }
+
+    return IconButton(
+      tooltip: 'Preview ${voice.name}',
+      visualDensity: VisualDensity.compact,
+      icon: PhosphorIcon(
+        PhosphorIconsLight.playCircle,
+        size: 22,
+        color: theme.accent,
+      ),
+      onPressed: () => _previewNotifier.togglePreview(voice),
     );
   }
 

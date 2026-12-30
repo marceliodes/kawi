@@ -59,6 +59,9 @@ class TtsIsolateWorker {
   int _lookaheadGeneration = 0;
   int? _synthesizingIndex;
   Future<void>? _activeSynthesisFuture;
+  int _activePreviewRequestId = 0;
+  int _previewInvalidationEpoch = 0;
+  bool _isPreviewActive = false;
   int _memoryPressureCooldownRemaining = 0;
   final Set<int> _dispatchedIndices = {};
   final TtsTelemetryTracker _telemetry = TtsTelemetryTracker();
@@ -125,6 +128,11 @@ class TtsIsolateWorker {
         _handleCommand(message);
       }
     });
+  }
+
+  void _invalidatePreview() {
+    _previewInvalidationEpoch++;
+    _isPreviewActive = false;
   }
 
   void _invalidateLookahead([int? clientGeneration]) {
@@ -319,6 +327,7 @@ class TtsIsolateWorker {
           _handleMemoryPressureWhilePlaying();
         } else {
           _cancelIdleUnloadTimer();
+          _invalidatePreview();
           _lookaheadGeneration++;
           _synthesizingIndex = null;
           _dispatchedIndices.clear();
@@ -333,9 +342,19 @@ class TtsIsolateWorker {
           );
         }
 
+      case PreviewVoiceCommand():
+        unawaited(_handlePreviewVoice(command));
+
+      case CancelPreviewCommand(:final requestId, :final unloadIfNonActive):
+        _handleCancelPreview(
+          requestId: requestId,
+          unloadIfNonActive: unloadIfNonActive,
+        );
+
       case DisposeCommand():
         AppLogger.setIsolateForwarder(null);
         _cancelIdleUnloadTimer();
+        _invalidatePreview();
         _invalidateLookahead();
         _activeVoiceId = null;
         _activeEngineType = null;
@@ -354,6 +373,7 @@ class TtsIsolateWorker {
     TtsVoiceModel? voice, {
     bool initializeImmediately = false,
   }) async {
+    _invalidatePreview();
     AppLogger.d(
       '>>> [TTS ISOLATE] _configureVoice called (voice: ${voice?.name}, engine: ${voice?.engineType}) <<<',
     );
@@ -653,6 +673,7 @@ class TtsIsolateWorker {
   }
 
   Future<void> _play() async {
+    _invalidatePreview();
     if (_sentences.isEmpty) {
       AppLogger.w('[TTS Worker] Play aborted: sentences list is empty.');
       return;
@@ -675,7 +696,8 @@ class TtsIsolateWorker {
     if (voiceToUse != null &&
         (_engineBridge == null ||
             !_engineBridge!.isInitialized ||
-            _activeVoiceId != voiceToUse.id)) {
+            _activeVoiceId != voiceToUse.id ||
+            _activeEngineType != voiceToUse.engineType)) {
       await _initializeEngineBridge(voiceToUse);
     }
 
@@ -1038,7 +1060,7 @@ class TtsIsolateWorker {
 
   void _scheduleIdleUnloadTimer() {
     _cancelIdleUnloadTimer();
-    if (_state.isPlaying) return;
+    if (_state.isPlaying || _isPreviewActive) return;
     if (_engineBridge == null &&
         _initializingBridgeFuture == null &&
         _activeSynthesisFuture == null) {
@@ -1252,5 +1274,271 @@ class TtsIsolateWorker {
     _toMainPort.send(
       StateUpdatedEvent(_state, generation: _playbackGeneration),
     );
+  }
+
+  bool _isLoadedEngineNonActivePreview() {
+    final bridge = _engineBridge;
+    if (bridge == null || !bridge.isInitialized) return false;
+    final configured = _configuredVoice;
+    if (configured == null) return true;
+    if (_activeEngineType != configured.engineType) return true;
+    if (configured.engineType == TtsEngineType.piper &&
+        _activeVoiceId != configured.id) {
+      return true;
+    }
+    return false;
+  }
+
+  void _handleCancelPreview({
+    required int requestId,
+    required bool unloadIfNonActive,
+  }) {
+    if (requestId >= _activePreviewRequestId) {
+      _activePreviewRequestId = requestId;
+      _isPreviewActive = false;
+      if (!_state.isPlaying) {
+        _engineBridge?.stop();
+      }
+    }
+    if (unloadIfNonActive && !_state.isPlaying && _isLoadedEngineNonActivePreview()) {
+      unawaited(
+        _unloadEngineSession(
+          expectedStates: const {
+            TtsPlaybackState.paused,
+            TtsPlaybackState.stopped,
+            TtsPlaybackState.completed,
+          },
+          reason: 'non-active preview dismissed',
+        ),
+      );
+    }
+  }
+
+  Future<void> _handlePreviewVoice(PreviewVoiceCommand command) async {
+    _cancelIdleUnloadTimer();
+    if (command.rootIsolateToken != null) {
+      _rootIsolateToken = command.rootIsolateToken;
+    }
+    if (command.accelerationMode != null) {
+      _accelerationMode = command.accelerationMode!;
+    }
+
+    if (command.requestId <= _activePreviewRequestId) {
+      return;
+    }
+
+    _activePreviewRequestId = command.requestId;
+    final epoch = _previewInvalidationEpoch;
+    _isPreviewActive = true;
+
+    _lookaheadGeneration++;
+    _synthesizingIndex = null;
+    _dispatchedIndices.clear();
+    _engineBridge?.stop();
+
+    final reqId = command.requestId;
+    final voice = command.voice;
+    bool isCancelled() =>
+        _activePreviewRequestId != reqId ||
+        _previewInvalidationEpoch != epoch ||
+        _state.isPlaying;
+
+    await _startTrackedSynthesis(() async {
+      if (isCancelled()) return;
+      try {
+        if (_unloadingBridgeFuture != null) {
+          await _unloadingBridgeFuture;
+        }
+        if (isCancelled()) return;
+        if (_initializingBridgeFuture != null) {
+          await _initializingBridgeFuture;
+        }
+        if (isCancelled()) return;
+
+        await _ensureCrashRecoveryChecked();
+        if (isCancelled()) return;
+
+        final existing = _engineBridge;
+        final canReuseKokoro =
+            !_hasInjectedBridge &&
+            existing is KokoroEngineBridge &&
+            !existing.isUsingPiperFallback &&
+            existing.isInitialized &&
+            voice.engineType == TtsEngineType.kokoro;
+        final canReusePiper =
+            !_hasInjectedBridge &&
+            existing is PiperEngineBridge &&
+            existing.isInitialized &&
+            _activeVoiceId == voice.id &&
+            voice.engineType == TtsEngineType.piper;
+        final canReuseInjected =
+            _hasInjectedBridge &&
+            existing != null &&
+            existing.isInitialized &&
+            _activeVoiceId == voice.id &&
+            _activeEngineType == voice.engineType;
+
+        String? kokoroStyleOverride;
+        if (canReuseKokoro) {
+          kokoroStyleOverride = voice.voiceStyle ?? 'Default';
+        } else if (!canReusePiper && !canReuseInjected) {
+          if (!_hasInjectedBridge && existing != null) {
+            await existing.stop();
+            await existing.dispose();
+            _engineBridge = null;
+            _activeVoiceId = null;
+            _activeEngineType = null;
+          }
+          if (isCancelled()) return;
+
+          final bridge = _hasInjectedBridge
+              ? _engineBridge!
+              : createEngineBridge(
+                  voice.engineType,
+                  accelerationGuard: _accelerationGuard,
+                  accelerationMode: _accelerationMode,
+                );
+          _engineBridge = bridge;
+          _activeVoiceId = voice.id;
+          _activeEngineType = voice.engineType;
+
+          try {
+            if (bridge is KokoroEngineBridge) {
+              await bridge.initialize(
+                voice: voice,
+                rootIsolateToken: _rootIsolateToken,
+                allowPiperFallback: false,
+              );
+            } else {
+              await bridge.initialize(
+                voice: voice,
+                rootIsolateToken: _rootIsolateToken,
+              );
+            }
+            _emitBackendTelemetrySnapshot();
+          } catch (e, st) {
+            _activeVoiceId = null;
+            _activeEngineType = null;
+            if (!_hasInjectedBridge) {
+              try {
+                await bridge.dispose();
+              } catch (_) {}
+              if (identical(_engineBridge, bridge)) {
+                _engineBridge = null;
+              }
+            }
+            AppLogger.e(
+              '[TTS Worker] Preview initialization failed for ${voice.id}: $e',
+              e,
+              st,
+            );
+            if (!isCancelled()) {
+              _toMainPort.send(
+                PreviewFailedEvent(
+                  requestId: reqId,
+                  voiceId: voice.id,
+                  errorMessage: 'Failed to initialize ${voice.name}: $e',
+                ),
+              );
+            }
+            return;
+          }
+        }
+
+        if (isCancelled()) return;
+
+        final bridge = _engineBridge;
+        if (bridge == null || !bridge.isInitialized) {
+          if (!isCancelled()) {
+            _toMainPort.send(
+              PreviewFailedEvent(
+                requestId: reqId,
+                voiceId: voice.id,
+                errorMessage: 'Preview engine is not initialized.',
+              ),
+            );
+          }
+          return;
+        }
+
+        var emittedAudio = false;
+        if (bridge is KokoroEngineBridge) {
+          await bridge.speak(
+            command.text,
+            rate: command.rate,
+            pitch: command.pitch,
+            isCancelled: isCancelled,
+            voiceStyleOverride: kokoroStyleOverride,
+            allowPiperFallback: false,
+            onDone: () {},
+            onAudioBytes: (wavBytes, durationMs) {
+              if (isCancelled()) return;
+              emittedAudio = true;
+              _toMainPort.send(
+                PreviewAudioBytesEvent(
+                  requestId: reqId,
+                  voiceId: voice.id,
+                  transferableWav: TransferableTypedData.fromList([wavBytes]),
+                  durationMs: durationMs,
+                ),
+              );
+            },
+          );
+        } else {
+          await bridge.speak(
+            command.text,
+            rate: command.rate,
+            pitch: command.pitch,
+            isCancelled: isCancelled,
+            onDone: () {},
+            onAudioBytes: (wavBytes, durationMs) {
+              if (isCancelled()) return;
+              emittedAudio = true;
+              _toMainPort.send(
+                PreviewAudioBytesEvent(
+                  requestId: reqId,
+                  voiceId: voice.id,
+                  transferableWav: TransferableTypedData.fromList([wavBytes]),
+                  durationMs: durationMs,
+                ),
+              );
+            },
+          );
+        }
+
+        if (!emittedAudio && !isCancelled()) {
+          _toMainPort.send(
+            PreviewFailedEvent(
+              requestId: reqId,
+              voiceId: voice.id,
+              errorMessage: 'Preview synthesis produced no audio.',
+            ),
+          );
+        }
+      } catch (e, st) {
+        AppLogger.e(
+          '[TTS Worker] Preview synthesis failed for ${voice.id}: $e',
+          e,
+          st,
+        );
+        if (!isCancelled()) {
+          _toMainPort.send(
+            PreviewFailedEvent(
+              requestId: reqId,
+              voiceId: voice.id,
+              errorMessage: 'Preview failed: $e',
+            ),
+          );
+        }
+      } finally {
+        if (_activePreviewRequestId == reqId &&
+            _previewInvalidationEpoch == epoch) {
+          _isPreviewActive = false;
+          if (!_state.isPlaying) {
+            _scheduleIdleUnloadTimer();
+          }
+        }
+      }
+    });
   }
 }
