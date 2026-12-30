@@ -425,10 +425,9 @@ packages:
   flutter_kokoro_tts:
     dependency: "direct main"
     description:
-      name: flutter_kokoro_tts
-      sha256: "6e96da50f9df39b2e070309cbe60ba9aaaf8beffd17aab4e7f9a81c4a15dbde4"
-      url: "https://pub.dev"
-    source: hosted
+      path: "plugins/flutter_kokoro_tts"
+      relative: true
+    source: path
     version: "0.0.1"
   flutter_lints:
     dependency: "direct dev"

@@ -221,4 +221,84 @@ ai.onnxruntime.TensorInfo -> ai.onnxruntime.TensorInfo:
       );
     }, skip: Platform.isWindows);
   });
+
+  group('AGP 9 built-in Kotlin & vendored flutter_kokoro_tts guardrails', () {
+    test('android/gradle.properties enables builtInKotlin and keeps newDsl=false', () {
+      final propsFile = File('android/gradle.properties');
+      expect(propsFile.existsSync(), isTrue);
+      final lines = propsFile
+          .readAsLinesSync()
+          .map((line) => line.trim())
+          .where((line) => line.isNotEmpty && !line.startsWith('#'))
+          .toList();
+
+      expect(lines, contains('android.builtInKotlin=true'));
+      expect(lines, isNot(contains('android.builtInKotlin=false')));
+      expect(lines, contains('android.newDsl=false'));
+    });
+
+    test('android/settings.gradle.kts pins KGP 2.4.20 with apply false', () {
+      final settingsFile = File('android/settings.gradle.kts');
+      expect(settingsFile.existsSync(), isTrue);
+      final content = settingsFile.readAsStringSync();
+
+      expect(
+        content,
+        contains(
+          'id("org.jetbrains.kotlin.android") version "2.4.20" apply false',
+        ),
+      );
+    });
+
+    test('vendored flutter_kokoro_tts is FFI-only without legacy KGP', () {
+      final pubspecFile = File('plugins/flutter_kokoro_tts/pubspec.yaml');
+      expect(pubspecFile.existsSync(), isTrue);
+      final pubspec = pubspecFile.readAsStringSync();
+
+      expect(pubspec, contains('ffiPlugin: true'));
+      expect(pubspec, isNot(contains('pluginClass: FlutterKokoroTtsPlugin')));
+      expect(pubspec, contains('assets/espeak_ng_data.zip'));
+
+      final assetFile = File(
+        'plugins/flutter_kokoro_tts/assets/espeak_ng_data.zip',
+      );
+      expect(assetFile.existsSync(), isTrue);
+
+      final gradleFile = File('plugins/flutter_kokoro_tts/android/build.gradle');
+      expect(gradleFile.existsSync(), isTrue);
+      final gradle = gradleFile.readAsStringSync();
+
+      expect(gradle, contains('apply plugin: "com.android.library"'));
+      expect(gradle, isNot(contains('kotlin-android')));
+      expect(gradle, isNot(contains('org.jetbrains.kotlin.android')));
+      expect(gradle, isNot(contains('kotlinOptions')));
+      expect(gradle, contains('abiFilters("arm64-v8a")'));
+      expect(gradle, contains('"-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"'));
+
+      final kotlinDir = Directory(
+        'plugins/flutter_kokoro_tts/android/src/main/kotlin',
+      );
+      expect(kotlinDir.existsSync(), isFalse);
+      expect(
+        File('plugins/flutter_kokoro_tts/android/src/main/CMakeLists.txt')
+            .existsSync(),
+        isTrue,
+      );
+      expect(
+        File('plugins/flutter_kokoro_tts/android/src/main/config.h')
+            .existsSync(),
+        isTrue,
+      );
+    });
+
+    test('root pubspec wires vendored flutter_kokoro_tts path dependency', () {
+      final pubspec = File('pubspec.yaml').readAsStringSync();
+      expect(
+        pubspec,
+        contains(
+          'flutter_kokoro_tts:\n    path: plugins/flutter_kokoro_tts',
+        ),
+      );
+    });
+  });
 }

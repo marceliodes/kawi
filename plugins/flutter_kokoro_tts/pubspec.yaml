@@ -1,0 +1,46 @@
+name: flutter_kokoro_tts
+description: >-
+  Vendored FFI-only Android build of flutter_kokoro_tts for Kawi.
+  On-device Kokoro TTS using ONNX and espeak-ng, without the legacy
+  Kotlin Gradle Plugin stub.
+version: 0.0.1
+homepage: https://github.com/ikeoffiah/kokoro_tts
+repository: https://github.com/ikeoffiah/kokoro_tts
+issue_tracker: https://github.com/ikeoffiah/kokoro_tts/issues
+documentation: https://github.com/ikeoffiah/kokoro_tts#readme
+license: MIT
+topics:
+  - text-to-speech
+  - tts
+  - kokoro
+  - onnx
+  - speech-synthesis
+
+environment:
+  sdk: ^3.10.8
+  flutter: ">=1.17.0"
+
+dependencies:
+  archive: ^4.0.2
+  crypto: ^3.0.7
+  ffi: ^2.2.0
+  flutter:
+    sdk: flutter
+  flutter_onnxruntime: ^1.6.3
+  http: ^1.6.0
+  path: ^1.9.1
+  path_provider: ^2.1.5
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        ffiPlugin: true
+
+  assets:
+    - assets/espeak_ng_data.zip
