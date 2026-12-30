@@ -1808,6 +1808,7 @@ class AudioPlaybackService {
     await TtsAccelerationGuard.clearPersistedFiles();
     telemetryNotifier.value = telemetryNotifier.value.copyWith(
       hasBlacklistedEp: false,
+      blacklistedEps: const [],
       clearFallbackReason: true,
     );
     _sendCommand(ResetEpBlacklistCommand(generation: _playbackGeneration));

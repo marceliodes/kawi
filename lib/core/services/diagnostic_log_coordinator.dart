@@ -8,6 +8,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../features/tts/models/tts_models.dart';
+import '../utils/app_info_service.dart';
 import '../utils/log_sanitizer.dart';
 import '../utils/logger.dart';
 import '../utils/rolling_file_logger.dart';
@@ -92,12 +94,103 @@ class DiagnosticLogExportCancelled extends DiagnosticLogExportResult {
   const DiagnosticLogExportCancelled();
 }
 
+/// Immutable structured TTS diagnostic snapshot shared by [AboutTab],
+/// clipboard Markdown snippets, and exported `.txt` log files.
+@immutable
+class TtsDiagnosticStatus {
+  const TtsDiagnosticStatus({
+    required this.engineLabel,
+    required this.voiceLabel,
+    required this.accelerationMode,
+    required this.executionProvider,
+    required this.installedSummary,
+    this.fallbackReason,
+    this.blacklistedEps = const [],
+    this.totalDiskUsageBytes = 0,
+    this.sessionInitMs = 0,
+    this.effectiveRtf = 0.0,
+  });
+
+  final String engineLabel;
+  final String voiceLabel;
+  final TtsAccelerationMode accelerationMode;
+  final String executionProvider;
+  final String installedSummary;
+  final String? fallbackReason;
+  final List<String> blacklistedEps;
+  final int totalDiskUsageBytes;
+  final int sessionInitMs;
+  final double effectiveRtf;
+
+  String get executionProviderDetail {
+    final metrics = <String>[
+      if (sessionInitMs > 0) 'init: ${sessionInitMs}ms',
+      if (effectiveRtf > 0) 'median RTF: ${effectiveRtf.toStringAsFixed(2)}x',
+    ];
+    if (metrics.isEmpty) return executionProvider;
+    return '$executionProvider (${metrics.join(', ')})';
+  }
+
+  String get fallbackStatusLabel =>
+      (fallbackReason != null && fallbackReason!.trim().isNotEmpty)
+          ? fallbackReason!.trim()
+          : 'None';
+
+  String get blacklistedEpsLabel =>
+      blacklistedEps.isEmpty ? 'None' : blacklistedEps.join(', ');
+
+  String get storageLabel =>
+      DiagnosticLogCoordinator.formatStorageSize(totalDiskUsageBytes);
+
+  String get installedSummaryWithStorage =>
+      '$installedSummary ($storageLabel)';
+
+  List<String> toStructuredLines() => <String>[
+    'TTS Engine: $engineLabel',
+    'TTS Voice: $voiceLabel',
+    'TTS Acceleration Mode: ${accelerationMode.shortLabel}',
+    'TTS Execution Provider: $executionProviderDetail',
+    'TTS Fallback Status: $fallbackStatusLabel',
+    'TTS Blacklisted EPs: $blacklistedEpsLabel',
+    'TTS Installed Voices: $installedSummaryWithStorage',
+  ];
+}
+
 /// Coordinates log size lookup, GitHub-Issue Markdown copying, full log export,
 /// and clearing of local rolling error logs for [AboutTab].
 class DiagnosticLogCoordinator {
   DiagnosticLogCoordinator(this._ref);
 
   final Ref _ref;
+
+  /// Formats a byte count for TTS storage displays (e.g. `0 B`, `12.4 KB`, `86.0 MB`).
+  static String formatStorageSize(int bytes) {
+    if (bytes <= 0) return '0 B';
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) {
+      return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    }
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
+  /// Builds structured debug info text shared identically between [AboutTab],
+  /// clipboard Markdown snippets, and exported `.txt` log files.
+  static String buildDebugInfo({
+    required KawiAppInfo appInfo,
+    required TtsDiagnosticStatus ttsStatus,
+    required String layoutMode,
+    required String themeName,
+  }) {
+    return [
+      'Kawi Version: ${appInfo.versionWithBuild}',
+      'App ID: ${appInfo.appId}',
+      'OS: ${appInfo.osSummary}',
+      'CPU Cores: ${appInfo.cpuCores}',
+      ...ttsStatus.toStructuredLines(),
+      'Layout Mode: $layoutMode',
+      'Theme: $themeName',
+    ].join('\n');
+  }
 
   /// Formats a total log byte count for display (e.g. `Empty`, `< 1 KB`, `18 KB`).
   static String formatLogSize(int bytes) {

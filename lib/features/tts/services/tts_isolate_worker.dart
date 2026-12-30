@@ -523,13 +523,17 @@ class TtsIsolateWorker {
     int interOpThreads,
     String? fallbackReason,
     bool hasBlacklistedEp,
+    List<String> blacklistedEps,
   })
   _readBridgeTelemetryMetadata() {
     final bridge = _engineBridge;
     final recoveredNote = _recoveredCrash != null
         ? 'Recovered native crash on ${_recoveredCrash!.epName}; using CPU'
         : null;
+    final guardLabels = _accelerationGuard.listBlacklistedEpLabelsSync();
     if (bridge is KokoroEngineBridge) {
+      final merged = <String>{...guardLabels, ...bridge.blacklistedEps}.toList()
+        ..sort();
       return (
         activeProvider: bridge.activeProvider,
         sessionInitMs: bridge.sessionInitMs,
@@ -539,9 +543,12 @@ class TtsIsolateWorker {
         hasBlacklistedEp:
             bridge.hasBlacklistedEp ||
             _accelerationGuard.hasAnyBlacklistedEntriesSync(),
+        blacklistedEps: List<String>.unmodifiable(merged),
       );
     }
     if (bridge is PiperEngineBridge) {
+      final merged = <String>{...guardLabels, ...bridge.blacklistedEps}.toList()
+        ..sort();
       return (
         activeProvider: bridge.activeProvider,
         sessionInitMs: bridge.sessionInitMs,
@@ -551,6 +558,7 @@ class TtsIsolateWorker {
         hasBlacklistedEp:
             bridge.hasBlacklistedEp ||
             _accelerationGuard.hasAnyBlacklistedEntriesSync(),
+        blacklistedEps: List<String>.unmodifiable(merged),
       );
     }
     return (
@@ -560,6 +568,7 @@ class TtsIsolateWorker {
       interOpThreads: 0,
       fallbackReason: recoveredNote,
       hasBlacklistedEp: _accelerationGuard.hasAnyBlacklistedEntriesSync(),
+      blacklistedEps: guardLabels,
     );
   }
 
@@ -580,6 +589,7 @@ class TtsIsolateWorker {
       fallbackReason: clearFallbackReason ? null : meta.fallbackReason,
       clearFallbackReason: clearFallbackReason || meta.fallbackReason == null,
       hasBlacklistedEp: meta.hasBlacklistedEp,
+      blacklistedEps: meta.blacklistedEps,
     );
     _lastTelemetry = snapshot;
     _toMainPort.send(
@@ -1011,6 +1021,7 @@ class TtsIsolateWorker {
       interOpThreads: meta.interOpThreads,
       fallbackReason: meta.fallbackReason,
       hasBlacklistedEp: meta.hasBlacklistedEp,
+      blacklistedEps: meta.blacklistedEps,
     );
     _lastTelemetry = snapshot;
     _toMainPort.send(

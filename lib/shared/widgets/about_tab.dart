@@ -13,6 +13,7 @@ import '../../core/utils/app_info_service.dart';
 import '../../core/utils/app_update_service.dart';
 import '../../core/utils/url_launcher_helper.dart';
 import '../../features/reader/providers/reader_settings_provider.dart';
+import '../../features/tts/models/tts_models.dart';
 import '../../features/tts/providers/tts_provider.dart';
 import '../../features/tts/providers/voice_manager_provider.dart';
 import 'keyboard_shortcuts_dialog.dart';
@@ -82,25 +83,15 @@ class _AboutTabState extends ConsumerState<AboutTab> {
     setState(() => _logSizeBytes = size);
   }
 
-  String _buildDebugInfo({
-    required KawiAppInfo appInfo,
-    required String ttsEngine,
-    required String ttsBackend,
-    required int downloadedVoiceCount,
-    required String layoutMode,
-    required String themeName,
-  }) {
-    return [
-      'Kawi Version: ${appInfo.versionWithBuild}',
-      'App ID: ${appInfo.appId}',
-      'OS: ${appInfo.osSummary}',
-      'CPU Cores: ${appInfo.cpuCores}',
-      'Active TTS Engine: $ttsEngine',
-      'TTS Backend: $ttsBackend',
-      'Downloaded Voices: $downloadedVoiceCount',
-      'Layout Mode: $layoutMode',
-      'Theme: $themeName',
-    ].join('\n');
+  String _formatVoiceLabel(TtsVoiceModel? voice) {
+    if (voice == null) return 'None';
+    if (voice.engineType == TtsEngineType.kokoro) {
+      const prefix = 'Kokoro - ';
+      return voice.name.startsWith(prefix)
+          ? voice.name.substring(prefix.length)
+          : voice.name;
+    }
+    return '${voice.name} (${voice.locale})';
   }
 
   Future<void> _copyDiagnostics(String debugInfo) async {
@@ -192,29 +183,43 @@ class _AboutTabState extends ConsumerState<AboutTab> {
     final activePreset = ref.watch(themePresetProvider);
     final voiceState = ref.watch(voiceManagerProvider);
     final telemetry = ref.watch(ttsTelemetryProvider);
+    final persistedBlacklisted =
+        ref.watch(ttsPersistedBlacklistedEpsProvider).asData?.value ??
+        const <String>[];
 
     final activeVoice = voiceState.activeVoice;
-    final ttsEngine = activeVoice != null
-        ? '${activeVoice.engineType.name} (${activeVoice.name})'
-        : 'None';
     final effectiveRtf = telemetry.medianRtf > 0
         ? telemetry.medianRtf
         : telemetry.rtf;
-    final backendParts = <String>[
-      telemetry.activeProvider,
-      'mode: ${telemetry.requestedMode.shortLabel}',
-      if (telemetry.sessionInitMs > 0) 'init: ${telemetry.sessionInitMs}ms',
-      if (effectiveRtf > 0) 'median RTF: ${effectiveRtf.toStringAsFixed(2)}x',
-      if (telemetry.fallbackReason != null)
-        'fallback: ${telemetry.fallbackReason}',
-    ];
-    final downloadedVoiceCount = voiceState.installedVoices.length;
+    final mergedBlacklisted = <String>{
+      ...persistedBlacklisted,
+      ...telemetry.blacklistedEps,
+    }.toList()
+      ..sort();
+    final hasSessionTelemetry =
+        telemetry.sessionInitMs > 0 ||
+        effectiveRtf > 0 ||
+        telemetry.engineType != null;
+    final executionProvider = hasSessionTelemetry
+        ? telemetry.activeProvider
+        : '${telemetry.activeProvider} (standby)';
 
-    final debugInfo = _buildDebugInfo(
+    final ttsStatus = TtsDiagnosticStatus(
+      engineLabel: activeVoice?.engineType.displayLabel ?? 'None',
+      voiceLabel: _formatVoiceLabel(activeVoice),
+      accelerationMode: settings.ttsAccelerationMode,
+      executionProvider: executionProvider,
+      fallbackReason: telemetry.fallbackReason,
+      blacklistedEps: mergedBlacklisted,
+      installedSummary: voiceState.installedSummaryLabel,
+      totalDiskUsageBytes: voiceState.totalDiskUsageBytes,
+      sessionInitMs: telemetry.sessionInitMs,
+      effectiveRtf: effectiveRtf,
+    );
+
+    final debugInfo = DiagnosticLogCoordinator.buildDebugInfo(
       appInfo: appInfo,
-      ttsEngine: ttsEngine,
-      ttsBackend: backendParts.join(' · '),
-      downloadedVoiceCount: downloadedVoiceCount,
+      ttsStatus: ttsStatus,
       layoutMode: settings.mode.displayName,
       themeName: activePreset.displayName,
     );
@@ -225,6 +230,8 @@ class _AboutTabState extends ConsumerState<AboutTab> {
         _buildHeroHeader(context, theme, appInfo),
         const SizedBox(height: Spacing.md),
         _buildLinksGrid(context, theme),
+        const SizedBox(height: Spacing.md),
+        _buildTtsStatusCard(context, theme, ttsStatus),
         const SizedBox(height: Spacing.md),
         _buildDiagnosticsCard(context, theme, debugInfo),
         if (isDesktopShortcutPlatform()) ...[
@@ -641,6 +648,134 @@ class _AboutTabState extends ConsumerState<AboutTab> {
           ],
         ),
       ],
+    );
+  }
+
+  Widget _buildTtsStatusCard(
+    BuildContext context,
+    ReaderThemeData theme,
+    TtsDiagnosticStatus ttsStatus,
+  ) {
+    final engineDisplay = ttsStatus.engineLabel == 'None'
+        ? 'None installed'
+        : '${ttsStatus.engineLabel} · ${ttsStatus.voiceLabel}';
+
+    return Container(
+      padding: const EdgeInsets.all(Spacing.sm),
+      decoration: BoxDecoration(
+        color: theme.bgCanvas,
+        borderRadius: BorderRadius.circular(Radii.md),
+        border: Border.all(color: theme.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              PhosphorIcon(
+                PhosphorIconsLight.speakerHigh,
+                size: 16,
+                color: theme.textMuted,
+              ),
+              const SizedBox(width: Spacing.xs),
+              Expanded(
+                child: Text(
+                  'TTS Status',
+                  style: AppTypography.body.copyWith(
+                    color: theme.textPrimary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: Spacing.xs),
+          _buildTtsStatusRow(theme, 'Engine', engineDisplay),
+          const SizedBox(height: Spacing.xxs),
+          _buildTtsStatusRow(
+            theme,
+            'Acceleration',
+            ttsStatus.accelerationMode.shortLabel,
+          ),
+          const SizedBox(height: Spacing.xxs),
+          _buildTtsStatusRow(
+            theme,
+            'Execution Provider',
+            ttsStatus.executionProviderDetail,
+          ),
+          if (ttsStatus.fallbackReason != null &&
+              ttsStatus.fallbackReason!.trim().isNotEmpty) ...[
+            const SizedBox(height: 2),
+            Text(
+              'Fallback: ${ttsStatus.fallbackReason}',
+              style: AppTypography.micro.copyWith(
+                color: theme.textMuted,
+                fontSize: 11,
+              ),
+            ),
+          ],
+          const SizedBox(height: Spacing.xxs),
+          _buildTtsStatusRow(
+            theme,
+            'Blacklisted EPs',
+            ttsStatus.blacklistedEpsLabel,
+          ),
+          const SizedBox(height: Spacing.xxs),
+          _buildTtsStatusRow(
+            theme,
+            'Installed Voices',
+            '${ttsStatus.installedSummary} · ${ttsStatus.storageLabel}',
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTtsStatusRow(
+    ReaderThemeData theme,
+    String label,
+    String value,
+  ) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+        final labelText = Text(
+          label,
+          style: AppTypography.micro.copyWith(
+            color: theme.textMuted,
+            fontWeight: FontWeight.w500,
+          ),
+        );
+        final valueText = Text(
+          value,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          textAlign:
+              (constraints.maxWidth < 260 || textScale > 1.3)
+                  ? TextAlign.start
+                  : TextAlign.end,
+          style: AppTypography.micro.copyWith(
+            color: theme.textPrimary,
+            fontWeight: FontWeight.w600,
+          ),
+        );
+
+        if (constraints.maxWidth < 260 || textScale > 1.3) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [labelText, valueText],
+          );
+        }
+
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            labelText,
+            const SizedBox(width: Spacing.sm),
+            Expanded(child: valueText),
+          ],
+        );
+      },
     );
   }
 

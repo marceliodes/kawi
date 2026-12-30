@@ -70,6 +70,13 @@ enum TtsEngineType {
     TtsEngineType.kokoro => 'Natural neural voice — higher CPU & RAM usage',
     TtsEngineType.mock => null,
   };
+
+  /// Human-readable engine name for About, Diagnostics, and status UI.
+  String get displayLabel => switch (this) {
+    TtsEngineType.kokoro => 'Kokoro Neural',
+    TtsEngineType.piper => 'Piper',
+    TtsEngineType.mock => 'Mock',
+  };
 }
 
 /// User-selectable Android TTS hardware acceleration policy.
@@ -231,6 +238,7 @@ class TtsTelemetrySnapshot {
     this.interOpThreads = 0,
     this.fallbackReason,
     this.hasBlacklistedEp = false,
+    this.blacklistedEps = const [],
   });
 
   final int ttfaMs;
@@ -248,6 +256,7 @@ class TtsTelemetrySnapshot {
   final int interOpThreads;
   final String? fallbackReason;
   final bool hasBlacklistedEp;
+  final List<String> blacklistedEps;
 
   TtsTelemetrySnapshot copyWith({
     int? ttfaMs,
@@ -267,6 +276,7 @@ class TtsTelemetrySnapshot {
     String? fallbackReason,
     bool clearFallbackReason = false,
     bool? hasBlacklistedEp,
+    List<String>? blacklistedEps,
   }) {
     return TtsTelemetrySnapshot(
       ttfaMs: ttfaMs ?? this.ttfaMs,
@@ -286,6 +296,7 @@ class TtsTelemetrySnapshot {
           ? null
           : (fallbackReason ?? this.fallbackReason),
       hasBlacklistedEp: hasBlacklistedEp ?? this.hasBlacklistedEp,
+      blacklistedEps: blacklistedEps ?? this.blacklistedEps,
     );
   }
 

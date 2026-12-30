@@ -52,7 +52,7 @@ class _TrackingVoiceManagerNotifier extends VoiceManagerNotifier {
   VoiceManagerState build() => _initialState;
 
   @override
-  Future<void> refresh() async {}
+  Future<void> refresh({bool showLoading = true}) async {}
 
   @override
   void selectVoice(TtsVoiceModel voice, {bool initializeImmediately = false}) {
@@ -552,16 +552,22 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.textContaining('id.web.marcelio.kawi'), findsOneWidget);
-        expect(find.textContaining('Downloaded Voices: 1'), findsOneWidget);
+        expect(
+          find.textContaining('TTS Installed Voices: Kokoro (1 style)'),
+          findsOneWidget,
+        );
 
+        await tester.ensureVisible(find.text('Copy Debug Info + Logs'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Copy Debug Info + Logs'));
         await tester.pump();
         expect(copiedClipboard, isNotNull);
         expect(copiedClipboard, contains('App ID: id.web.marcelio.kawi'));
-        expect(
-          copiedClipboard,
-          contains('Active TTS Engine: kokoro (Default (af))'),
-        );
+        expect(copiedClipboard, contains('TTS Engine: Kokoro Neural'));
+        expect(copiedClipboard, contains('TTS Voice: Default (af)'));
+        expect(copiedClipboard, contains('TTS Acceleration Mode: Auto'));
+        expect(copiedClipboard, contains('TTS Execution Provider:'));
+        expect(copiedClipboard, contains('TTS Blacklisted EPs: None'));
         expect(copiedClipboard, contains('Theme: Paper'));
         expect(copiedClipboard, contains('<summary>Recent Logs (0 lines)</summary>'));
         expect(find.text('Copied'), findsOneWidget);

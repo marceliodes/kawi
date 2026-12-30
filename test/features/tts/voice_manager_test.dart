@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:drift/native.dart';
 import 'package:material_ui/material_ui.dart';
@@ -15,6 +16,7 @@ import 'package:kawi/features/tts/providers/voice_manager_provider.dart';
 import 'package:kawi/features/tts/screens/voice_manager_screen.dart';
 import 'package:kawi/features/tts/services/kokoro_model_storage.dart';
 import 'package:kawi/features/tts/services/voice_manager_service.dart';
+import 'package:path/path.dart' as p;
 
 class FakeVoiceManagerService extends VoiceManagerService {
   FakeVoiceManagerService({List<TtsVoiceModel>? initialVoices})
@@ -50,6 +52,31 @@ class FakeVoiceManagerService extends VoiceManagerService {
     return _voices
         .where((v) => v.isInstalled)
         .fold<int>(0, (sum, v) => sum + v.sizeBytes);
+  }
+
+  @override
+  Future<TtsStorageSummary> calculateStorageSummary({
+    required bool isKokoroInstalled,
+  }) async {
+    final kokoroInstalled = _voices.where(
+      (v) => v.engineType == TtsEngineType.kokoro && v.isInstalled,
+    );
+    final kokoroBytes = isKokoroInstalled
+        ? (kokoroInstalled.firstOrNull?.sizeBytes ?? 0)
+        : 0;
+    final piperMap = <String, int>{};
+    var piperTotal = 0;
+    for (final v in _voices) {
+      if (v.engineType == TtsEngineType.piper && v.isInstalled) {
+        piperMap[v.id] = v.sizeBytes;
+        piperTotal += v.sizeBytes;
+      }
+    }
+    return TtsStorageSummary(
+      kokoroBundleBytes: kokoroBytes,
+      piperVoiceBytesById: piperMap,
+      totalDiskUsageBytes: kokoroBytes + piperTotal,
+    );
   }
 
   @override
@@ -364,8 +391,10 @@ void main() {
         expect(find.text('Voice Style:'), findsOneWidget);
         expect(find.text('Kokoro - Default (af)'), findsOneWidget);
 
-        // Delete engine button is available
-        expect(find.byTooltip('Delete Kokoro engine (~85 MB)'), findsOneWidget);
+        // Delete engine button is available with exact on-disk size
+        expect(find.byTooltip('Delete Kokoro engine (86.0 MB)'), findsOneWidget);
+        expect(find.textContaining('86.0 MB on disk'), findsOneWidget);
+        expect(find.textContaining('Kokoro (2 styles)'), findsOneWidget);
       },
     );
 
@@ -546,6 +575,117 @@ void main() {
         );
       },
     );
+
+    test(
+      'calculateStorageSummary computes exact per-voice Piper & shared Kokoro sizes, ignores .part files, avoids double-counting, and cleans sidecars on delete',
+      () async {
+        final tempRoot = Directory.systemTemp.createTempSync('kawi_storage_');
+        addTearDown(() {
+          if (tempRoot.existsSync()) tempRoot.deleteSync(recursive: true);
+        });
+        final piperDir = Directory(p.join(tempRoot.path, 'piper_models'))
+          ..createSync(recursive: true);
+        final kokoroBase = Directory(p.join(tempRoot.path, 'kokoro'))
+          ..createSync(recursive: true);
+        final kokoroModelDir = Directory(
+          p.join(kokoroBase.path, 'Kokoro-82M-ONNX'),
+        )..createSync(recursive: true);
+        final kokoroVoicesDir = Directory(p.join(kokoroModelDir.path, 'voices'))
+          ..createSync(recursive: true);
+        final espeakDir = Directory(p.join(kokoroBase.path, 'espeak-ng-data'))
+          ..createSync(recursive: true);
+
+        // Piper voice: .onnx (2000) + .onnx.json (300) + sidecar .onnx.meta (50) = 2350
+        // plus .part (999) which MUST be ignored
+        File(p.join(piperDir.path, 'piper-en_US-lessac-medium.onnx'))
+            .writeAsBytesSync(List<int>.filled(2000, 1));
+        File(p.join(piperDir.path, 'piper-en_US-lessac-medium.onnx.json'))
+            .writeAsBytesSync(List<int>.filled(300, 2));
+        File(p.join(piperDir.path, 'piper-en_US-lessac-medium.onnx.meta'))
+            .writeAsBytesSync(List<int>.filled(50, 3));
+        File(p.join(piperDir.path, 'piper-en_US-amy-medium.onnx.part'))
+            .writeAsBytesSync(List<int>.filled(999, 4));
+
+        // Shared espeak-ng-data (500 bytes)
+        File(p.join(espeakDir.path, 'phontab'))
+            .writeAsBytesSync(List<int>.filled(500, 5));
+
+        final service = VoiceManagerService(
+          piperDirProvider: () async => piperDir.path,
+          kokoroBaseDirProvider: () async => kokoroBase.path,
+        );
+
+        // Before Kokoro is installed, espeak-ng-data counts as sharedPhonemeDataBytes
+        final preSummary = await service.calculateStorageSummary(
+          isKokoroInstalled: false,
+        );
+        expect(preSummary.kokoroBundleBytes, 0);
+        expect(preSummary.sharedPhonemeDataBytes, 500);
+        expect(
+          preSummary.piperVoiceBytesById['piper-en_US-lessac-medium'],
+          2350,
+        );
+        expect(preSummary.totalDiskUsageBytes, 2350 + 500);
+
+        // Add Kokoro model (>10 MB threshold) + voice embedding + ignored .part
+        const kokoroModelSize = 11 * 1024 * 1024;
+        File(p.join(kokoroModelDir.path, 'model_quantized.onnx'))
+            .writeAsBytesSync(List<int>.filled(kokoroModelSize, 6));
+        File(p.join(kokoroVoicesDir.path, 'af.bin'))
+            .writeAsBytesSync(List<int>.filled(1000, 7));
+        File(p.join(kokoroModelDir.path, 'temp.onnx.part'))
+            .writeAsBytesSync(List<int>.filled(4096, 8));
+
+        const expectedKokoroBundle = kokoroModelSize + 1000 + 500;
+        final fullSummary = await service.calculateStorageSummary(
+          isKokoroInstalled: true,
+        );
+        expect(fullSummary.kokoroBundleBytes, expectedKokoroBundle);
+        expect(fullSummary.sharedPhonemeDataBytes, 0);
+        expect(
+          fullSummary.totalDiskUsageBytes,
+          expectedKokoroBundle + 2350,
+        );
+
+        final loadedVoices = await service.loadAllVoices();
+        final installedKokoro = loadedVoices.where(
+          (v) => v.engineType == TtsEngineType.kokoro && v.isInstalled,
+        );
+        expect(installedKokoro.length, 6);
+        expect(
+          installedKokoro.every((v) => v.sizeBytes == expectedKokoroBundle),
+          isTrue,
+        );
+
+        // Verify unambiguous summary label via VoiceManagerState
+        final container = ProviderContainer(
+          overrides: [voiceManagerServiceProvider.overrideWithValue(service)],
+        );
+        addTearDown(container.dispose);
+        await container.read(voiceManagerProvider.notifier).refresh();
+        final vmState = container.read(voiceManagerProvider);
+        expect(vmState.installedEngineAndVoiceCount, 2);
+        expect(
+          vmState.installedSummaryLabel,
+          'Kokoro (6 styles) + 1 Piper voice',
+        );
+        expect(vmState.totalDiskUsageBytes, expectedKokoroBundle + 2350);
+
+        // Deleting Piper cleans up .onnx, .onnx.json, AND .onnx.meta sidecar
+        final lessac = vmState.installedPiperVoices.single;
+        await container.read(voiceManagerProvider.notifier).deleteVoice(lessac);
+        final afterDelete = container.read(voiceManagerProvider);
+        expect(
+          File(p.join(piperDir.path, 'piper-en_US-lessac-medium.onnx.meta'))
+              .existsSync(),
+          isFalse,
+        );
+        expect(afterDelete.installedPiperVoices, isEmpty);
+        expect(afterDelete.totalDiskUsageBytes, expectedKokoroBundle);
+        expect(afterDelete.installedSummaryLabel, 'Kokoro (6 styles)');
+        expect(afterDelete.isLoading, isFalse);
+      },
+    );
   });
 }
 
@@ -557,5 +697,5 @@ class _StaticVoiceManagerNotifier extends VoiceManagerNotifier {
   VoiceManagerState build() => _initialState;
 
   @override
-  Future<void> refresh() async {}
+  Future<void> refresh({bool showLoading = true}) async {}
 }

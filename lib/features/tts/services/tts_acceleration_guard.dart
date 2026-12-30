@@ -220,6 +220,37 @@ class TtsAccelerationGuard {
     return _readBlacklistEntriesSync().isNotEmpty;
   }
 
+  /// Returns sorted, deduplicated `<engine>/<EP>` labels (e.g. `piper/XNNPACK`)
+  /// currently blacklisted for this ORT + OS combination.
+  List<String> listBlacklistedEpLabelsSync() {
+    final labels = <String>{};
+    for (final key in _inMemoryBlacklist) {
+      final parts = key.split('|');
+      if (parts.length >= 2 && parts[0].isNotEmpty && parts[1].isNotEmpty) {
+        labels.add('${parts[0]}/${parts[1]}');
+      }
+    }
+    final entries = _readBlacklistEntriesSync();
+    for (final entry in entries.entries) {
+      final map = entry.value;
+      final engine = map['engine']?.toString();
+      final ep = map['ep']?.toString();
+      if (engine != null &&
+          engine.isNotEmpty &&
+          ep != null &&
+          ep.isNotEmpty) {
+        labels.add('$engine/$ep');
+      } else {
+        final parts = entry.key.split('|');
+        if (parts.length >= 2 && parts[0].isNotEmpty && parts[1].isNotEmpty) {
+          labels.add('${parts[0]}/${parts[1]}');
+        }
+      }
+    }
+    final sorted = labels.toList()..sort();
+    return List<String>.unmodifiable(sorted);
+  }
+
   void recordFailureSync({
     required TtsEngineType engine,
     required String epName,
@@ -515,5 +546,21 @@ class TtsAccelerationGuard {
   }) async {
     final guard = TtsAccelerationGuard(supportDirProvider: supportDirProvider);
     await guard.clearBlacklist();
+  }
+
+  /// Reads persisted blacklisted `<engine>/<EP>` labels asynchronously without
+  /// instantiating a TTS isolate or `AudioPlayer`.
+  static Future<List<String>> readPersistedBlacklistedEps({
+    Future<Directory> Function()? supportDirProvider,
+    bool? isAndroidOverride,
+    String? osVersionOverride,
+  }) async {
+    final guard = TtsAccelerationGuard(
+      supportDirProvider: supportDirProvider,
+      isAndroidOverride: isAndroidOverride,
+      osVersionOverride: osVersionOverride,
+    );
+    await guard.ensureSupportDir();
+    return guard.listBlacklistedEpLabelsSync();
   }
 }

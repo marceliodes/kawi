@@ -50,8 +50,13 @@ class TtsTelemetryNotifier extends Notifier<TtsTelemetrySnapshot> {
       await handler();
     } else {
       await TtsAccelerationGuard.clearPersistedFiles();
-      state = state.copyWith(hasBlacklistedEp: false, clearFallbackReason: true);
+      state = state.copyWith(
+        hasBlacklistedEp: false,
+        blacklistedEps: const [],
+        clearFallbackReason: true,
+      );
     }
+    ref.invalidate(ttsPersistedBlacklistedEpsProvider);
   }
 
   void _detach() {
@@ -68,6 +73,12 @@ final ttsTelemetryProvider =
     NotifierProvider<TtsTelemetryNotifier, TtsTelemetrySnapshot>(
       TtsTelemetryNotifier.new,
     );
+
+/// Reads persisted blacklisted EPs asynchronously from `tts_ep_blacklist.json`
+/// without instantiating [AudioPlaybackService] or `AudioPlayer`.
+final ttsPersistedBlacklistedEpsProvider = FutureProvider<List<String>>((ref) {
+  return TtsAccelerationGuard.readPersistedBlacklistedEps();
+});
 
 /// Provider for the singleton [AudioPlaybackService].
 final ttsServiceProvider = Provider<AudioPlaybackService>((ref) {

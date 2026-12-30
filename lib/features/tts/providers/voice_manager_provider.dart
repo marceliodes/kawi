@@ -20,6 +20,8 @@ class VoiceManagerState {
     this.downloadProgress = 0.0,
     this.downloadStatus = '',
     this.totalDiskUsageBytes = 0,
+    this.kokoroBundleBytes = 0,
+    this.sharedPhonemeDataBytes = 0,
     this.errorMessage,
   });
 
@@ -31,6 +33,8 @@ class VoiceManagerState {
   final double downloadProgress;
   final String downloadStatus;
   final int totalDiskUsageBytes;
+  final int kokoroBundleBytes;
+  final int sharedPhonemeDataBytes;
   final String? errorMessage;
 
   bool get hasInstalledModels => voices.any((v) => v.isInstalled);
@@ -54,6 +58,48 @@ class VoiceManagerState {
       .toList();
   List<TtsVoiceModel> get piperVoices =>
       voices.where((v) => v.engineType == TtsEngineType.piper).toList();
+  List<TtsVoiceModel> get installedPiperVoices => voices
+      .where((v) => v.engineType == TtsEngineType.piper && v.isInstalled)
+      .toList();
+
+  /// Installed model count treating the shared Kokoro bundle as 1 engine unit
+  /// rather than 6 separate downloadable models.
+  int get installedEngineAndVoiceCount =>
+      installedPiperVoices.length + (isKokoroInstalled ? 1 : 0);
+
+  /// Measured on-disk size for the shared Kokoro bundle (falls back to the
+  /// first installed Kokoro entry size for static test states).
+  int get effectiveKokoroBundleBytes => kokoroBundleBytes > 0
+      ? kokoroBundleBytes
+      : (installedKokoroVoices.firstOrNull?.sizeBytes ?? 0);
+
+  /// Unambiguous summary of installed TTS engines/voices (e.g.
+  /// `Kokoro (6 styles) + 2 Piper` or `1 Piper voice`).
+  String get installedSummaryLabel {
+    final kokoroInstalled = isKokoroInstalled;
+    final kokoroStyles = installedKokoroVoices.length;
+    final piperCount = installedPiperVoices.length;
+    final otherCount = voices
+        .where(
+          (v) =>
+              v.isInstalled &&
+              v.engineType != TtsEngineType.kokoro &&
+              v.engineType != TtsEngineType.piper,
+        )
+        .length;
+
+    final parts = <String>[
+      if (kokoroInstalled)
+        kokoroStyles > 0
+            ? 'Kokoro ($kokoroStyles ${kokoroStyles == 1 ? 'style' : 'styles'})'
+            : 'Kokoro',
+      if (piperCount > 0)
+        '$piperCount Piper ${piperCount == 1 ? 'voice' : 'voices'}',
+      if (otherCount > 0)
+        '$otherCount other',
+    ];
+    return parts.isEmpty ? 'None' : parts.join(' + ');
+  }
 
   /// Resolves the installed Kokoro speaker to activate when switching to the
   /// Kokoro engine: active Kokoro voice -> last-used Kokoro speaker -> default
@@ -103,6 +149,8 @@ class VoiceManagerState {
     double? downloadProgress,
     String? downloadStatus,
     int? totalDiskUsageBytes,
+    int? kokoroBundleBytes,
+    int? sharedPhonemeDataBytes,
     String? errorMessage,
   }) {
     return VoiceManagerState(
@@ -118,6 +166,9 @@ class VoiceManagerState {
       downloadProgress: downloadProgress ?? this.downloadProgress,
       downloadStatus: downloadStatus ?? this.downloadStatus,
       totalDiskUsageBytes: totalDiskUsageBytes ?? this.totalDiskUsageBytes,
+      kokoroBundleBytes: kokoroBundleBytes ?? this.kokoroBundleBytes,
+      sharedPhonemeDataBytes:
+          sharedPhonemeDataBytes ?? this.sharedPhonemeDataBytes,
       errorMessage: errorMessage,
     );
   }
@@ -139,11 +190,18 @@ class VoiceManagerNotifier extends Notifier<VoiceManagerState> {
 
   VoiceManagerService get _service => ref.read(voiceManagerServiceProvider);
 
-  Future<void> refresh() async {
-    state = state.copyWith(isLoading: true);
+  Future<void> refresh({bool showLoading = true}) async {
+    if (showLoading) {
+      state = state.copyWith(isLoading: true);
+    }
     try {
       final voices = await _service.loadAllVoices();
-      final diskUsage = await _service.calculateTotalDiskUsage();
+      final isKokoroInstalled = voices.any(
+        (v) => v.engineType == TtsEngineType.kokoro && v.isInstalled,
+      );
+      final storageSummary = await _service.calculateStorageSummary(
+        isKokoroInstalled: isKokoroInstalled,
+      );
       if (!ref.mounted) return;
 
       String? savedVoiceId;
@@ -221,7 +279,9 @@ class VoiceManagerNotifier extends Notifier<VoiceManagerState> {
         activeVoice: active,
         clearActiveVoice: active == null,
         lastKokoroVoiceId: effectiveLastKokoroId,
-        totalDiskUsageBytes: diskUsage,
+        totalDiskUsageBytes: storageSummary.totalDiskUsageBytes,
+        kokoroBundleBytes: storageSummary.kokoroBundleBytes,
+        sharedPhonemeDataBytes: storageSummary.sharedPhonemeDataBytes,
         isLoading: false,
       );
     } catch (e) {
@@ -325,7 +385,7 @@ class VoiceManagerNotifier extends Notifier<VoiceManagerState> {
         downloadProgress: 0.0,
         downloadStatus: '',
       );
-      await refresh();
+      await refresh(showLoading: false);
 
       // Auto-select downloaded voice if no active voice
       if (state.activeVoice == null) {
@@ -371,7 +431,7 @@ class VoiceManagerNotifier extends Notifier<VoiceManagerState> {
         }
       }
       await _service.deleteVoiceModel(voice);
-      await refresh();
+      await refresh(showLoading: false);
     } catch (e) {
       state = state.copyWith(errorMessage: 'Failed to delete voice: $e');
     }

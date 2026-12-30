@@ -172,6 +172,34 @@ class _FakeVoiceManagerService extends VoiceManagerService {
   @override
   Future<int> calculateTotalDiskUsage() async =>
       _voices.where((v) => v.isInstalled).fold<int>(0, (s, v) => s + v.sizeBytes);
+
+  @override
+  Future<TtsStorageSummary> calculateStorageSummary({
+    required bool isKokoroInstalled,
+  }) async {
+    final kokoroBytes = isKokoroInstalled
+        ? (_voices
+                  .where(
+                    (v) => v.engineType == TtsEngineType.kokoro && v.isInstalled,
+                  )
+                  .firstOrNull
+                  ?.sizeBytes ??
+              0)
+        : 0;
+    final piperMap = <String, int>{};
+    var piperTotal = 0;
+    for (final v in _voices) {
+      if (v.engineType == TtsEngineType.piper && v.isInstalled) {
+        piperMap[v.id] = v.sizeBytes;
+        piperTotal += v.sizeBytes;
+      }
+    }
+    return TtsStorageSummary(
+      kokoroBundleBytes: kokoroBytes,
+      piperVoiceBytesById: piperMap,
+      totalDiskUsageBytes: kokoroBytes + piperTotal,
+    );
+  }
 }
 
 class _RecordingVoicePreviewNotifier extends VoicePreviewNotifier {
@@ -212,7 +240,7 @@ class _StaticVoiceManagerNotifier extends VoiceManagerNotifier {
   VoiceManagerState build() => _initialState;
 
   @override
-  Future<void> refresh() async {}
+  Future<void> refresh({bool showLoading = true}) async {}
 
   @override
   void selectVoice(TtsVoiceModel voice, {bool initializeImmediately = false}) {

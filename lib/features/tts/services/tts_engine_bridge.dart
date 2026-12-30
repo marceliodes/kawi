@@ -248,6 +248,10 @@ class KokoroEngineBridge implements TtsEngineBridge {
   /// Whether any EP is currently blacklisted for this ORT + OS combination.
   bool get hasBlacklistedEp => _effectiveGuard.hasAnyBlacklistedEntriesSync();
 
+  /// Sorted `<engine>/<EP>` labels currently blacklisted for this runtime.
+  List<String> get blacklistedEps =>
+      _effectiveGuard.listBlacklistedEpLabelsSync();
+
   /// Executes [op] strictly sequentially with respect to other native session
   /// operations (`initialize`, `speak` inference, `dispose`). Chains the stored
   /// queue tail with `.catchError((_) {})` so a single failure never poisons
@@ -1927,6 +1931,10 @@ class PiperEngineBridge implements TtsEngineBridge {
 
   /// Whether any EP is currently blacklisted for this ORT + OS combination.
   bool get hasBlacklistedEp => _effectiveGuard.hasAnyBlacklistedEntriesSync();
+
+  /// Sorted `<engine>/<EP>` labels currently blacklisted for this runtime.
+  List<String> get blacklistedEps =>
+      _effectiveGuard.listBlacklistedEpLabelsSync();
 
   /// Executes [op] strictly sequentially with respect to other Piper native
   /// calls (`initialize`, `generateSpeech`, `clearModel`). Chains the stored

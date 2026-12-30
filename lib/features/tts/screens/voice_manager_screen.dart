@@ -117,7 +117,9 @@ class _VoiceManagerScreenState extends ConsumerState<VoiceManagerScreen> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        'Total disk usage: ${_formatBytes(voiceState.totalDiskUsageBytes)}',
+                        voiceState.hasInstalledModels
+                            ? 'Total TTS storage: ${_formatBytes(voiceState.totalDiskUsageBytes)} · ${voiceState.installedSummaryLabel}'
+                            : 'Total TTS storage: ${_formatBytes(voiceState.totalDiskUsageBytes)}',
                         style: AppTypography.micro.copyWith(
                           color: theme.textMuted,
                           fontSize: 12,
@@ -389,8 +391,8 @@ class _VoiceManagerScreenState extends ConsumerState<VoiceManagerScreen> {
                       const SizedBox(height: 2),
                       Text(
                         isInstalled
-                            ? 'Installed • ~85 MB • 6 Embedded Voice Styles'
-                            : 'All-in-one download • ~85 MB • 6 Voice Styles',
+                            ? 'Installed • ${_formatBytes(voiceState.effectiveKokoroBundleBytes)} on disk • ${voiceState.installedKokoroVoices.length} Voice Styles'
+                            : 'All-in-one download • ~86 MB • 6 Voice Styles',
                         style: AppTypography.micro.copyWith(
                           color: theme.textMuted,
                           fontSize: 12,
@@ -403,7 +405,8 @@ class _VoiceManagerScreenState extends ConsumerState<VoiceManagerScreen> {
                 // Action button: Delete if installed, Download if available
                 if (isInstalled && activeKokoroVoice != null)
                   IconButton(
-                    tooltip: 'Delete Kokoro engine (~85 MB)',
+                    tooltip:
+                        'Delete Kokoro engine (${_formatBytes(voiceState.effectiveKokoroBundleBytes)})',
                     icon: PhosphorIcon(
                       PhosphorIconsLight.trash,
                       size: 20,
@@ -413,6 +416,7 @@ class _VoiceManagerScreenState extends ConsumerState<VoiceManagerScreen> {
                       context,
                       ref,
                       activeKokoroVoice,
+                      voiceState.effectiveKokoroBundleBytes,
                       theme,
                     ),
                   )
@@ -659,7 +663,9 @@ class _VoiceManagerScreenState extends ConsumerState<VoiceManagerScreen> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '${voice.locale} • ${_formatBytes(voice.sizeBytes)}',
+                        voice.isInstalled
+                            ? '${voice.locale} • ${_formatBytes(voice.sizeBytes)} on disk'
+                            : '${voice.locale} • ~${_formatBytes(voice.sizeBytes)}',
                         style: AppTypography.micro.copyWith(
                           color: theme.textMuted,
                           fontSize: 12,
@@ -914,6 +920,7 @@ class _VoiceManagerScreenState extends ConsumerState<VoiceManagerScreen> {
     BuildContext context,
     WidgetRef ref,
     TtsVoiceModel voice,
+    int kokoroBytes,
     ReaderThemeData theme,
   ) {
     showDialog(
@@ -928,7 +935,7 @@ class _VoiceManagerScreenState extends ConsumerState<VoiceManagerScreen> {
           ),
         ),
         content: Text(
-          'Are you sure you want to delete the Kokoro 82M engine and all 6 voice styles? This will free up ~85 MB of disk space.',
+          'Are you sure you want to delete the Kokoro 82M engine and all 6 voice styles? This will free up ${_formatBytes(kokoroBytes)} of disk space.',
           style: AppTypography.body.copyWith(color: theme.textPrimary),
         ),
         actions: [

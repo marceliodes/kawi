@@ -865,6 +865,10 @@ void main() {
           TtsAccelerationMode.experimental,
         );
         expect(telemetryAfterConfig.snapshot.hasBlacklistedEp, isTrue);
+        expect(
+          telemetryAfterConfig.snapshot.blacklistedEps,
+          ['piper/XNNPACK'],
+        );
 
         worker.handleCommandForTesting(const ResetEpBlacklistCommand());
         await Future<void>.delayed(const Duration(milliseconds: 40));
@@ -874,6 +878,7 @@ void main() {
             .lastOrNull;
         expect(telemetryAfterReset, isNotNull);
         expect(telemetryAfterReset!.snapshot.hasBlacklistedEp, isFalse);
+        expect(telemetryAfterReset.snapshot.blacklistedEps, isEmpty);
         expect(
           guard.isBlacklistedSync(TtsEngineType.piper, 'XNNPACK'),
           isFalse,
@@ -883,6 +888,45 @@ void main() {
       } finally {
         await sub.cancel();
         receivePort.close();
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      }
+    });
+
+    test('listBlacklistedEpLabelsSync and readPersistedBlacklistedEps return sorted labels', () async {
+      final tempDir = Directory.systemTemp.createTempSync('kawi_bl_labels_');
+      try {
+        final guard = TtsAccelerationGuard(
+          supportDirProvider: () async => tempDir,
+          isAndroidOverride: true,
+          osVersionOverride: 'Android 14',
+        );
+        await guard.ensureSupportDir();
+        guard.recordFailureSync(
+          engine: TtsEngineType.piper,
+          epName: 'XNNPACK',
+          stage: 'run_inference',
+          reason: 'Fail 1',
+        );
+        guard.recordFailureSync(
+          engine: TtsEngineType.kokoro,
+          epName: 'NNAPI',
+          stage: 'session_init',
+          reason: 'Fail 2',
+        );
+
+        expect(guard.listBlacklistedEpLabelsSync(), [
+          'kokoro/NNAPI',
+          'piper/XNNPACK',
+        ]);
+        final persisted = await TtsAccelerationGuard.readPersistedBlacklistedEps(
+          supportDirProvider: () async => tempDir,
+          isAndroidOverride: true,
+          osVersionOverride: 'Android 14',
+        );
+        expect(persisted, ['kokoro/NNAPI', 'piper/XNNPACK']);
+      } finally {
         if (tempDir.existsSync()) {
           tempDir.deleteSync(recursive: true);
         }
