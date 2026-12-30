@@ -44,9 +44,11 @@ endif()
 
 if(UNIX AND NOT APPLE AND NOT ANDROID)
   set_target_properties(piper PROPERTIES
-    BUILD_RPATH "$ORIGIN:$ORIGIN/lib"
-    INSTALL_RPATH "$ORIGIN:$ORIGIN/lib"
+    INSTALL_RPATH "$ORIGIN"
+    BUILD_WITH_INSTALL_RPATH ON
+    INSTALL_RPATH_USE_LINK_PATH OFF
   )
+  target_link_options(piper PRIVATE "-Wl,--enable-new-dtags")
 endif()
 
 include(ExternalProject)
@@ -298,6 +300,7 @@ if(NOT DEFINED ESPEAK_NG_DIR)
       CMAKE_ARGS
         -DCMAKE_POLICY_VERSION_MINIMUM=3.5
         -DCMAKE_INSTALL_PREFIX:PATH=${ESPEAK_NG_DIR}
+        -DCMAKE_SKIP_RPATH=ON
         -DUSE_ASYNC:BOOL=OFF
         -DBUILD_SHARED_LIBS:BOOL=ON
         -DUSE_MBROLA:BOOL=OFF
@@ -330,10 +333,6 @@ target_link_directories(piper PUBLIC
   ${ESPEAK_NG_DIR}/lib
   ${PIPER_ONNXRUNTIME_LIB_DIR}
 )
-
-if(UNIX AND NOT APPLE AND NOT ANDROID AND PIPER_ONNXRUNTIME_LIB_DIR)
-  set_property(TARGET piper APPEND PROPERTY BUILD_RPATH "${PIPER_ONNXRUNTIME_LIB_DIR}")
-endif()
 
 target_include_directories(piper PUBLIC
   ${ESPEAK_NG_DIR}/include

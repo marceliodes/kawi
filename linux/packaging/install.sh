@@ -4,10 +4,13 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL_DIR="/opt/kawi"
 BIN_LINK="/usr/local/bin/kawi"
-DESKTOP_DST="/usr/local/share/applications/kawi.desktop"
-ICON_DST="/usr/local/share/icons/hicolor/512x512/apps/kawi.png"
-DESKTOP_SRC="${SCRIPT_DIR}/share/applications/kawi.desktop"
-ICON_SRC="${SCRIPT_DIR}/share/icons/hicolor/512x512/apps/kawi.png"
+APP_ID="id.web.marcelio.kawi"
+DESKTOP_DST="/usr/local/share/applications/${APP_ID}.desktop"
+ICON_DST="/usr/local/share/icons/hicolor/512x512/apps/${APP_ID}.png"
+LEGACY_DESKTOP_DST="/usr/local/share/applications/kawi.desktop"
+LEGACY_ICON_DST="/usr/local/share/icons/hicolor/512x512/apps/kawi.png"
+DESKTOP_SRC="${SCRIPT_DIR}/share/applications/${APP_ID}.desktop"
+ICON_SRC="${SCRIPT_DIR}/share/icons/hicolor/512x512/apps/${APP_ID}.png"
 
 usage() {
   cat <<'EOF'
@@ -61,6 +64,9 @@ install_kawi() {
   as_root mkdir -p "$(dirname "${BIN_LINK}")"
   as_root ln -sfn "${INSTALL_DIR}/kawi" "${BIN_LINK}"
 
+  # Remove legacy desktop entry/icon basenames from pre-v1.6 installs
+  as_root rm -f "${LEGACY_DESKTOP_DST}" "${LEGACY_ICON_DST}"
+
   if [[ -f "${DESKTOP_SRC}" ]]; then
     as_root install -Dm644 "${DESKTOP_SRC}" "${DESKTOP_DST}"
   fi
@@ -73,7 +79,7 @@ install_kawi() {
 }
 
 uninstall_kawi() {
-  as_root rm -f "${BIN_LINK}" "${DESKTOP_DST}" "${ICON_DST}"
+  as_root rm -f "${BIN_LINK}" "${DESKTOP_DST}" "${ICON_DST}" "${LEGACY_DESKTOP_DST}" "${LEGACY_ICON_DST}"
   as_root rm -rf "${INSTALL_DIR}"
   refresh_caches
   echo "Kawi uninstalled."

@@ -16,9 +16,13 @@ set(APPLICATION_ID "id.web.marcelio.kawi")
 # versions of CMake.
 cmake_policy(SET CMP0063 NEW)
 
-# Load bundled libraries from $ORIGIN and $ORIGIN/lib relative to the binary/shared library.
-set(CMAKE_INSTALL_RPATH "$ORIGIN:$ORIGIN/lib")
-set(CMAKE_BUILD_RPATH "$ORIGIN:$ORIGIN/lib")
+# Embed relocatable RUNPATHs directly at link time because Flutter installs
+# plugin and FFI shared libraries via install(FILES ...), which bypasses
+# CMake's install-time RPATH rewriting.
+set(CMAKE_INSTALL_RPATH "$ORIGIN")
+set(CMAKE_BUILD_WITH_INSTALL_RPATH ON)
+set(CMAKE_INSTALL_RPATH_USE_LINK_PATH OFF)
+add_link_options("-Wl,--enable-new-dtags")
 
 
 # Root filesystem for cross-building.
@@ -81,11 +85,17 @@ add_dependencies(${BINARY_NAME} flutter_assemble)
 set_target_properties(${BINARY_NAME}
   PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/intermediates_do_not_run"
+  INSTALL_RPATH "$ORIGIN/lib"
+  BUILD_WITH_INSTALL_RPATH ON
 )
 
 
 # Align ONNX Runtime version across flutter_onnxruntime and piper_tts
 set(ONNXRUNTIME_VERSION "1.32.0" CACHE STRING "Shared ONNX Runtime version" FORCE)
+
+# Transitive Android-only package:jni probes for a host JDK on Linux; disable it
+# so release bundles never pull in libdartjni.so linked to a build-host libjvm.so.
+set(CMAKE_DISABLE_FIND_PACKAGE_JNI TRUE)
 
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.
@@ -104,8 +114,11 @@ foreach(ffi_plugin ${FLUTTER_FFI_PLUGIN_LIST})
 endforeach()
 if(TARGET piper)
   add_dependencies(piper flutter_assemble)
-  set_property(TARGET piper APPEND PROPERTY INSTALL_RPATH "$ORIGIN:$ORIGIN/lib")
-  set_property(TARGET piper APPEND PROPERTY BUILD_RPATH "$ORIGIN:$ORIGIN/lib")
+  set_target_properties(piper PROPERTIES
+    INSTALL_RPATH "$ORIGIN"
+    BUILD_WITH_INSTALL_RPATH ON
+    INSTALL_RPATH_USE_LINK_PATH OFF
+  )
 endif()
 
 

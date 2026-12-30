@@ -38,10 +38,11 @@ if [ -f "${ROOT_DIR}/native/src/mupdf_bridge.c" ]; then
   cp -f "${ROOT_DIR}/native/src/mupdf_bridge.c" "source/fitz/mupdf_bridge.c"
 fi
 
-# Build shared library with release flags
+# Build shared library with release flags and relocatable $ORIGIN RUNPATH
 echo "Compiling MuPDF shared library (release)..."
 NPROC=$(nproc || echo 4)
-make -j"${NPROC}" shared=yes build=release libs
+make -j"${NPROC}" shared=yes build=release libs \
+  XLDFLAGS='-Wl,-rpath,\$$ORIGIN -Wl,--enable-new-dtags'
 
 # Locate the compiled shared library
 SO_FILE=""
@@ -60,6 +61,34 @@ fi
 
 echo "Found compiled library at: ${SO_FILE}"
 cp -f "${SO_FILE}" "${OUTPUT_DIR}/libmupdf.so"
+
+# Verify libmupdf.so carries an exact $ORIGIN RPATH/RUNPATH token and no build paths
+if command -v readelf >/dev/null 2>&1; then
+  MUPDF_DYN="$(LC_ALL=C readelf -d "${OUTPUT_DIR}/libmupdf.so" 2>&1)"
+  MUPDF_RPATHS="$(printf '%s\n' "${MUPDF_DYN}" | sed -n 's/.*(\(RPATH\|RUNPATH\)).*\[\(.*\)\].*/\2/p')"
+  HAS_ORIGIN=0
+  if [ -n "${MUPDF_RPATHS}" ]; then
+    OLD_IFS="${IFS}"
+    IFS=':'
+    for entry in ${MUPDF_RPATHS}; do
+      if [ "${entry}" = '$ORIGIN' ]; then
+        HAS_ORIGIN=1
+      fi
+      case "${entry}" in
+        /home/*|/Users/*|/github/*|/tmp/*|/var/*|/root/*)
+          echo "Error: Forbidden absolute RPATH/RUNPATH entry in libmupdf.so: ${entry}" >&2
+          exit 1
+          ;;
+      esac
+    done
+    IFS="${OLD_IFS}"
+  fi
+  if [ "${HAS_ORIGIN}" -ne 1 ]; then
+    echo "Error: libmupdf.so is missing exact '\$ORIGIN' RPATH/RUNPATH token (got: '${MUPDF_RPATHS}')" >&2
+    exit 1
+  fi
+  echo "Verified libmupdf.so RPATH/RUNPATH: ${MUPDF_RPATHS}"
+fi
 
 # Also copy header files to native/include
 echo "Copying Fitz/MuPDF headers to native/include..."
